@@ -1,0 +1,279 @@
+[
+  {
+    "timestamp": "2026-02-15T00:43:41.396351",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Cross-Site Scripting"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T01:05:32.775574",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "ActiveX D27CDB6E-AE6D-11cf-96B8-444553540000",
+      "Email wvs@acunetix.com",
+      "HTTPServer nginx/1.19.0",
+      "nginx 1.19.0",
+      "Object http://download.macromedia.com/pub/shockwave/cabs/flash/swflash.cab#version=6,0,29,0",
+      "PHP 5.6.40-38+ubuntu20.04.1+deb.sury.org+1",
+      "Script text/JavaScript",
+      "X-Powered-By PHP/5.6.40-38+ubuntu20.04.1+deb.sury.org+1"
+    ],
+    "findings_summary": [
+      {
+        "severity": "medium",
+        "category": "info",
+        "title": "Outdated PHP (5.6.40)"
+      }
+    ],
+    "successful_tools": [
+      "nmap_scan",
+      "gobuster_dir",
+      "whatweb"
+    ],
+    "failed_tools": [],
+    "attack_patterns": [
+      "Information Disclosure"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T03:08:59.210436",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'param' - testphp.vulnweb.com"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'param' - "
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'param' - search.php"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "DB Dump - 4 databases"
+      }
+    ],
+    "successful_tools": [
+      "xss_test",
+      "dirsearch",
+      "sqlmap_url",
+      "add_note",
+      "gobuster_dir",
+      "nuclei_scan",
+      "sqlmap_dump",
+      "sqlmap_forms"
+    ],
+    "failed_tools": [],
+    "attack_patterns": [
+      "SQL Injection"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T04:58:56.613390",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Cross-Site Scripting"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T05:03:48.087553",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "Cross-Site Scripting",
+      "SQL Injection"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T05:07:51.872278",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Cross-Site Scripting"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T05:11:58.630664",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "Cross-Site Scripting",
+      "SQL Injection"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-02-15T05:22:09.040389",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "PHP 5.6",
+      "Apache 2.4",
+      "MySQL 5.0"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in cat param"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in search"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "nuclei_scan"
+    ],
+    "failed_tools": [
+      "commix_test"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Cross-Site Scripting"
+    ],
+    "notes": ""
+  }
+]

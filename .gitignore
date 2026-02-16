@@ -1,0 +1,11 @@
+# AgenticScanner
+__pycache__/
+*.pyc
+*.pyo
+.env
+reports/
+*.log
+.venv/
+venv/
+dist/
+*.egg-info/
