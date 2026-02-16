@@ -1,0 +1,414 @@
+"""
+SSH Remote Executor v2 - Run commands on remote Kali Linux VM.
+Features:
+- Persistent SSH connection with auto-reconnect
+- Connection pooling for parallel execution (P17)
+- Command queuing and retry logic
+"""
+import logging
+import time
+import threading
+import queue
+from typing import Optional
+from dataclasses import dataclass
+from contextlib import contextmanager
+
+import paramiko
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SSHConfig:
+    """SSH connection configuration."""
+    host: str = ""
+    port: int = 22
+    username: str = "kali"
+    password: str = "kali"
+    key_file: str = ""
+    timeout: int = 10
+    enabled: bool = False
+
+
+class SSHConnection:
+    """A single SSH connection wrapper."""
+
+    def __init__(self, config: SSHConfig):
+        self.config = config
+        self._client: Optional[paramiko.SSHClient] = None
+        self._in_use = False
+        self._lock = threading.Lock()
+
+    @property
+    def is_connected(self) -> bool:
+        if not self._client:
+            return False
+        try:
+            transport = self._client.get_transport()
+            if transport and transport.is_active():
+                transport.send_ignore()
+                return True
+        except Exception:
+            pass
+        return False
+
+    def connect(self) -> bool:
+        try:
+            self._client = paramiko.SSHClient()
+            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            connect_kwargs = {
+                "hostname": self.config.host,
+                "port": self.config.port,
+                "username": self.config.username,
+                "timeout": self.config.timeout,
+                "allow_agent": False,
+                "look_for_keys": False,
+            }
+            if self.config.key_file:
+                connect_kwargs["key_filename"] = self.config.key_file
+            else:
+                connect_kwargs["password"] = self.config.password
+            self._client.connect(**connect_kwargs)
+            return True
+        except Exception as e:
+            logger.error(f"[SSH] Connection failed: {e}")
+            return False
+
+    def disconnect(self):
+        if self._client:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
+
+    def execute(self, command: str, timeout: int = 300, sudo: bool = False) -> tuple[str, str, int]:
+        if not self.is_connected:
+            if not self.connect():
+                return ("", "SSH connection not available", -1)
+
+        if sudo and self.config.username != "root":
+            command = f"echo '{self.config.password}' | sudo -S {command}"
+
+        try:
+            stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
+            exit_code = stdout.channel.recv_exit_status()
+            out = stdout.read().decode("utf-8", errors="replace")
+            err = stderr.read().decode("utf-8", errors="replace")
+            if sudo and self.config.password in err:
+                err = err.replace(f"[sudo] password for {self.config.username}: ", "")
+            return (out, err, exit_code)
+        except Exception as e:
+            logger.error(f"[SSH] Execution error: {e}")
+            self.disconnect()
+            return ("", f"SSH execution error: {e}", -1)
+
+
+class SSHPool:
+    """Connection pool for parallel SSH execution (P17)."""
+
+    def __init__(self, config: SSHConfig, pool_size: int = 3):
+        self._config = config
+        self._pool_size = pool_size
+        self._connections: list[SSHConnection] = []
+        self._available: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._initialized = False
+
+    def initialize(self):
+        if self._initialized:
+            return
+        for _ in range(self._pool_size):
+            conn = SSHConnection(self._config)
+            if conn.connect():
+                self._connections.append(conn)
+                self._available.put(conn)
+        self._initialized = True
+        logger.info(f"[SSH Pool] Initialized {self._available.qsize()}/{self._pool_size} connections")
+
+    @contextmanager
+    def get_connection(self, timeout: float = 30.0):
+        """Borrow a connection from the pool."""
+        try:
+            conn = self._available.get(timeout=timeout)
+            if not conn.is_connected:
+                conn.connect()
+            yield conn
+        finally:
+            self._available.put(conn)
+
+    def execute_parallel(self, commands: list[str], timeout: int = 300) -> list[tuple[str, str, int]]:
+        """Execute multiple commands in parallel using pool."""
+        if not self._initialized:
+            self.initialize()
+
+        results = [None] * len(commands)
+        threads = []
+
+        def _run(idx, cmd):
+            try:
+                with self.get_connection() as conn:
+                    results[idx] = conn.execute(cmd, timeout=timeout)
+            except queue.Empty:
+                results[idx] = ("", "Pool exhausted - no connection available", -1)
+            except Exception as e:
+                results[idx] = ("", f"Error: {e}", -1)
+
+        for i, cmd in enumerate(commands):
+            t = threading.Thread(target=_run, args=(i, cmd), daemon=True)
+            threads.append(t)
+            t.start()
+
+        for t in threads:
+            t.join(timeout=timeout + 10)
+
+        return [r if r is not None else ("", "Thread timeout", -1) for r in results]
+
+    def close_all(self):
+        for conn in self._connections:
+            conn.disconnect()
+        self._connections.clear()
+        self._initialized = False
+
+
+class SSHExecutor:
+    """Manages SSH connection to remote Kali Linux VM."""
+
+    _instance: Optional["SSHExecutor"] = None
+    _lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        """Singleton pattern - one SSH connection shared across all tools."""
+        if cls._instance is None:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self, ssh_config: Optional[SSHConfig] = None):
+        if self._initialized:
+            return
+        self._initialized = True
+        self.config = ssh_config or SSHConfig()
+        self._client: Optional[paramiko.SSHClient] = None
+        self._connected = False
+
+    def configure(self, ssh_config: SSHConfig):
+        """Update SSH configuration."""
+        self.config = ssh_config
+        if self._connected:
+            self.disconnect()
+
+    @property
+    def is_configured(self) -> bool:
+        """Check if SSH is configured with valid settings."""
+        return bool(self.config.enabled and self.config.host)
+
+    @property
+    def is_connected(self) -> bool:
+        """Check if SSH connection is active."""
+        if not self._client:
+            return False
+        try:
+            transport = self._client.get_transport()
+            if transport and transport.is_active():
+                transport.send_ignore()
+                return True
+        except Exception:
+            pass
+        self._connected = False
+        return False
+
+    def connect(self) -> bool:
+        """Establish SSH connection to Kali VM."""
+        if not self.is_configured:
+            logger.warning("[SSH] Not configured - set KALI_SSH_HOST in .env")
+            return False
+
+        if self.is_connected:
+            return True
+
+        try:
+            self._client = paramiko.SSHClient()
+            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+            connect_kwargs = {
+                "hostname": self.config.host,
+                "port": self.config.port,
+                "username": self.config.username,
+                "timeout": self.config.timeout,
+                "allow_agent": False,
+                "look_for_keys": False,
+            }
+
+            if self.config.key_file:
+                connect_kwargs["key_filename"] = self.config.key_file
+            else:
+                connect_kwargs["password"] = self.config.password
+
+            self._client.connect(**connect_kwargs)
+            self._connected = True
+            logger.info(f"[SSH] Connected to {self.config.host}:{self.config.port} as {self.config.username}")
+            return True
+
+        except paramiko.AuthenticationException:
+            logger.error(f"[SSH] Authentication failed for {self.config.username}@{self.config.host}")
+            return False
+        except paramiko.SSHException as e:
+            logger.error(f"[SSH] SSH error: {e}")
+            return False
+        except Exception as e:
+            logger.error(f"[SSH] Connection failed: {e}")
+            return False
+
+    def disconnect(self):
+        """Close SSH connection."""
+        if self._client:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
+            self._connected = False
+            logger.info("[SSH] Disconnected")
+
+    def execute(
+        self,
+        command: str,
+        timeout: int = 300,
+        sudo: bool = False,
+    ) -> tuple[str, str, int]:
+        """
+        Execute a command on the remote Kali VM.
+
+        Returns:
+            tuple: (stdout, stderr, exit_code)
+        """
+        if not self.connect():
+            return ("", "SSH connection not available", -1)
+
+        if sudo and self.config.username != "root":
+            command = f"echo '{self.config.password}' | sudo -S {command}"
+
+        try:
+            logger.info(f"[SSH] Executing: {command[:200]}")
+            stdin, stdout, stderr = self._client.exec_command(
+                command, timeout=timeout
+            )
+
+            exit_code = stdout.channel.recv_exit_status()
+            out = stdout.read().decode("utf-8", errors="replace")
+            err = stderr.read().decode("utf-8", errors="replace")
+
+            # Remove sudo password echo from stderr
+            if sudo and self.config.password in err:
+                err = err.replace(f"[sudo] password for {self.config.username}: ", "")
+
+            logger.info(f"[SSH] Exit code: {exit_code}, stdout: {len(out)} bytes, stderr: {len(err)} bytes")
+            return (out, err, exit_code)
+
+        except paramiko.SSHException as e:
+            logger.error(f"[SSH] Execution error: {e}")
+            self._connected = False
+            return ("", f"SSH execution error: {e}", -1)
+        except Exception as e:
+            logger.error(f"[SSH] Error: {e}")
+            return ("", str(e), -1)
+
+    def check_tool(self, tool_name: str) -> bool:
+        """Check if a tool is available on the remote Kali VM."""
+        if not self.connect():
+            return False
+        out, err, code = self.execute(f"which {tool_name}")
+        return code == 0 and bool(out.strip())
+
+    def get_remote_tools(self) -> dict[str, bool]:
+        """Check availability of all common pentesting tools on Kali."""
+        tools = [
+            "nmap", "nikto", "gobuster", "feroxbuster", "whatweb",
+            "sqlmap", "wpscan", "curl", "hydra", "john", "hashcat",
+            "netcat", "enum4linux", "smbclient", "msfconsole", "searchsploit",
+            "subfinder", "amass", "theHarvester", "dnsrecon", "whois",
+            "waybackurls", "nuclei", "httpx",
+        ]
+        if not self.connect():
+            return {t: False for t in tools}
+
+        # Check all at once - each check is independent (separated by ;)
+        checks = [f'which {t} >/dev/null 2>&1 && echo "{t}:YES" || echo "{t}:NO"' for t in tools]
+        check_cmd = "; ".join(checks)
+        out, _, code = self.execute(check_cmd, timeout=30)
+
+        result = {}
+        for line in out.strip().split("\n"):
+            line = line.strip()
+            if ":" in line:
+                parts = line.split(":")
+                name = parts[0]
+                available = parts[-1].strip() == "YES"
+                result[name] = available
+
+        # Fill in any missing
+        for t in tools:
+            if t not in result:
+                result[t] = False
+
+        return result
+
+    def test_connection(self) -> dict:
+        """Test SSH connection and return system info."""
+        if not self.connect():
+            return {
+                "connected": False,
+                "error": "Could not establish SSH connection",
+            }
+
+        out, _, _ = self.execute("uname -a && cat /etc/os-release 2>/dev/null | head -5")
+        tools = self.get_remote_tools()
+        available_count = sum(1 for v in tools.values() if v)
+
+        return {
+            "connected": True,
+            "host": f"{self.config.host}:{self.config.port}",
+            "user": self.config.username,
+            "system_info": out.strip(),
+            "tools_available": available_count,
+            "tools_total": len(tools),
+            "tools": tools,
+        }
+
+    def upload_file(self, local_path: str, remote_path: str) -> bool:
+        """Upload a file to the Kali VM via SFTP."""
+        if not self.connect():
+            return False
+        try:
+            sftp = self._client.open_sftp()
+            sftp.put(local_path, remote_path)
+            sftp.close()
+            logger.info(f"[SSH] Uploaded {local_path} -> {remote_path}")
+            return True
+        except Exception as e:
+            logger.error(f"[SSH] Upload failed: {e}")
+            return False
+
+    def download_file(self, remote_path: str, local_path: str) -> bool:
+        """Download a file from the Kali VM via SFTP."""
+        if not self.connect():
+            return False
+        try:
+            sftp = self._client.open_sftp()
+            sftp.get(remote_path, local_path)
+            sftp.close()
+            logger.info(f"[SSH] Downloaded {remote_path} -> {local_path}")
+            return True
+        except Exception as e:
+            logger.error(f"[SSH] Download failed: {e}")
+            return False
+
+    def __del__(self):
+        self.disconnect()
+
+
+# Global singleton instance
+ssh_executor = SSHExecutor()

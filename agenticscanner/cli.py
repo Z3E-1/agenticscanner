@@ -1,0 +1,915 @@
+"""
+AgenticScanner CLI v3 - Full-featured command-line interface.
+
+Commands:
+  hunt       - Multi-target bug bounty scan (wildcard, file, batch)
+  scan       - Single target agentic pentest (v3 engine)
+  resume     - Resume interrupted scan session
+  sessions   - List saved scan sessions
+  ai         - Interactive AI chat (ask anything, AI decides tools)
+  scope      - Scope management (resolve wildcards, probe alive)
+  status     - System status (tools, AI, SSH, features)
+  tools      - List available tools
+  zap        - OWASP ZAP integration
+  burp       - Burp Suite integration
+
+Usage:
+  agenticscanner hunt targets.txt --name vodafone-bounty
+  agenticscanner hunt "*.vodafone.com" "*.vodacom.co.za" --concurrent 3
+  agenticscanner scan http://target.com --iterations 50 --rag
+  agenticscanner resume
+  agenticscanner sessions
+  agenticscanner ai
+  agenticscanner scope "*.example.com"
+  agenticscanner zap http://target.com
+"""
+import asyncio
+import json
+import os
+import signal
+import sys
+import logging
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.prompt import Prompt, Confirm
+from rich.markdown import Markdown
+from rich import print as rprint
+
+app = typer.Typer(
+    name="agenticscanner",
+    help="AgenticScanner - Autonomous AI Pentester & Bug Bounty Hunter",
+    add_completion=False,
+)
+console = Console()
+
+BANNER = """
+[bold red]
+    ___                   __  _      _____                                 
+   /   |____ ____  ____  / /_(_)____/ ___/_________ _____  ____  ___  _____
+  / /| / __ `/ _ \\/ __ \\/ __/ / ___/\\__ \\/ ___/ __ `/ __ \\/ __ \\/ _ \\/ ___/
+ / ___ / /_/ /  __/ / / / /_/ / /__ ___/ / /__/ /_/ / / / / / / /  __/ /    
+/_/  |_\\__, /\\___/_/ /_/\\__/_/\\___//____/\\___/\\__,_/_/ /_/_/ /_/\\___/_/     
+      /____/                                                                
+[/bold red]
+[bold cyan]  Autonomous Agentic AI Pentester v3[/bold cyan]
+[dim]  Engine v3 | WAF Evasion | RAG Knowledge | Session Resume | Multi-Model[/dim]
+"""
+
+
+def setup_logging(level: str = "INFO"):
+    """Configure logging."""
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            logging.FileHandler("agenticscanner.log", mode="a"),
+        ],
+    )
+
+
+def _ensure_ssh():
+    """Ensure SSH connection to Kali VM."""
+    from agenticscanner.tools.ssh_executor import ssh_executor, SSHConfig
+    from agenticscanner.config import config
+    
+    if not ssh_executor.is_configured:
+        ssh_cfg = SSHConfig(
+            enabled=config.ssh.enabled, host=config.ssh.host,
+            port=config.ssh.port, username=config.ssh.username,
+            password=config.ssh.password, key_file=config.ssh.key_file,
+            timeout=config.ssh.timeout,
+        )
+        ssh_executor.configure(ssh_cfg)
+    ssh_executor.connect()
+
+
+# ═══════════════════════════════════════════════════════════════
+# HUNT - Multi-target bug bounty scanning
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def hunt(
+    targets: list[str] = typer.Argument(..., help="Targets: URLs, domains, wildcards (*.example.com), or path to targets.txt file"),
+    name: str = typer.Option("", "--name", "-n", help="Bug bounty program name"),
+    concurrent: int = typer.Option(2, "--concurrent", "-c", help="Max concurrent scans"),
+    iterations: int = typer.Option(30, "--iterations", "-i", help="Max iterations per target"),
+    output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """
+    Multi-target bug bounty scan.
+    
+    Supports: domains, wildcards (*.example.com), URLs, IPs, CIDR, target files.
+    
+    Examples:\n
+      agenticscanner hunt targets.txt\n
+      agenticscanner hunt "*.vodafone.com" --name vodafone --concurrent 3\n
+      agenticscanner hunt http://target1.com http://target2.com -i 50\n
+      agenticscanner hunt 10.0.0.0/24 --iterations 20
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    # Check if first target is a file
+    all_targets = []
+    for t in targets:
+        if Path(t).exists() and Path(t).is_file():
+            console.print(f"[cyan]Loading targets from: {t}[/cyan]")
+            try:
+                for line in Path(t).read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        all_targets.append(line)
+            except Exception as e:
+                console.print(f"[red]Error reading {t}: {e}[/red]")
+                raise typer.Exit(1)
+        else:
+            all_targets.append(t)
+
+    if not all_targets:
+        console.print("[red]No targets provided![/red]")
+        raise typer.Exit(1)
+
+    # Display config
+    console.print(Panel(
+        f"[bold]Targets:[/bold] {len(all_targets)}\n"
+        f"[bold]Name:[/bold] {name or 'auto'}\n"
+        f"[bold]Concurrent:[/bold] {concurrent}\n"
+        f"[bold]Iterations/target:[/bold] {iterations}\n"
+        f"[bold]Output:[/bold] {output}\n\n"
+        + "\n".join(f"  - {t}" for t in all_targets[:20])
+        + (f"\n  ... and {len(all_targets)-20} more" if len(all_targets) > 20 else ""),
+        title="[bold yellow]Bug Bounty Hunt[/bold yellow]",
+        border_style="yellow",
+    ))
+
+    if not Confirm.ask("[bold red]Do you have AUTHORIZATION to test these targets?[/bold red]"):
+        console.print("[bold red]Cancelled.[/bold red]")
+        raise typer.Exit(1)
+
+    # Run pipeline
+    from agenticscanner.core.pipeline import BountyPipeline
+
+    def status_cb(msg):
+        console.print(f"  {msg}")
+
+    pipeline = BountyPipeline(
+        name=name or None,
+        max_concurrent=concurrent,
+        iterations_per_target=iterations,
+        output_dir=output,
+        on_status=status_cb,
+    )
+
+    try:
+        result = asyncio.run(pipeline.run_from_targets(all_targets))
+        if result.get("findings"):
+            console.print(Panel(
+                f"[bold green]Hunt complete![/bold green]\n"
+                f"Targets: {result.get('targets_scanned', 0)}\n"
+                f"Findings: {result.get('findings_unique', 0)} unique",
+                title="Results",
+                border_style="green",
+            ))
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Hunt interrupted. Partial results saved.[/yellow]")
+    except Exception as e:
+        console.print(f"[red]Hunt failed: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════
+# SCAN - Single target agentic pentest
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def scan(
+    target: str = typer.Argument(..., help="Target URL, domain, or IP"),
+    iterations: int = typer.Option(50, "--iterations", "-i", help="Max iterations"),
+    output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
+    provider: str = typer.Option("", "--provider", "-p", help="AI provider: gemini, groq, ollama, openrouter"),
+    rag: bool = typer.Option(True, "--rag/--no-rag", help="Enable RAG knowledge system"),
+    session_id: str = typer.Option("", "--session", "-s", help="Custom session ID"),
+    cookies: str = typer.Option("", "--cookies", help="Auth cookies: 'key1=val1; key2=val2'"),
+    auth_header: str = typer.Option("", "--auth-header", help="Auth header: 'Authorization: Bearer xxx'"),
+    scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip authorization confirmation"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """
+    Single target agentic pentest v4. AI decides everything autonomously.
+    
+    Features: WAF evasion, RAG knowledge, session persistence, multi-phase strategy,
+    CVSS/CWE scoring, compliance mapping, authenticated scanning.
+    
+    Examples:\n
+      agenticscanner scan http://target.com\n
+      agenticscanner scan http://target.com --provider ollama\n
+      agenticscanner scan http://target.com --cookies "PHPSESSID=abc123"\n
+      agenticscanner scan http://target.com --auth-header "Authorization: Bearer eyJ..."\n
+      agenticscanner scan http://target.com --scope "*.target.com,api.target.com"\n
+      agenticscanner scan 10.0.0.1 --iterations 100 -p gemini --rag\n
+      agenticscanner scan example.com -o ./my-reports --session myscan1
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    ai_label = provider if provider else "default (fallback chain)"
+    console.print(Panel(
+        f"[bold]Target:[/bold] {target}\n"
+        f"[bold]Engine:[/bold] Agentic PenTest v4 (autonomous AI)\n"
+        f"[bold]AI Provider:[/bold] {ai_label}\n"
+        f"[bold]Iterations:[/bold] {iterations}\n"
+        f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag else 'Disabled'}\n"
+        f"[bold]Auth Cookies:[/bold] {'Set' if cookies else 'None'}\n"
+        f"[bold]Auth Header:[/bold] {'Set' if auth_header else 'None'}\n"
+        f"[bold]Extra Scope:[/bold] {scope or 'Auto'}\n"
+        f"[bold]Output:[/bold] {output}",
+        title="[bold yellow]Agentic Scan v4[/bold yellow]",
+        border_style="yellow",
+    ))
+
+    if not yes and not Confirm.ask("[bold red]Do you have AUTHORIZATION to test this target?[/bold red]"):
+        console.print("[bold red]Cancelled.[/bold red]")
+        raise typer.Exit(1)
+
+    if not target.startswith("http"):
+        target = f"http://{target}"
+
+    _ensure_ssh()
+
+    from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
+    from agenticscanner.ai.provider import AIProvider
+    from agenticscanner.config import AppConfig
+
+    # Create AI provider with specific provider preference
+    ai_instance = None
+    if provider:
+        ai_instance = AIProvider(AppConfig())
+        # Override: force the specified provider as primary
+        if provider in ai_instance._providers:
+            ai_instance._provider_order = [provider] + [
+                p for p in ai_instance._provider_order if p != provider
+            ]
+            console.print(f"[cyan]AI Provider: {provider} (forced primary)[/cyan]")
+        else:
+            console.print(f"[red]Provider '{provider}' not available. Available: {ai_instance.available_providers}[/red]")
+            raise typer.Exit(1)
+
+    engine = AgenticPentestEngine(
+        target=target,
+        max_iterations=iterations,
+        output_dir=output,
+        ai=ai_instance,
+        enable_rag=rag,
+        session_id=session_id if session_id else None,
+    )
+
+    # M12: Authenticated scanning - set cookies/headers
+    if cookies:
+        for cookie in cookies.split(";"):
+            cookie = cookie.strip()
+            if "=" in cookie:
+                k, v = cookie.split("=", 1)
+                engine._auth_cookies[k.strip()] = v.strip()
+                engine.executor._auth_cookies[k.strip()] = v.strip()
+        console.print(f"[cyan]Auth cookies set: {len(engine._auth_cookies)}[/cyan]")
+    
+    if auth_header:
+        if ":" in auth_header:
+            k, v = auth_header.split(":", 1)
+            engine._auth_headers[k.strip()] = v.strip()
+            engine.executor._auth_headers[k.strip()] = v.strip()
+            console.print(f"[cyan]Auth header set: {k.strip()}[/cyan]")
+    
+    # C10: Extra scope targets
+    if scope and engine._scope:
+        extra = [s.strip() for s in scope.split(",") if s.strip()]
+        engine._scope.load_from_args(extra)
+        console.print(f"[cyan]Extra scope: {', '.join(extra)}[/cyan]")
+
+    try:
+        result = asyncio.run(engine.run())
+        findings = result.get("findings", [])
+        console.print(f"\n[bold green]Scan complete: {len(findings)} findings[/bold green]")
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Scan interrupted. Session saved.[/yellow]")
+    except Exception as e:
+        console.print(f"[red]Scan failed: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════
+# RESUME - Resume interrupted scan session (P8)
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def resume(
+    session_id: str = typer.Argument("", help="Session ID to resume (leave empty for latest)"),
+    iterations: int = typer.Option(50, "--iterations", "-i", help="Max additional iterations"),
+    output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Resume an interrupted scan session.
+    
+    Examples:\n
+      agenticscanner resume\n
+      agenticscanner resume my_session_20240101_120000 -i 30
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    try:
+        from agenticscanner.core.memory import SessionManager
+        mgr = SessionManager()
+        sessions = mgr.list_sessions()
+        
+        resumable = [s for s in sessions if s["status"] in ("running", "paused")]
+        if not resumable:
+            console.print("[yellow]No resumable sessions found. Use 'agenticscanner sessions' to see all.[/yellow]")
+            raise typer.Exit(0)
+
+        if not session_id:
+            # Pick latest
+            latest = resumable[0]
+            session_id = latest["session_id"]
+            console.print(f"[cyan]Resuming latest session: {session_id}[/cyan]")
+            console.print(f"  Target: {latest['target']} | Iter: {latest['iteration']} | Findings: {latest.get('finding_count', 0)}")
+        
+        loaded = mgr.load(session_id)
+        if not loaded:
+            console.print(f"[red]Session not found: {session_id}[/red]")
+            raise typer.Exit(1)
+
+        _ensure_ssh()
+
+        from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
+        engine = AgenticPentestEngine(
+            target=loaded.target,
+            max_iterations=iterations,
+            output_dir=output,
+            session_id=session_id,
+            resume=True,
+        )
+
+        try:
+            result = asyncio.run(engine.run())
+            findings = result.get("findings", [])
+            console.print(f"\n[bold green]Resume complete: {len(findings)} findings[/bold green]")
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Scan interrupted. Session saved.[/yellow]")
+    except ImportError:
+        console.print("[red]Session system not available (missing core/memory.py)[/red]")
+    except Exception as e:
+        console.print(f"[red]Resume failed: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════
+# SESSIONS - List scan sessions (P8)
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def sessions(
+    target: str = typer.Option("", "--target", "-t", help="Filter by target"),
+    status_filter: str = typer.Option("", "--status", "-s", help="Filter by status: running, paused, completed"),
+):
+    """
+    List saved scan sessions.
+    
+    Examples:\n
+      agenticscanner sessions\n
+      agenticscanner sessions --target testphp.vulnweb.com\n
+      agenticscanner sessions --status paused
+    """
+    console.print(BANNER)
+
+    try:
+        from agenticscanner.core.memory import SessionManager
+        mgr = SessionManager()
+        all_sessions = mgr.list_sessions(target=target if target else None)
+        
+        if status_filter:
+            all_sessions = [s for s in all_sessions if s["status"] == status_filter]
+
+        if not all_sessions:
+            console.print("[yellow]No sessions found.[/yellow]")
+            return
+
+        table = Table(title=f"Scan Sessions ({len(all_sessions)})")
+        table.add_column("Session ID", style="cyan", max_width=45)
+        table.add_column("Target", style="yellow", max_width=30)
+        table.add_column("Status", style="bold")
+        table.add_column("Iter", justify="right")
+        table.add_column("Findings", justify="right")
+        table.add_column("Started", style="dim")
+
+        for s in all_sessions[:20]:
+            status_style = {
+                "running": "[yellow]running[/yellow]",
+                "paused": "[red]paused[/red]",
+                "completed": "[green]completed[/green]",
+            }.get(s["status"], s["status"])
+            
+            table.add_row(
+                s["session_id"][:45],
+                s["target"][:30],
+                status_style,
+                str(s.get("iteration", 0)),
+                str(s.get("finding_count", 0)),
+                s.get("started_at", "")[:16],
+            )
+        console.print(table)
+    except ImportError:
+        console.print("[red]Session system not available (missing core/memory.py)[/red]")
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+
+
+# ═══════════════════════════════════════════════════════════════
+# AI - Interactive AI chat with tool access
+# ═══════════════════════════════════════════════════════════════
+
+@app.command(name="ai")
+def ai_chat(
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Interactive AI pentester chat. Ask anything, AI decides what tools to use.
+    
+    The AI has access to all 24+ Kali tools and can autonomously run scans,
+    research vulns, execute commands, and analyze results.
+    
+    Quick commands inside chat:\n
+      scan <target>  - Start agentic pentest\n
+      ssh <command>  - Run command on Kali VM\n
+      run <command>  - Run command on Kali VM\n
+      status         - Show system status\n
+      tools          - List available tools\n
+      exit           - Quit
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+    console.print("[bold cyan]Interactive AI Pentester[/bold cyan]")
+    console.print("[dim]Commands: 'exit', 'status', 'tools', 'scan <target>', 'ssh <cmd>'[/dim]")
+    console.print("[dim]Or just ask anything in natural language.[/dim]\n")
+
+    from agenticscanner.ai.provider import ai_provider
+    from agenticscanner.tools.ssh_executor import ssh_executor
+    
+    _ensure_ssh()
+
+    AI_CHAT_SYSTEM = """You are AgenticScanner, an AI pentester assistant in interactive mode.
+You have access to a Kali Linux VM via SSH. The user will ask questions or give tasks.
+
+When the user mentions a target or asks to scan/test:
+1. Analyze what they want
+2. Suggest specific commands/tools
+3. Format response clearly
+
+Available tools on Kali: nmap, nikto, gobuster, sqlmap, nuclei, whatweb, searchsploit, hydra, feroxbuster, subfinder, amass, curl etc.
+
+Quick actions the user can type:
+- 'scan <target>' - starts full agentic pentest
+- 'ssh <command>' or 'run <command>' - executes on Kali directly
+- 'hunt <targets>' - multi-target bug bounty from CLI
+
+Respond in the same language the user uses (Turkish/English).
+Be concise but thorough. Suggest specific actionable commands."""
+
+    while True:
+        try:
+            user_input = Prompt.ask("[bold green]You[/bold green]")
+            
+            if user_input.lower() in ("exit", "quit", "q", "cikis"):
+                console.print("[bold yellow]Bye![/bold yellow]")
+                break
+            if user_input.lower() == "status":
+                _show_status()
+                continue
+            if user_input.lower() == "tools":
+                _show_tools()
+                continue
+            if not user_input.strip():
+                continue
+
+            # Quick-scan: "scan <target>"
+            if user_input.lower().startswith("scan ") or user_input.lower().startswith("tara "):
+                prefix_len = 5 if user_input.lower().startswith("scan ") else 5
+                scan_target = user_input[prefix_len:].strip()
+                if scan_target:
+                    console.print(f"[cyan]Starting agentic scan: {scan_target}[/cyan]")
+                    if not scan_target.startswith("http"):
+                        scan_target = f"http://{scan_target}"
+                    from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
+                    engine = AgenticPentestEngine(
+                        target=scan_target, max_iterations=30,
+                        output_dir="./reports",
+                    )
+                    try:
+                        result = asyncio.run(engine.run())
+                        console.print(f"\n[green]Done: {len(result.get('findings', []))} findings[/green]")
+                    except KeyboardInterrupt:
+                        console.print("\n[yellow]Scan interrupted.[/yellow]")
+                    continue
+
+            # SSH command: "ssh <cmd>" or "run <cmd>"
+            if user_input.lower().startswith("ssh ") or user_input.lower().startswith("run "):
+                cmd = user_input.split(" ", 1)[1] if " " in user_input else ""
+                if cmd:
+                    console.print(f"[dim]$ {cmd}[/dim]")
+                    out, err, code = ssh_executor.execute(cmd, timeout=120)
+                    output = out or err or "[dim]No output[/dim]"
+                    console.print(output[:5000])
+                    continue
+
+            # AI chat
+            with console.status("[bold cyan]Thinking...[/bold cyan]"):
+                context = f"""User: {user_input}
+
+SSH Kali VM: {ssh_executor._config.host if ssh_executor._config else '192.168.1.225'}
+Tip: User can type 'ssh <command>' to run directly, or 'scan <target>' for full pentest."""
+
+                response = asyncio.run(ai_provider.chat(
+                    prompt=context,
+                    system_prompt=AI_CHAT_SYSTEM,
+                ))
+
+            console.print(f"\n[bold cyan]Agent:[/bold cyan] {response}\n")
+
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Interrupted. Type 'exit' to quit.[/yellow]")
+        except Exception as e:
+            console.print(f"[red]Error: {e}[/red]")
+
+
+# ═══════════════════════════════════════════════════════════════
+# SCOPE - Scope resolution
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def scope(
+    targets: list[str] = typer.Argument(..., help="Targets to resolve (wildcards, domains, files)"),
+    output: str = typer.Option("", "--output", "-o", help="Save alive targets to file"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Resolve scope: wildcards -> subdomains -> httpx alive check.
+    
+    Examples:\n
+      agenticscanner scope "*.vodafone.com"\n
+      agenticscanner scope targets.txt -o alive.txt\n
+      agenticscanner scope "*.example.com" "!staging.example.com"
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    from agenticscanner.core.scope import ScopeManager
+
+    _ensure_ssh()
+
+    mgr = ScopeManager()
+    
+    all_targets = []
+    for t in targets:
+        if Path(t).exists():
+            raw = mgr.load_from_file(t)
+            all_targets.extend(raw)
+        else:
+            all_targets.append(t)
+    
+    mgr.load_from_args(all_targets)
+    console.print(f"[cyan]Resolving {len(mgr.scope.includes)} scope entries...[/cyan]")
+
+    def cb(msg):
+        console.print(f"  {msg}")
+
+    resolved = asyncio.run(mgr.resolve_all(callback=cb))
+
+    table = Table(title=f"Alive Targets ({len(resolved)})")
+    table.add_column("#", style="dim")
+    table.add_column("URL", style="cyan")
+    table.add_column("Status", style="green")
+    table.add_column("Title", style="yellow")
+    table.add_column("Tech", style="magenta")
+    table.add_column("Type", style="dim")
+
+    for i, t in enumerate(resolved[:100], 1):
+        table.add_row(
+            str(i), t.resolved[:60], str(t.status_code),
+            t.title[:30], ", ".join(t.technologies[:3]),
+            t.target_type,
+        )
+    console.print(table)
+
+    if output:
+        Path(output).write_text(
+            "\n".join(t.resolved for t in resolved), encoding="utf-8",
+        )
+        console.print(f"[green]Saved {len(resolved)} targets to {output}[/green]")
+
+    console.print(f"\n{mgr.get_summary()}")
+
+
+# ═══════════════════════════════════════════════════════════════
+# ZAP - OWASP ZAP integration
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def zap(
+    target: str = typer.Argument(..., help="Target URL to scan"),
+    zap_url: str = typer.Option("http://localhost:8080", "--zap-url", help="ZAP API URL"),
+    api_key: str = typer.Option("", "--api-key", "-k", help="ZAP API key"),
+    ajax: bool = typer.Option(False, "--ajax", help="Include Ajax Spider for JS apps"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Scan with OWASP ZAP (spider + active scan + alerts).
+    
+    Start ZAP first:\n
+      docker run -p 8080:8080 zaproxy/zap-stable zap.sh -daemon -port 8080 -host 0.0.0.0 -config api.key=changeme
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    from agenticscanner.tools.zap_tool import ZAPScanner
+
+    scanner = ZAPScanner(base_url=zap_url, api_key=api_key)
+
+    if not scanner.is_available():
+        console.print(Panel(
+            "[bold red]ZAP is not running![/bold red]\n\n"
+            "Start with Docker:\n"
+            f"  docker run -p 8080:8080 zaproxy/zap-stable zap.sh -daemon -port 8080 "
+            f"-host 0.0.0.0 -config api.key={api_key or 'changeme'}",
+            title="ZAP Not Found", border_style="red",
+        ))
+        raise typer.Exit(1)
+
+    console.print(f"[green]ZAP v{scanner.get_version()} connected[/green]")
+
+    if not Confirm.ask(f"[bold red]Scan {target} with ZAP?[/bold red]"):
+        raise typer.Exit(1)
+
+    with console.status("[cyan]ZAP scanning...[/cyan]"):
+        result = scanner.full_scan(target, include_ajax=ajax)
+
+    alerts = result.get("alerts", {})
+    console.print(scanner.format_for_agent(alerts))
+
+    table = Table(title="ZAP Summary")
+    table.add_column("Severity", style="bold")
+    table.add_column("Count")
+    table.add_row("[red]High[/red]", str(len(alerts.get("high", []))))
+    table.add_row("[yellow]Medium[/yellow]", str(len(alerts.get("medium", []))))
+    table.add_row("[blue]Low[/blue]", str(len(alerts.get("low", []))))
+    table.add_row("[dim]Info[/dim]", str(len(alerts.get("informational", []))))
+    console.print(table)
+
+
+# ═══════════════════════════════════════════════════════════════
+# BURP - Burp Suite integration
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def burp(
+    target: str = typer.Argument(..., help="Target URL to scan"),
+    burp_url: str = typer.Option("http://localhost:1337", "--burp-url", help="Burp API URL"),
+    api_key: str = typer.Option("", "--api-key", "-k", help="Burp API key"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Scan with Burp Suite Professional API.
+    
+    Enable Burp REST API: Settings -> REST API -> Enable (port 1337).
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    from agenticscanner.tools.burp_tool import BurpScanner
+
+    scanner = BurpScanner(base_url=burp_url, api_key=api_key)
+
+    if not scanner.is_available():
+        console.print(Panel(
+            "[bold red]Burp API not accessible![/bold red]\n\n"
+            "Enable REST API: Settings -> REST API -> Enable (port 1337)\n"
+            "Requires Burp Suite Professional.",
+            title="Burp Not Found", border_style="red",
+        ))
+        raise typer.Exit(1)
+
+    if not Confirm.ask(f"[bold red]Scan {target} with Burp?[/bold red]"):
+        raise typer.Exit(1)
+
+    console.print("[cyan]Starting Burp scan...[/cyan]")
+    result = scanner.start_scan(target)
+
+    if "error" in result:
+        console.print(f"[red]Error: {result['error']}[/red]")
+        raise typer.Exit(1)
+
+    task_id = result["task_id"]
+    console.print(f"[green]Scan started (task: {task_id})[/green]")
+
+    with console.status("[cyan]Waiting for scan...[/cyan]"):
+        final = scanner.wait_for_scan(task_id)
+
+    issues = scanner.get_issues_summary(task_id)
+    console.print(scanner.format_for_agent(issues))
+
+
+# ═══════════════════════════════════════════════════════════════
+# STATUS & TOOLS
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def status():
+    """Show system status - tools, AI providers, SSH, ZAP, Burp."""
+    setup_logging("WARNING")
+    console.print(BANNER)
+    _show_status()
+
+
+@app.command()
+def tools():
+    """List all available pentesting tools."""
+    setup_logging("WARNING")
+    console.print(BANNER)
+    _show_tools()
+
+
+def _show_status():
+    """Display full system status."""
+    from agenticscanner.ai.provider import ai_provider
+    from agenticscanner.tools.registry import tool_registry
+    from agenticscanner.tools.ssh_executor import ssh_executor
+    from agenticscanner.config import config as app_config
+
+    # SSH / Kali VM
+    ssh_cfg = app_config.ssh
+    if ssh_cfg.enabled and ssh_cfg.host:
+        from agenticscanner.tools.ssh_executor import SSHConfig as SSHCfgClass
+        ssh_executor.configure(SSHCfgClass(
+            host=ssh_cfg.host, port=ssh_cfg.port,
+            username=ssh_cfg.username, password=ssh_cfg.password,
+            key_file=ssh_cfg.key_file, timeout=ssh_cfg.timeout,
+            enabled=ssh_cfg.enabled,
+        ))
+
+        console.print(f"\n[bold cyan]Kali Linux VM[/bold cyan] ({ssh_cfg.host}:{ssh_cfg.port})")
+        info = ssh_executor.test_connection()
+        if info["connected"]:
+            console.print(f"  [green]Connected[/green] as [bold]{info['user']}[/bold]")
+            console.print(f"  {info['system_info'][:120]}")
+            console.print(f"  [bold]{info['tools_available']}[/bold] / {info['tools_total']} tools")
+
+            kali_table = Table(title="Kali VM Tools")
+            kali_table.add_column("Tool", style="cyan")
+            kali_table.add_column("Status")
+            for tname, tavail in info["tools"].items():
+                kali_table.add_row(tname, "[green]OK[/green]" if tavail else "[red]Missing[/red]")
+            console.print(kali_table)
+        else:
+            console.print(f"  [red]Connection failed[/red] - {info.get('error', '')}")
+    else:
+        console.print("\n[dim]SSH not configured (set KALI_SSH_HOST in .env)[/dim]")
+
+    # AI Providers
+    ai_status = ai_provider.status()
+    ai_table = Table(title="AI Providers")
+    ai_table.add_column("Provider", style="cyan")
+    ai_table.add_column("Status")
+    ai_table.add_column("Primary")
+
+    for p in ai_status["order"]:
+        is_available = p in ai_status["available"]
+        is_primary = p == ai_status["primary"]
+        ai_table.add_row(
+            p,
+            "[green]OK[/green]" if is_available else "[red]No key[/red]",
+            "[yellow]<<<[/yellow]" if is_primary else "",
+        )
+    console.print(ai_table)
+
+    # ZAP/Burp status
+    try:
+        from agenticscanner.tools.zap_tool import ZAPScanner
+        zap = ZAPScanner(
+            base_url=os.environ.get("ZAP_API_URL", "http://localhost:8080"),
+            api_key=os.environ.get("ZAP_API_KEY", ""),
+        )
+        if zap.is_available():
+            console.print(f"\n[green]OWASP ZAP: Connected (v{zap.get_version()})[/green]")
+        else:
+            console.print(f"\n[dim]OWASP ZAP: Not running[/dim]")
+    except Exception:
+        console.print("\n[dim]OWASP ZAP: Not configured[/dim]")
+
+    try:
+        from agenticscanner.tools.burp_tool import BurpScanner
+        burp_s = BurpScanner(
+            base_url=os.environ.get("BURP_API_URL", "http://localhost:1337"),
+            api_key=os.environ.get("BURP_API_KEY", ""),
+        )
+        if burp_s.is_available():
+            console.print(f"[green]Burp Suite: Connected[/green]")
+        else:
+            console.print(f"[dim]Burp Suite: Not running[/dim]")
+    except Exception:
+        console.print("[dim]Burp Suite: Not configured[/dim]")
+
+    console.print(f"\n{tool_registry.status()}")
+
+    # Available modes
+    console.print(Panel(
+        "[bold]Commands:[/bold]\n"
+        "  [cyan]hunt[/cyan]     - Multi-target bug bounty (wildcards, batch, concurrent)\n"
+        "  [cyan]scan[/cyan]     - Single target autonomous pentest (v3 engine)\n"
+        "  [cyan]resume[/cyan]   - Resume interrupted scan session\n"
+        "  [cyan]sessions[/cyan] - List saved scan sessions\n"
+        "  [cyan]ai[/cyan]       - Interactive AI chat with tool access\n"
+        "  [cyan]scope[/cyan]    - Resolve wildcards, discover subdomains\n"
+        "  [cyan]zap[/cyan]      - OWASP ZAP integration\n"
+        "  [cyan]burp[/cyan]     - Burp Suite Pro integration\n"
+        "  [cyan]status[/cyan]   - This status page\n"
+        "  [cyan]tools[/cyan]    - List all tools",
+        title="[bold]Available Commands[/bold]",
+        border_style="cyan",
+    ))
+
+    # v3 features
+    features = []
+    try:
+        from agenticscanner.core.waf import WAFDetector
+        features.append("[green]WAF Detection[/green]")
+    except ImportError:
+        features.append("[dim]WAF Detection[/dim]")
+    try:
+        from agenticscanner.core.rag import RAGSystem
+        features.append("[green]RAG Knowledge[/green]")
+    except ImportError:
+        features.append("[dim]RAG Knowledge[/dim]")
+    try:
+        from agenticscanner.core.memory import SessionManager, EpisodicMemory
+        features.append("[green]Session Resume[/green]")
+        features.append("[green]Episodic Memory[/green]")
+    except ImportError:
+        features.append("[dim]Session Resume[/dim]")
+    try:
+        from agenticscanner.core.token_manager import TokenManager
+        features.append("[green]Token Manager[/green]")
+    except ImportError:
+        features.append("[dim]Token Manager[/dim]")
+
+    console.print(Panel(
+        "\n".join(f"  {f}" for f in features),
+        title="[bold]v3 Features[/bold]",
+        border_style="magenta",
+    ))
+
+
+def _show_tools():
+    """Display available tools."""
+    from agenticscanner.tools.registry import tool_registry
+
+    table = Table(title="Pentesting Tools")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Status")
+    table.add_column("Category", style="dim")
+
+    categories = {
+        "nmap": "Network", "nikto": "Web", "gobuster": "Web", "feroxbuster": "Web",
+        "whatweb": "Web", "sqlmap": "Web/Exploit", "wpscan": "Web", "curl": "Web",
+        "hydra": "Brute Force", "john": "Cracking", "hashcat": "Cracking",
+        "netcat": "Network", "enum4linux": "Enum", "smbclient": "Enum",
+        "metasploit": "Exploit", "searchsploit": "Research",
+        "subfinder": "OSINT", "amass": "OSINT", "theharvester": "OSINT",
+        "dnsrecon": "DNS", "whois": "OSINT", "waybackurls": "OSINT",
+        "nuclei": "Vuln Scan", "httpx": "Probe",
+    }
+
+    for name, available in tool_registry.list_all().items():
+        table.add_row(
+            name,
+            "[green]OK[/green]" if available else "[red]Missing[/red]",
+            categories.get(name, "Other"),
+        )
+    console.print(table)
+
+    console.print("\n[bold]External Integrations:[/bold]")
+    console.print("  OWASP ZAP  - [cyan]agenticscanner zap <target>[/cyan]")
+    console.print("  Burp Suite - [cyan]agenticscanner burp <target>[/cyan]")
+    console.print("  Ollama LLM - [cyan]OLLAMA_MODEL in .env[/cyan]")
+
+
+if __name__ == "__main__":
+    app()
