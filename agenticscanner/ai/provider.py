@@ -247,7 +247,10 @@ class AIProvider:
                 errors.append(f"{pname}: {short}")
                 logger.warning(f"[AI] {pname} failed: {short}")
                 if any(code in err_str for code in ["429", "rate_limit", "quota", "ResourceExhausted", "RESOURCE_EXHAUSTED"]):
-                    self._rate_limiter.mark_rate_limited(pname, 120)
+                    # Groq TPM resets per minute, shorter cooldown
+                    cooldown = 60 if pname == "groq" else 120
+                    self._rate_limiter.mark_rate_limited(pname, cooldown)
+                    print(f"[RateLimit] {pname} cooldown {cooldown}s")
                 elif "410" in err_str or "Gone" in err_str:
                     self._rate_limiter.mark_rate_limited(pname, 3600)  # Dead endpoint
                 self._total_errors += 1
