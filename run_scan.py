@@ -1,7 +1,12 @@
-"""Launch comprehensive bug bounty scan against testphp.vulnweb.com"""
+"""
+AgenticScanner v6 — Bug Bounty Scan Launcher
+Usage: python run_scan.py [target_url] [max_iterations]
+Default: http://testphp.vulnweb.com, 80 iterations
+"""
 import asyncio
 import os
-import json
+import sys
+import time
 
 os.environ['LOG_LEVEL'] = 'INFO'
 
@@ -9,27 +14,57 @@ from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
 from agenticscanner.ai.provider import AIProvider
 from agenticscanner.config import AppConfig
 
-ai = AIProvider(AppConfig())
-# Force Groq as primary
-if 'groq' in ai._providers:
-    ai._provider_order = ['groq'] + [p for p in ai._provider_order if p != 'groq']
-    print(f'AI: groq (primary), fallback: {ai._provider_order[1:]}')
-else:
-    print(f'AI: {ai._provider_order}')
+def main():
+    target = sys.argv[1] if len(sys.argv) > 1 else 'http://testphp.vulnweb.com'
+    max_iter = int(sys.argv[2]) if len(sys.argv) > 2 else 80
 
-engine = AgenticPentestEngine(
-    target='http://testphp.vulnweb.com',
-    max_iterations=60,
-    output_dir='./reports',
-    ai=ai,
-    enable_rag=True,
-)
+    print(f"\n{'='*60}")
+    print(f"  AgenticScanner v6 — Bug Bounty Edition")
+    print(f"  Target: {target}")
+    print(f"  Iterations: {max_iter}")
+    print(f"{'='*60}\n")
 
-result = asyncio.run(engine.run())
-findings = result.get('findings', [])
-print(f'\n=== SCAN COMPLETE: {len(findings)} findings ===')
-for f in findings:
-    sev = f.get('severity', '?').upper() if isinstance(f, dict) else getattr(f, 'severity', '?').upper()
-    title = f.get('title', '?') if isinstance(f, dict) else getattr(f, 'title', '?')
-    cat = f.get('category', '?') if isinstance(f, dict) else getattr(f, 'category', '?')
-    print(f'  [{sev}] {title} - {cat}')
+    cfg = AppConfig()
+    ai = AIProvider(cfg)
+
+    # Show provider status
+    status = ai.status()
+    print(f"AI Providers: {status['available']}")
+    print(f"Priority Order: {status['order']}")
+    print(f"Primary: {status['primary']}\n")
+
+    engine = AgenticPentestEngine(
+        target=target,
+        max_iterations=max_iter,
+        output_dir='./reports',
+        ai=ai,
+        enable_rag=True,
+    )
+
+    start = time.time()
+    result = asyncio.run(engine.run())
+    duration = time.time() - start
+
+    findings = result.get('findings', [])
+    print(f'\n{"="*60}')
+    print(f'  SCAN COMPLETE: {len(findings)} findings in {duration:.0f}s')
+    print(f'{"="*60}')
+
+    for f in findings:
+        if isinstance(f, dict):
+            sev = f.get('severity', '?').upper()
+            title = f.get('title', '?')
+            cat = f.get('category', '?')
+            cvss = f.get('cvss_score', '?')
+        else:
+            sev = getattr(f, 'severity', '?').upper()
+            title = getattr(f, 'title', '?')
+            cat = getattr(f, 'category', '?')
+            cvss = '?'
+        print(f'  [{sev}] {title} ({cat}) CVSS: {cvss}')
+
+    print(f'\nReports saved to: ./reports/')
+    print(f'AI Stats: {ai.status()["call_counts"]}')
+
+if __name__ == '__main__':
+    main()

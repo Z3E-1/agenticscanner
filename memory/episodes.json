@@ -275,5 +275,108 @@
       "Cross-Site Scripting"
     ],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-02-17T01:32:10.141702",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "ActiveX D27CDB6E-AE6D-11cf-96B8-444553540000",
+      "Email wvs@acunetix.com",
+      "HTTPServer nginx/1.19.0",
+      "nginx 1.19.0",
+      "Object http://download.macromedia.com/pub/shockwave/cabs/flash/swflash.cab#version=6,0,29,0",
+      "PHP 5.6.40-38+ubuntu20.04.1+deb.sury.org+1",
+      "Script text/JavaScript",
+      "X-Powered-By PHP/5.6.40-38+ubuntu20.04.1+deb.sury.org+1"
+    ],
+    "findings_summary": [
+      {
+        "severity": "medium",
+        "category": "info",
+        "title": "Outdated PHP (5.6.40)"
+      },
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "Missing Headers (2)"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'param' - create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "medium",
+        "category": "clickjacking",
+        "title": "Clickjacking Vulnerable"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQL Injection in create.sql"
+      }
+    ],
+    "successful_tools": [
+      "open_redirect_test",
+      "lfi_test",
+      "wafw00f",
+      "login_and_scan",
+      "csrf_test",
+      "nikto_scan",
+      "whatweb",
+      "cors_test",
+      "clickjacking_test",
+      "nuclei_scan",
+      "add_finding",
+      "xss_test",
+      "security_headers",
+      "nmap_scan",
+      "sqlmap_url",
+      "sqlmap_dump",
+      "gobuster_dir",
+      "fetch_page"
+    ],
+    "failed_tools": [
+      "ssh_command",
+      "sqlmap_dump",
+      "login_and_scan"
+    ],
+    "attack_patterns": [
+      "CLICKJACKING",
+      "Information Disclosure",
+      "Security Headers",
+      "SQL Injection"
+    ],
+    "notes": ""
   }
 ]

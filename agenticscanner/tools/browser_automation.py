@@ -1,0 +1,413 @@
+"""
+Modern Web Scanner — Playwright-based browser automation for SPA/React/Vue apps.
+Features: JS rendering, API interception, form discovery, JWT detection, storage analysis.
+"""
+import asyncio
+import json
+import logging
+import re
+from typing import Optional
+from urllib.parse import urlparse, urljoin
+
+logger = logging.getLogger(__name__)
+
+
+class ModernWebScanner:
+    """Headless browser scanner for JavaScript-heavy applications."""
+
+    def __init__(self, headless: bool = True, timeout: int = 30000):
+        self.headless = headless
+        self.timeout = timeout
+        self.api_calls: list[dict] = []
+        self.js_errors: list[str] = []
+        self._browser = None
+        self._playwright = None
+
+    async def _ensure_browser(self):
+        """Lazy-init Playwright browser."""
+        if self._browser:
+            return
+        try:
+            from playwright.async_api import async_playwright
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.launch(
+                headless=self.headless,
+                args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+            )
+        except ImportError:
+            raise RuntimeError("Playwright not installed. Run: pip install playwright && playwright install chromium")
+
+    async def scan_page(self, url: str) -> dict:
+        """
+        Full page scan: render JS, intercept APIs, analyze forms/storage.
+        Returns comprehensive page analysis.
+        """
+        await self._ensure_browser()
+        self.api_calls = []
+        self.js_errors = []
+
+        context = await self._browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            viewport={"width": 1920, "height": 1080},
+        )
+        page = await context.new_page()
+
+        # Intercept network requests
+        page.on("request", lambda req: self._on_request(req))
+        page.on("response", lambda resp: asyncio.ensure_future(self._on_response(resp)))
+        page.on("pageerror", lambda err: self.js_errors.append(str(err)))
+
+        try:
+            await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+            await page.wait_for_timeout(2000)  # Extra wait for lazy-loaded content
+
+            # Extract everything
+            content = await page.content()
+            forms = await self._extract_forms(page)
+            links = await self._extract_links(page, url)
+            inputs = await self._extract_inputs(page)
+            storage = await self._check_storage(page)
+            meta = await self._extract_meta(page)
+            jwt_tokens = self._find_jwt_tokens(content, storage)
+            api_endpoints = self._categorize_api_calls()
+            frameworks = self._detect_frameworks(content)
+
+            return {
+                "url": url,
+                "title": await page.title(),
+                "content_length": len(content),
+                "forms": forms,
+                "links": links,
+                "inputs": inputs,
+                "storage": storage,
+                "meta": meta,
+                "jwt_tokens": jwt_tokens,
+                "api_endpoints": api_endpoints,
+                "js_errors": self.js_errors[:10],
+                "frameworks": frameworks,
+                "total_api_calls": len(self.api_calls),
+            }
+        except Exception as e:
+            return {"url": url, "error": str(e)}
+        finally:
+            await context.close()
+
+    async def crawl_spa(self, base_url: str, max_pages: int = 15) -> dict:
+        """Crawl a SPA by clicking links and buttons, capturing all routes."""
+        await self._ensure_browser()
+        visited = set()
+        pages_data = []
+        to_visit = [base_url]
+
+        context = await self._browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        )
+        page = await context.new_page()
+        page.on("request", lambda req: self._on_request(req))
+
+        while to_visit and len(visited) < max_pages:
+            url = to_visit.pop(0)
+            if url in visited:
+                continue
+            visited.add(url)
+
+            try:
+                await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+                await page.wait_for_timeout(1500)
+
+                content = await page.content()
+                links = await self._extract_links(page, base_url)
+                forms = await self._extract_forms(page)
+
+                pages_data.append({
+                    "url": url,
+                    "title": await page.title(),
+                    "forms": forms,
+                    "links_count": len(links),
+                })
+
+                for link in links:
+                    parsed = urlparse(link)
+                    base_parsed = urlparse(base_url)
+                    if parsed.netloc == base_parsed.netloc and link not in visited:
+                        to_visit.append(link)
+
+            except Exception as e:
+                logger.warning(f"[Browser] Failed to crawl {url}: {e}")
+
+        await context.close()
+
+        return {
+            "base_url": base_url,
+            "pages_crawled": len(visited),
+            "pages": pages_data,
+            "api_calls": self._categorize_api_calls(),
+            "unique_endpoints": list(visited),
+        }
+
+    def _on_request(self, request):
+        """Capture outgoing requests."""
+        url = request.url
+        if self._is_api_call(url, request.resource_type):
+            self.api_calls.append({
+                "url": url,
+                "method": request.method,
+                "resource_type": request.resource_type,
+                "post_data": request.post_data[:500] if request.post_data else None,
+                "headers": dict(request.headers),
+            })
+
+    async def _on_response(self, response):
+        """Capture responses for API calls."""
+        try:
+            url = response.url
+            for call in self.api_calls:
+                if call["url"] == url and "status" not in call:
+                    call["status"] = response.status
+                    ct = response.headers.get("content-type", "")
+                    call["content_type"] = ct
+                    break
+        except Exception:
+            pass
+
+    def _is_api_call(self, url: str, resource_type: str) -> bool:
+        """Detect if request is an API call."""
+        if resource_type in ("xhr", "fetch", "websocket"):
+            return True
+        api_patterns = ["/api/", "/v1/", "/v2/", "/graphql", "/rest/", "/json", ".json"]
+        return any(p in url.lower() for p in api_patterns)
+
+    async def _extract_forms(self, page) -> list[dict]:
+        """Extract all forms with their inputs."""
+        return await page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('form')).map(form => ({
+                action: form.action || '',
+                method: form.method || 'GET',
+                id: form.id || '',
+                inputs: Array.from(form.querySelectorAll('input, textarea, select')).map(inp => ({
+                    name: inp.name || '',
+                    type: inp.type || 'text',
+                    value: inp.value || '',
+                    id: inp.id || '',
+                    required: inp.required,
+                    placeholder: inp.placeholder || '',
+                })),
+                has_csrf_token: !!form.querySelector('input[name*="csrf"], input[name*="token"], input[name*="_token"]'),
+            }));
+        }""")
+
+    async def _extract_links(self, page, base_url: str) -> list[str]:
+        """Extract all navigable links."""
+        raw_links = await page.evaluate("""() => {
+            const links = new Set();
+            document.querySelectorAll('a[href]').forEach(a => links.add(a.href));
+            document.querySelectorAll('[onclick], [data-href], [data-url]').forEach(el => {
+                const href = el.getAttribute('data-href') || el.getAttribute('data-url');
+                if (href) links.add(href);
+            });
+            return [...links];
+        }""")
+        parsed_base = urlparse(base_url)
+        return [l for l in raw_links if urlparse(l).netloc == parsed_base.netloc and not l.endswith(('.css', '.js', '.png', '.jpg', '.gif', '.ico', '.svg', '.woff', '.woff2'))]
+
+    async def _extract_inputs(self, page) -> list[dict]:
+        """Extract all input fields (including outside forms)."""
+        return await page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('input, textarea, select')).map(inp => ({
+                name: inp.name || '',
+                type: inp.type || 'text',
+                id: inp.id || '',
+                form: inp.form ? inp.form.id : 'none',
+                value: inp.value || '',
+            })).filter(i => i.name || i.id);
+        }""")
+
+    async def _check_storage(self, page) -> dict:
+        """Check localStorage and sessionStorage for sensitive data."""
+        return await page.evaluate("""() => {
+            const result = {localStorage: {}, sessionStorage: {}, cookies: document.cookie};
+            try {
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    result.localStorage[key] = localStorage.getItem(key).substring(0, 200);
+                }
+            } catch(e) {}
+            try {
+                for (let i = 0; i < sessionStorage.length; i++) {
+                    const key = sessionStorage.key(i);
+                    result.sessionStorage[key] = sessionStorage.getItem(key).substring(0, 200);
+                }
+            } catch(e) {}
+            return result;
+        }""")
+
+    async def _extract_meta(self, page) -> dict:
+        """Extract page metadata."""
+        return await page.evaluate("""() => {
+            const meta = {};
+            document.querySelectorAll('meta').forEach(m => {
+                const name = m.getAttribute('name') || m.getAttribute('property') || '';
+                if (name) meta[name] = m.content || '';
+            });
+            meta['generator'] = document.querySelector('meta[name=generator]')?.content || '';
+            return meta;
+        }""")
+
+    def _find_jwt_tokens(self, content: str, storage: dict) -> list[dict]:
+        """Find JWT tokens in page content and storage."""
+        jwt_pattern = r'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'
+        tokens = []
+        seen = set()
+
+        # Search in storage
+        for store_type in ["localStorage", "sessionStorage"]:
+            for key, val in storage.get(store_type, {}).items():
+                for match in re.findall(jwt_pattern, str(val)):
+                    if match not in seen:
+                        seen.add(match)
+                        tokens.append({"token": match[:80] + "...", "source": f"{store_type}.{key}", "full_token": match})
+
+        # Search in cookies
+        for match in re.findall(jwt_pattern, storage.get("cookies", "")):
+            if match not in seen:
+                seen.add(match)
+                tokens.append({"token": match[:80] + "...", "source": "cookie", "full_token": match})
+
+        # Search in page content (limited)
+        for match in re.findall(jwt_pattern, content[:50000]):
+            if match not in seen:
+                seen.add(match)
+                tokens.append({"token": match[:80] + "...", "source": "page_content", "full_token": match})
+
+        return tokens
+
+    def _categorize_api_calls(self) -> list[dict]:
+        """Categorize captured API calls."""
+        unique = {}
+        for call in self.api_calls:
+            key = f"{call['method']}:{urlparse(call['url']).path}"
+            if key not in unique:
+                unique[key] = {
+                    "method": call["method"],
+                    "url": call["url"],
+                    "path": urlparse(call["url"]).path,
+                    "has_auth": any(h in call.get("headers", {}) for h in ["authorization", "x-auth-token", "x-api-key"]),
+                    "content_type": call.get("content_type", ""),
+                    "count": 0,
+                }
+            unique[key]["count"] += 1
+        return list(unique.values())
+
+    def _detect_frameworks(self, content: str) -> list[str]:
+        """Detect frontend frameworks."""
+        frameworks = []
+        checks = {
+            "React": ["__NEXT_DATA__", "react-root", "_reactRootContainer", "data-reactroot"],
+            "Vue.js": ["__vue__", "v-cloak", "data-v-", "Vue.config"],
+            "Angular": ["ng-version", "ng-app", "_nghost", "ng-controller"],
+            "Svelte": ["__svelte", "svelte-"],
+            "jQuery": ["jquery", "jQuery"],
+            "Bootstrap": ["bootstrap"],
+            "Tailwind": ["tailwind"],
+            "Next.js": ["__NEXT_DATA__", "_next/"],
+            "Nuxt.js": ["__NUXT__", "_nuxt/"],
+        }
+        for name, patterns in checks.items():
+            if any(p in content for p in patterns):
+                frameworks.append(name)
+        return frameworks
+
+    async def close(self):
+        """Close browser."""
+        if self._browser:
+            await self._browser.close()
+        if self._playwright:
+            await self._playwright.stop()
+
+
+class AuthTester:
+    """JWT and authentication flow vulnerability tester."""
+
+    def test_jwt(self, token: str) -> list[dict]:
+        """Test JWT token for vulnerabilities."""
+        findings = []
+        try:
+            import base64
+            parts = token.split(".")
+            if len(parts) != 3:
+                return [{"severity": "info", "title": "Invalid JWT format", "description": f"Token has {len(parts)} parts instead of 3"}]
+
+            # Decode header
+            header_b64 = parts[0] + "=" * (4 - len(parts[0]) % 4)
+            header = json.loads(base64.urlsafe_b64decode(header_b64))
+
+            # Decode payload
+            payload_b64 = parts[1] + "=" * (4 - len(parts[1]) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(payload_b64))
+
+            # Check none algorithm
+            alg = header.get("alg", "")
+            if alg.lower() in ("none", ""):
+                findings.append({
+                    "severity": "critical",
+                    "category": "jwt",
+                    "title": "JWT None Algorithm Accepted",
+                    "description": f"Token uses algorithm '{alg}' — signature verification may be bypassed",
+                })
+
+            # Check weak HS256 with common secrets
+            if alg.startswith("HS"):
+                try:
+                    import hmac, hashlib as hl
+                    common_secrets = ["secret", "password", "123456", "jwt_secret", "key",
+                                     "supersecret", "changeme", "test", "admin"]
+                    for secret in common_secrets:
+                        signing_input = f"{parts[0]}.{parts[1]}".encode()
+                        expected_sig = base64.urlsafe_b64encode(
+                            hmac.new(secret.encode(), signing_input, hl.sha256).digest()
+                        ).rstrip(b"=").decode()
+                        if expected_sig == parts[2]:
+                            findings.append({
+                                "severity": "critical",
+                                "category": "jwt",
+                                "title": f"JWT Weak Secret: '{secret}'",
+                                "description": f"Token signed with weak secret '{secret}'. Full compromise possible.",
+                            })
+                            break
+                except Exception:
+                    pass
+
+            # Check expiration
+            import time as _time
+            exp = payload.get("exp")
+            if exp:
+                if exp < _time.time():
+                    findings.append({
+                        "severity": "medium",
+                        "category": "jwt",
+                        "title": "JWT Token Expired But Accepted",
+                        "description": f"Token expired at {exp}, still being used",
+                    })
+            else:
+                findings.append({
+                    "severity": "medium",
+                    "category": "jwt",
+                    "title": "JWT Missing Expiration",
+                    "description": "Token has no 'exp' claim — never expires",
+                })
+
+            # Check sensitive data in payload
+            sensitive_keys = ["password", "passwd", "secret", "ssn", "credit_card", "cc"]
+            for key in payload:
+                if key.lower() in sensitive_keys:
+                    findings.append({
+                        "severity": "high",
+                        "category": "jwt",
+                        "title": f"JWT Contains Sensitive Data: {key}",
+                        "description": f"Token payload contains '{key}' field",
+                    })
+
+        except Exception as e:
+            findings.append({"severity": "info", "title": "JWT Parse Error", "description": str(e)})
+
+        return findings

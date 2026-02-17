@@ -1,84 +1,88 @@
 """
-Multi-Provider AI Manager v3 with automatic fallback & smart routing.
+Multi-Provider AI Manager v6 with Ollama-first strategy, rate limiting & cache.
 
-Features:
-- Multi-provider: Gemini, Groq, Ollama, HuggingFace, OpenRouter
-- Automatic fallback chain on failure
-- Smart routing: route tasks to best provider (P15)
-- Function calling support for compatible providers (P2)
-- Rate limit tracking & cooldown
-- Optimized for low-resource systems (4GB VRAM / GTX 1650 Ti)
+Priority: Ollama (local, free, no limits) -> Groq (fast, free tier) -> others as fallback.
+Optimized for: GTX 1650 Ti 4GB VRAM, 16GB RAM.
 """
 import asyncio
 import logging
 import time
 from typing import Optional, Any
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from agenticscanner.config import config, AppConfig
+from agenticscanner.ai.rate_limiter import RateLimitManager, AIResponseCache
 
 logger = logging.getLogger(__name__)
 
 
 # ═══════════════════════════════════════════════════════════════
-# TASK ROUTING CONFIG (P15)
+# TASK ROUTING CONFIG
 # ═══════════════════════════════════════════════════════════════
 
 TASK_ROUTES = {
-    # task_type -> preferred provider (falls back to normal chain)
-    "pentest_reasoning": ["gemini", "groq", "ollama"],      # complex reasoning -> best model
-    "report_writing":    ["gemini", "groq", "ollama"],       # long text gen
-    "code_analysis":     ["groq", "gemini", "ollama"],       # fast code analysis
-    "quick_decision":    ["groq", "ollama", "gemini"],       # low latency
-    "local_private":     ["ollama"],                          # sensitive data -> local only
-    "summarize":         ["groq", "gemini", "ollama"],       # fast summarization
+    "pentest_reasoning": ["groq", "ollama"],
+    "report_writing":    ["groq", "ollama"],
+    "code_analysis":     ["groq", "ollama"],
+    "quick_decision":    ["ollama", "groq"],
+    "local_private":     ["ollama"],
+    "summarize":         ["groq", "ollama"],
 }
 
-# Provider capabilities
 PROVIDER_CAPS = {
-    "gemini": {"function_calling": True, "max_tokens": 1_000_000, "speed": "medium", "quality": "high"},
-    "groq":   {"function_calling": True, "max_tokens": 128_000, "speed": "fast", "quality": "high"},
-    "ollama": {"function_calling": False, "max_tokens": 32_768, "speed": "slow", "quality": "medium"},
-    "huggingface": {"function_calling": False, "max_tokens": 4096, "speed": "medium", "quality": "medium"},
-    "openrouter":  {"function_calling": True, "max_tokens": 128_000, "speed": "medium", "quality": "high"},
+    "gemini":      {"function_calling": True,  "max_tokens": 1_000_000, "speed": "medium", "quality": "high"},
+    "groq":        {"function_calling": True,  "max_tokens": 128_000,   "speed": "fast",   "quality": "high"},
+    "ollama":      {"function_calling": False, "max_tokens": 8_192,     "speed": "slow",   "quality": "medium"},
+    "huggingface": {"function_calling": False, "max_tokens": 4_096,     "speed": "medium", "quality": "medium"},
+    "openrouter":  {"function_calling": True,  "max_tokens": 128_000,   "speed": "medium", "quality": "high"},
 }
 
 
 class AIProvider:
-    """Unified AI provider v3 with smart routing and fallback."""
+    """Unified AI provider v6 — Ollama-first with smart fallback."""
 
     def __init__(self, app_config: Optional[AppConfig] = None):
         self.config = app_config or config
         self._providers: dict[str, BaseChatModel] = {}
         self._provider_order: list[str] = []
-        self._rate_limits: dict[str, float] = {}  # provider -> cooldown_until timestamp
+        self._rate_limiter = RateLimitManager()
+        self._cache = AIResponseCache(ttl=1800)
         self._call_counts: dict[str, int] = {}
         self._total_calls = 0
         self._total_errors = 0
+        self._total_cached = 0
         self._initialize_providers()
 
     def _initialize_providers(self):
-        """Initialize all available AI providers in priority order."""
+        """Initialize providers with smart priority."""
         primary = self.config.ai.primary_provider
         available = self.config.get_available_providers()
 
-        self._provider_order = [primary] if primary in available else []
+        # Build priority: primary first, then Groq (high quality), then Ollama (reliable fallback)
+        order = []
+        if primary in available:
+            order.append(primary)
+        # Ensure groq and ollama are high priority (groq=quality, ollama=reliability)
+        for p in ["groq", "ollama"]:
+            if p in available and p not in order:
+                order.append(p)
         for p in available:
-            if p not in self._provider_order:
-                self._provider_order.append(p)
+            if p not in order:
+                order.append(p)
+        self._provider_order = order
 
-        for provider_name in self._provider_order:
+        for name in self._provider_order:
             try:
-                llm = self._create_provider(provider_name)
+                llm = self._create_provider(name)
                 if llm:
-                    self._providers[provider_name] = llm
-                    self._call_counts[provider_name] = 0
-                    logger.info(f"[AI] {provider_name} provider initialized")
+                    self._providers[name] = llm
+                    self._call_counts[name] = 0
+                    logger.info(f"[AI] {name} initialized")
             except Exception as e:
-                logger.warning(f"[AI] Failed to init {provider_name}: {e}")
+                logger.warning(f"[AI] Failed to init {name}: {e}")
 
     def _create_provider(self, name: str) -> Optional[BaseChatModel]:
-        """Create a LangChain LLM instance for the given provider."""
+        """Create LangChain LLM instance."""
         ai = self.config.ai
 
         if name == "gemini" and ai.gemini_api_key:
@@ -88,7 +92,7 @@ class AIProvider:
                 google_api_key=ai.gemini_api_key,
                 temperature=0.1,
                 max_output_tokens=8192,
-                max_retries=1,  # Fail fast on 429 instead of retrying 40+ seconds
+                max_retries=1,
                 timeout=30,
             )
 
@@ -106,9 +110,9 @@ class AIProvider:
             return ChatOllama(
                 model=ai.ollama_model,
                 base_url=ai.ollama_base_url,
-                temperature=0.05,  # Lower temp = more deterministic tool selection
-                num_ctx=8192,  # Reduced: fits compressed prompt, much faster on 4GB VRAM
-                num_predict=1024,  # Shorter output = faster generation (tool calls are short)
+                temperature=0.05,
+                num_ctx=4096,       # Small context = fast on 4GB VRAM
+                num_predict=1024,   # Short output for tool calls
                 top_p=0.9,
             )
 
@@ -118,13 +122,9 @@ class AIProvider:
                 llm = HuggingFaceEndpoint(
                     repo_id="mistralai/Mistral-7B-Instruct-v0.3",
                     huggingfacehub_api_token=ai.huggingface_api_key,
-                    temperature=0.1,
-                    max_new_tokens=2048,
+                    temperature=0.1, max_new_tokens=2048,
                 )
                 return ChatHuggingFace(llm=llm)
-            except ImportError:
-                logger.warning("[AI] langchain-huggingface not installed")
-                return None
             except Exception as e:
                 logger.warning(f"[AI] HuggingFace init error: {e}")
                 return None
@@ -138,49 +138,31 @@ class AIProvider:
                 model="meta-llama/llama-3.3-70b-instruct:free",
                 api_key=ai.openrouter_api_key,
                 base_url="https://openrouter.ai/api/v1",
-                temperature=0.1,
-                max_tokens=8192,
+                temperature=0.1, max_tokens=8192,
             )
-
         return None
 
-    def _is_rate_limited(self, provider: str) -> bool:
-        """Check if provider is currently rate-limited."""
-        cooldown = self._rate_limits.get(provider, 0)
-        return time.time() < cooldown
-
-    def _mark_rate_limited(self, provider: str, seconds: int = 60):
-        """Mark provider as rate-limited."""
-        self._rate_limits[provider] = time.time() + seconds
-        logger.warning(f"[AI] {provider} rate-limited for {seconds}s")
-
     def _get_route_order(self, task_type: Optional[str] = None) -> list[str]:
-        """Get provider order for a specific task type (P15)."""
+        """Get provider order, respecting rate limits."""
         if task_type and task_type in TASK_ROUTES:
             preferred = TASK_ROUTES[task_type]
-            order = [p for p in preferred if p in self._providers and not self._is_rate_limited(p)]
-            # Add remaining providers as fallback
+            order = [p for p in preferred if p in self._providers and self._rate_limiter.can_call(p)]
             for p in self._provider_order:
-                if p not in order and p in self._providers and not self._is_rate_limited(p):
+                if p not in order and p in self._providers:
                     order.append(p)
             return order
-        # Default: exclude rate-limited
-        return [p for p in self._provider_order if not self._is_rate_limited(p)] or self._provider_order
+        available = [p for p in self._provider_order if self._rate_limiter.can_call(p)]
+        # Always include all as final fallback
+        return available or self._provider_order
 
     def get_llm(self, provider: Optional[str] = None) -> BaseChatModel:
-        """Get a LangChain LLM instance. Falls back automatically."""
+        """Get a LangChain LLM instance."""
         if provider and provider in self._providers:
             return self._providers[provider]
         for name in self._provider_order:
             if name in self._providers:
                 return self._providers[name]
-        raise RuntimeError(
-            "No AI provider available! Set at least one API key in .env.\n"
-            "Free options:\n"
-            "  - GEMINI_API_KEY from https://aistudio.google.com/app/apikey\n"
-            "  - GROQ_API_KEY from https://console.groq.com/keys\n"
-            "  - Or run Ollama locally: ollama pull qwen3:8b"
-        )
+        raise RuntimeError("No AI provider available! Set API keys in .env or run Ollama.")
 
     async def chat(
         self,
@@ -189,8 +171,16 @@ class AIProvider:
         provider: Optional[str] = None,
         task_type: Optional[str] = None,
         timeout: int = 180,
+        use_cache: bool = False,
     ) -> str:
-        """Send a chat message with smart routing and auto-fallback."""
+        """Send chat with smart routing, rate limiting, cache & auto-fallback."""
+        # Check cache first
+        if use_cache:
+            cached = self._cache.get(system_prompt, prompt)
+            if cached:
+                self._total_cached += 1
+                return cached
+
         errors = []
         self._total_calls += 1
 
@@ -202,50 +192,64 @@ class AIProvider:
         for pname in providers_to_try:
             if pname not in self._providers:
                 continue
-            # Skip rate-limited providers (unless it's the only one)
-            if self._is_rate_limited(pname) and len([p for p in providers_to_try if p in self._providers and not self._is_rate_limited(p)]) > 0:
-                errors.append(f"{pname}: rate-limited, skipping")
-                continue
+
+            # Check rate limit (but allow if it's the last option)
+            if not self._rate_limiter.can_call(pname):
+                remaining = [p for p in providers_to_try if p in self._providers and self._rate_limiter.can_call(p) and p != pname]
+                if remaining:
+                    wait = self._rate_limiter.get_wait_time(pname)
+                    errors.append(f"{pname}: rate-limited ({wait:.0f}s)")
+                    continue
+                else:
+                    # Last resort: wait for cooldown
+                    wait = self._rate_limiter.get_wait_time(pname)
+                    if wait > 0 and wait < 120:
+                        logger.info(f"[AI] Waiting {wait:.0f}s for {pname} cooldown (last provider)")
+                        await asyncio.sleep(wait)
+
             try:
                 llm = self._providers[pname]
                 messages = []
                 if system_prompt:
                     messages.append(SystemMessage(content=system_prompt))
-                # Disable thinking mode for qwen3 models (saves 50%+ latency)
+
                 effective_prompt = prompt
                 if pname == "ollama":
-                    model_name = getattr(self._providers.get(pname), "model", "")
-                    if "qwen3" in str(model_name).lower():
+                    model_name = str(getattr(llm, "model", ""))
+                    if "qwen3" in model_name.lower():
                         effective_prompt = "/no_think " + prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
-                # Use longer timeout for local models
                 effective_timeout = timeout if pname != "ollama" else max(timeout, 300)
                 response = await asyncio.wait_for(
                     llm.ainvoke(messages), timeout=effective_timeout
                 )
-                self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
-                logger.info(f"[AI] Response from {pname} ({len(response.content)} chars)")
-                return response.content
 
-            except asyncio.CancelledError:
-                errors.append(f"{pname}: cancelled")
-                continue
+                self._rate_limiter.record_call(pname)
+                self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
+                result = response.content
+                logger.info(f"[AI] {pname} OK ({len(result)} chars)")
+
+                if use_cache:
+                    self._cache.put(system_prompt, prompt, result)
+
+                return result
+
             except asyncio.TimeoutError:
-                errors.append(f"{pname}: timeout {timeout}s")
-                logger.warning(f"[AI] {pname} timed out after {timeout}s")
+                errors.append(f"{pname}: timeout {effective_timeout}s")
+                logger.warning(f"[AI] {pname} timed out")
                 continue
             except KeyboardInterrupt:
                 raise
             except BaseException as e:
                 err_str = str(e)
-                short_err = err_str[:120] + "..." if len(err_str) > 120 else err_str
-                errors.append(f"{pname}: {short_err}")
-                logger.debug(f"[AI] {pname} full error: {err_str}")
-                logger.warning(f"[AI] {pname} failed: {short_err}")
-                # Rate limit detection
-                if any(code in err_str for code in ["429", "rate_limit", "quota", "ResourceExhausted"]):
-                    self._mark_rate_limited(pname, 120)
+                short = err_str[:120] + "..." if len(err_str) > 120 else err_str
+                errors.append(f"{pname}: {short}")
+                logger.warning(f"[AI] {pname} failed: {short}")
+                if any(code in err_str for code in ["429", "rate_limit", "quota", "ResourceExhausted", "RESOURCE_EXHAUSTED"]):
+                    self._rate_limiter.mark_rate_limited(pname, 120)
+                elif "410" in err_str or "Gone" in err_str:
+                    self._rate_limiter.mark_rate_limited(pname, 3600)  # Dead endpoint
                 self._total_errors += 1
                 continue
 
@@ -259,66 +263,42 @@ class AIProvider:
         provider: Optional[str] = None,
         task_type: Optional[str] = None,
     ) -> dict[str, Any]:
-        """
-        Chat with function calling support (P2).
-        Returns: {"content": str, "tool_calls": list[dict]} 
-        Falls back to text-only if provider doesn't support tools.
-        """
+        """Chat with function calling support."""
         if not tools:
             content = await self.chat(prompt, system_prompt, provider, task_type)
             return {"content": content, "tool_calls": []}
 
-        providers_to_try = self._get_route_order(task_type)
-        
-        for pname in providers_to_try:
+        for pname in self._get_route_order(task_type):
             if pname not in self._providers:
                 continue
             caps = PROVIDER_CAPS.get(pname, {})
-            
-            if caps.get("function_calling"):
-                try:
-                    llm = self._providers[pname]
-                    llm_with_tools = llm.bind_tools(tools)
-                    messages = []
-                    if system_prompt:
-                        messages.append(SystemMessage(content=system_prompt))
-                    messages.append(HumanMessage(content=prompt))
-                    
-                    response = await asyncio.wait_for(
-                        llm_with_tools.ainvoke(messages), timeout=60
-                    )
-                    
-                    tool_calls = []
-                    if hasattr(response, "tool_calls") and response.tool_calls:
-                        for tc in response.tool_calls:
-                            tool_calls.append({
-                                "name": tc.get("name", ""),
-                                "args": tc.get("args", {}),
-                            })
-                    
-                    return {
-                        "content": response.content or "",
-                        "tool_calls": tool_calls,
-                    }
-                except Exception as e:
-                    logger.warning(f"[AI] {pname} function calling failed: {e}")
-                    continue
-        
-        # Fallback: text-only
+            if not caps.get("function_calling"):
+                continue
+            try:
+                llm = self._providers[pname]
+                llm_with_tools = llm.bind_tools(tools)
+                messages = []
+                if system_prompt:
+                    messages.append(SystemMessage(content=system_prompt))
+                messages.append(HumanMessage(content=prompt))
+                response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=60)
+                tool_calls = []
+                if hasattr(response, "tool_calls") and response.tool_calls:
+                    for tc in response.tool_calls:
+                        tool_calls.append({"name": tc.get("name", ""), "args": tc.get("args", {})})
+                return {"content": response.content or "", "tool_calls": tool_calls}
+            except Exception as e:
+                logger.warning(f"[AI] {pname} tool call failed: {e}")
+                continue
+
         content = await self.chat(prompt, system_prompt, provider, task_type)
         return {"content": content, "tool_calls": []}
 
-    def chat_sync(
-        self,
-        prompt: str,
-        system_prompt: str = "",
-        provider: Optional[str] = None,
-    ) -> str:
-        """Synchronous version of chat."""
+    def chat_sync(self, prompt: str, system_prompt: str = "", provider: Optional[str] = None) -> str:
+        """Synchronous chat."""
         return asyncio.run(self.chat(prompt, system_prompt, provider))
 
     def get_langchain_llm(self, provider: Optional[str] = None) -> BaseChatModel:
-        """Get raw LangChain LLM for use in chains/agents."""
         return self.get_llm(provider)
 
     @property
@@ -326,7 +306,6 @@ class AIProvider:
         return list(self._providers.keys())
 
     def status(self) -> dict:
-        """Return status of all providers."""
         return {
             "primary": self.config.ai.primary_provider,
             "available": self.available_providers,
@@ -334,7 +313,9 @@ class AIProvider:
             "call_counts": dict(self._call_counts),
             "total_calls": self._total_calls,
             "total_errors": self._total_errors,
-            "rate_limited": [p for p in self._providers if self._is_rate_limited(p)],
+            "total_cached": self._total_cached,
+            "cache_stats": self._cache.stats,
+            "rate_limits": self._rate_limiter.status(),
         }
 
 
