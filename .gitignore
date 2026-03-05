@@ -9,3 +9,7 @@ reports/
 venv/
 dist/
 *.egg-info/
+.pytest_cache/
+rag_db_test/
+memory/
+rag_db/
