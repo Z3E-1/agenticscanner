@@ -3,6 +3,7 @@ AgenticScanner CLI v7 - Full-featured command-line interface.
 
 Commands:
   hunt       - Multi-target bug bounty scan (wildcard, file, batch)
+  bounty     - HackerOne / BugCrowd platform integration
   scan       - Single target agentic pentest (v7 engine)
   resume     - Resume interrupted scan session
   sessions   - List saved scan sessions
@@ -580,6 +581,291 @@ Tip: User can type 'ssh <command>' to run directly, or 'scan <target>' for full 
 
 
 # ═══════════════════════════════════════════════════════════════
+# BOUNTY - Bug Bounty Platform Integration (HackerOne / BugCrowd)
+# ═══════════════════════════════════════════════════════════════
+
+@app.command()
+def bounty(
+    platform: str = typer.Option(..., "--platform", "-p", help="Platform: hackerone or bugcrowd"),
+    program: str = typer.Option("", "--program", help="Program handle (H1) or code/UUID (BC)"),
+    list_programs: bool = typer.Option(False, "--list", help="List available programs"),
+    resolve_scope: bool = typer.Option(True, "--resolve-scope/--no-resolve-scope", help="Auto-resolve wildcard subdomains"),
+    concurrent: int = typer.Option(2, "--concurrent", "-c", help="Max concurrent target scans"),
+    iterations: int = typer.Option(30, "--iterations", "-i", help="Max iterations per target"),
+    output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
+    auto_submit: bool = typer.Option(False, "--auto-submit", help="Auto-submit verified findings (USE WITH CAUTION)"),
+    dry_run: bool = typer.Option(True, "--dry-run/--no-dry-run", help="Preview submissions without sending (default: true)"),
+    severity_filter: str = typer.Option("critical,high", "--severity", help="Only submit these severities (comma-separated)"),
+    token: str = typer.Option("", "--token", help="API token (overrides env var)"),
+    username: str = typer.Option("", "--username", "-u", help="HackerOne username (overrides H1_USERNAME env var)"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """
+    Bug bounty platform integration: HackerOne & BugCrowd.
+
+    Fetch program scope, resolve targets, scan, and optionally submit findings.
+
+    Examples:\n
+      agenticscanner bounty -p hackerone --list\n
+      agenticscanner bounty -p hackerone --program paypal -i 50\n
+      agenticscanner bounty -p bugcrowd --program tesla -i 100 --concurrent 3\n
+      agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high\n
+      agenticscanner bounty -p hackerone --program paypal --no-resolve-scope
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+
+    platform = platform.lower().strip()
+    if platform not in ("hackerone", "bugcrowd"):
+        console.print(f"[red]Unknown platform '{platform}'. Use 'hackerone' or 'bugcrowd'.[/red]")
+        raise typer.Exit(1)
+
+    # ── Initialize platform API ──
+    try:
+        if platform == "hackerone":
+            from agenticscanner.platforms.hackerone import HackerOneAPI
+
+            h1_user = username or os.getenv("H1_USERNAME", "")
+            h1_token = token or os.getenv("H1_API_TOKEN", "")
+            if not h1_user or not h1_token:
+                console.print(Panel(
+                    "[bold red]HackerOne credentials required![/bold red]\n\n"
+                    "Set environment variables:\n"
+                    "  H1_USERNAME=your_hackerone_username\n"
+                    "  H1_API_TOKEN=your_api_token\n\n"
+                    "Or pass via CLI:\n"
+                    "  --username your_user --token your_token\n\n"
+                    "Generate token at: https://hackerone.com/settings/api_token/edit",
+                    title="HackerOne Auth", border_style="red",
+                ))
+                raise typer.Exit(1)
+
+            api = HackerOneAPI(username=h1_user, api_token=h1_token)
+            console.print(f"[green]HackerOne API initialized (user: {h1_user})[/green]")
+
+        else:  # bugcrowd
+            from agenticscanner.platforms.bugcrowd import BugCrowdAPI
+
+            bc_token = token or os.getenv("BC_API_TOKEN", "")
+            if not bc_token:
+                console.print(Panel(
+                    "[bold red]BugCrowd API token required![/bold red]\n\n"
+                    "Set environment variable:\n"
+                    "  BC_API_TOKEN=your_bugcrowd_token\n\n"
+                    "Or pass via CLI:\n"
+                    "  --token your_token\n\n"
+                    "Generate at: https://bugcrowd.com/settings/api",
+                    title="BugCrowd Auth", border_style="red",
+                ))
+                raise typer.Exit(1)
+
+            api = BugCrowdAPI(api_token=bc_token)
+            console.print(f"[green]BugCrowd API initialized[/green]")
+
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+
+    # ── List programs ──
+    if list_programs:
+        with console.status(f"[cyan]Fetching {platform} programs...[/cyan]"):
+            try:
+                programs = api.get_programs()
+            except Exception as e:
+                console.print(f"[red]API error: {e}[/red]")
+                raise typer.Exit(1)
+
+        if not programs:
+            console.print("[yellow]No programs found. Check your API credentials.[/yellow]")
+            raise typer.Exit(0)
+
+        table = Table(title=f"{platform.title()} Programs ({len(programs)})")
+
+        if platform == "hackerone":
+            table.add_column("#", style="dim")
+            table.add_column("Handle", style="cyan")
+            table.add_column("Name", style="yellow")
+            table.add_column("State", style="green")
+            table.add_column("Bounties")
+            table.add_column("URL", style="dim")
+
+            for i, p in enumerate(programs[:50], 1):
+                table.add_row(
+                    str(i), p.handle, p.name[:40],
+                    p.state[:20],
+                    "[green]Yes[/green]" if p.offers_bounties else "[dim]No[/dim]",
+                    p.url[:50],
+                )
+        else:  # bugcrowd
+            table.add_column("#", style="dim")
+            table.add_column("Code", style="cyan")
+            table.add_column("Name", style="yellow")
+            table.add_column("Organization", style="green")
+            table.add_column("Reward Range")
+            table.add_column("Category", style="dim")
+
+            for i, p in enumerate(programs[:50], 1):
+                reward = f"${p.min_reward:.0f}–${p.max_reward:.0f}" if p.max_reward else "VDP"
+                table.add_row(
+                    str(i), p.code[:25], p.name[:35],
+                    p.organization[:25], reward, p.category[:15],
+                )
+
+        console.print(table)
+
+        if len(programs) > 50:
+            console.print(f"[dim]... and {len(programs) - 50} more programs[/dim]")
+        return
+
+    # ── Program scan ──
+    if not program:
+        console.print("[red]--program is required. Use --list to see available programs.[/red]")
+        raise typer.Exit(1)
+
+    # Fetch scope
+    with console.status(f"[cyan]Fetching scope for '{program}'...[/cyan]"):
+        try:
+            scope_data = api.get_scope_summary(program)
+        except LookupError:
+            console.print(f"[red]Program '{program}' not found on {platform}.[/red]")
+            raise typer.Exit(1)
+        except PermissionError as e:
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(1)
+        except Exception as e:
+            console.print(f"[red]Error fetching scope: {e}[/red]")
+            raise typer.Exit(1)
+
+    in_scope = scope_data.get("in_scope", [])
+    out_of_scope = scope_data.get("out_of_scope", [])
+    bounty_range = scope_data.get("bounty_range", {})
+
+    # Display scope
+    console.print(Panel(
+        f"[bold]Platform:[/bold] {platform}\n"
+        f"[bold]Program:[/bold] {program}\n"
+        f"[bold]In-scope targets:[/bold] {len(in_scope)}\n"
+        f"[bold]Out-of-scope:[/bold] {len(out_of_scope)}\n"
+        f"[bold]Bounty range:[/bold] {json.dumps(bounty_range, default=str) if bounty_range else 'N/A'}\n"
+        f"[bold]Concurrent:[/bold] {concurrent}\n"
+        f"[bold]Iterations/target:[/bold] {iterations}\n"
+        f"[bold]Auto-submit:[/bold] {auto_submit}\n"
+        f"[bold]Dry-run:[/bold] {dry_run}\n\n"
+        + "[bold green]In-scope:[/bold green]\n"
+        + "\n".join(f"  + {t}" for t in in_scope[:20])
+        + (f"\n  ... and {len(in_scope) - 20} more" if len(in_scope) > 20 else "")
+        + ("\n\n[bold red]Out-of-scope:[/bold red]\n"
+           + "\n".join(f"  - {t}" for t in out_of_scope[:10])
+           if out_of_scope else ""),
+        title=f"[bold yellow]Bounty Scope: {program}[/bold yellow]",
+        border_style="yellow",
+    ))
+
+    if not in_scope:
+        console.print("[red]No in-scope targets found for this program.[/red]")
+        raise typer.Exit(1)
+
+    if not Confirm.ask("[bold red]Do you have AUTHORIZATION to test these targets?[/bold red]"):
+        console.print("[bold red]Cancelled.[/bold red]")
+        raise typer.Exit(1)
+
+    _ensure_ssh()
+
+    # ── Run scope resolver + pipeline ──
+    from agenticscanner.platforms.scope_resolver import BountyScopeResolver
+    from agenticscanner.platforms.report_submitter import ReportSubmitter
+
+    severity_list = [s.strip().lower() for s in severity_filter.split(",") if s.strip()]
+
+    def status_cb(msg):
+        console.print(f"  {msg}")
+
+    resolver = BountyScopeResolver(api, on_status=status_cb)
+
+    # Set up auto-submit if enabled
+    submitter = None
+    if auto_submit:
+        submitter = ReportSubmitter(api, platform=platform, output_dir=output)
+
+        if dry_run:
+            console.print("[yellow]Auto-submit is in DRY-RUN mode. No reports will actually be sent.[/yellow]")
+        else:
+            console.print("[bold red]⚠ AUTO-SUBMIT IS LIVE! Reports will be sent to the platform.[/bold red]")
+            if not Confirm.ask("[bold red]Are you SURE you want live auto-submit?[/bold red]"):
+                console.print("[yellow]Switched to dry-run mode.[/yellow]")
+                dry_run = True
+
+    def on_finding_callback(finding):
+        """Called for each finding during the scan."""
+        if not submitter:
+            return
+        data = submitter.finding_to_submission_data(finding)
+        if data["severity"].lower() not in severity_list:
+            return
+        if not data.get("verified", False) and os.getenv("AUTO_SUBMIT_VERIFIED_ONLY", "true").lower() in ("true", "1"):
+            return
+
+        def confirm(title, severity):
+            if dry_run:
+                return True
+            return Confirm.ask(
+                f"[bold]Submit [{severity.upper()}] {title} to {platform}?[/bold]"
+            )
+
+        record = submitter.submit_finding(
+            finding, program,
+            dry_run=dry_run,
+            require_verified=os.getenv("AUTO_SUBMIT_VERIFIED_ONLY", "true").lower() in ("true", "1"),
+            confirm_callback=confirm if not dry_run else None,
+        )
+        status = "DRY-RUN" if record.dry_run else "SUBMITTED"
+        console.print(
+            f"  [{'yellow' if record.dry_run else 'green'}]"
+            f"[{status}] {record.title} ({record.severity})[/]"
+        )
+
+    try:
+        result = asyncio.run(resolver.resolve_and_scan(
+            program,
+            output_dir=output,
+            iterations=iterations,
+            concurrent=concurrent,
+            on_finding=on_finding_callback if auto_submit else None,
+        ))
+
+        # Final summary
+        findings = result.get("findings", [])
+        console.print(Panel(
+            f"[bold green]Bounty scan complete![/bold green]\n"
+            f"Platform: {platform}\n"
+            f"Program: {program}\n"
+            f"Targets scanned: {result.get('targets_scanned', 0)}\n"
+            f"Unique findings: {result.get('findings_unique', 0)}\n"
+            f"Critical: {result.get('severity_summary', {}).get('critical', 0)}\n"
+            f"High: {result.get('severity_summary', {}).get('high', 0)}\n"
+            f"Medium: {result.get('severity_summary', {}).get('medium', 0)}",
+            title="Results",
+            border_style="green",
+        ))
+
+        # Save submission log
+        if submitter and submitter.submissions:
+            submitter.save_submission_log(
+                f"{output}/{platform}/{program}/submissions.json"
+            )
+            console.print(f"\n{submitter.get_summary()}")
+
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Bounty scan interrupted. Partial results saved.[/yellow]")
+    except Exception as e:
+        console.print(f"[red]Bounty scan failed: {e}[/red]")
+        if verbose:
+            import traceback
+            traceback.print_exc()
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════
 # SCOPE - Scope resolution
 # ═══════════════════════════════════════════════════════════════
 
@@ -977,6 +1263,7 @@ def _show_status():
     console.print(Panel(
         "[bold]Commands:[/bold]\n"
         "  [cyan]hunt[/cyan]      - Multi-target bug bounty (wildcards, batch, concurrent)\n"
+        "  [cyan]bounty[/cyan]    - HackerOne / BugCrowd platform integration\n"
         "  [cyan]scan[/cyan]      - Single target autonomous pentest (v7 engine)\n"
         "  [cyan]resume[/cyan]    - Resume interrupted scan session\n"
         "  [cyan]sessions[/cyan]  - List saved scan sessions\n"
@@ -1039,6 +1326,22 @@ def _show_status():
         features.append("[green]Export: SARIF + CSV + Markdown[/green]")
     except ImportError:
         features.append("[dim]Export Formats[/dim]")
+    try:
+        from agenticscanner.platforms.hackerone import HackerOneAPI
+        from agenticscanner.platforms.bugcrowd import BugCrowdAPI
+        h1_ok = bool(os.getenv("H1_API_TOKEN"))
+        bc_ok = bool(os.getenv("BC_API_TOKEN"))
+        status_parts = []
+        if h1_ok:
+            status_parts.append("HackerOne")
+        if bc_ok:
+            status_parts.append("BugCrowd")
+        if status_parts:
+            features.append(f"[green]Bounty Platforms: {', '.join(status_parts)}[/green]")
+        else:
+            features.append("[dim]Bounty Platforms (set H1_API_TOKEN / BC_API_TOKEN)[/dim]")
+    except ImportError:
+        features.append("[dim]Bounty Platforms[/dim]")
 
     console.print(Panel(
         "\n".join(f"  {f}" for f in features),
