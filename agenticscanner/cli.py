@@ -195,6 +195,7 @@ def scan(
     iterations: int = typer.Option(50, "--iterations", "-i", help="Max iterations"),
     output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
     provider: str = typer.Option("", "--provider", "-p", help="AI provider: gemini, groq, ollama, openrouter"),
+    profile: str = typer.Option("", "--profile", help="Scan profile: quick, deep, stealth, api, wp"),
     rag: bool = typer.Option(True, "--rag/--no-rag", help="Enable RAG knowledge system"),
     session_id: str = typer.Option("", "--session", "-s", help="Custom session ID"),
     cookies: str = typer.Option("", "--cookies", help="Auth cookies: 'key1=val1; key2=val2'"),
@@ -224,15 +225,16 @@ def scan(
     ai_label = provider if provider else "default (fallback chain)"
     console.print(Panel(
         f"[bold]Target:[/bold] {target}\n"
-        f"[bold]Engine:[/bold] Agentic PenTest v4 (autonomous AI)\n"
+        f"[bold]Engine:[/bold] Agentic PenTest v7 (autonomous AI)\n"
         f"[bold]AI Provider:[/bold] {ai_label}\n"
+        f"[bold]Profile:[/bold] {profile or 'default'}\n"
         f"[bold]Iterations:[/bold] {iterations}\n"
         f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag else 'Disabled'}\n"
         f"[bold]Auth Cookies:[/bold] {'Set' if cookies else 'None'}\n"
         f"[bold]Auth Header:[/bold] {'Set' if auth_header else 'None'}\n"
         f"[bold]Extra Scope:[/bold] {scope or 'Auto'}\n"
         f"[bold]Output:[/bold] {output}",
-        title="[bold yellow]Agentic Scan v4[/bold yellow]",
+        title="[bold yellow]Agentic Scan v7[/bold yellow]",
         border_style="yellow",
     ))
 
@@ -244,6 +246,25 @@ def scan(
         target = f"http://{target}"
 
     _ensure_ssh()
+
+    # ── Scan Profiles ──
+    SCAN_PROFILES = {
+        "quick": {"iterations": 15, "desc": "Quick recon + nuclei + headers only"},
+        "deep": {"iterations": 100, "desc": "Full scan, all tools, maximum coverage"},
+        "stealth": {"iterations": 30, "desc": "Low-speed WAF-evasion scan"},
+        "api": {"iterations": 50, "desc": "API-focused: GraphQL, REST, JWT, CORS"},
+        "wp": {"iterations": 40, "desc": "WordPress-specific: wpscan + nuclei wp templates"},
+    }
+    if profile:
+        profile = profile.lower().strip()
+        if profile not in SCAN_PROFILES:
+            console.print(f"[red]Unknown profile '{profile}'. Available: {', '.join(SCAN_PROFILES.keys())}[/red]")
+            raise typer.Exit(1)
+        prof = SCAN_PROFILES[profile]
+        # Only override iterations if user didn't explicitly set them
+        if iterations == 50:  # default value
+            iterations = prof["iterations"]
+        console.print(f"[cyan]Profile: {profile} — {prof['desc']} ({iterations} iterations)[/cyan]")
 
     from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
     from agenticscanner.ai.provider import AIProvider
@@ -271,6 +292,10 @@ def scan(
         enable_rag=rag,
         session_id=session_id if session_id else None,
     )
+
+    # Apply profile settings to engine
+    if profile:
+        engine._scan_profile = profile
 
     # M12: Authenticated scanning - set cookies/headers
     if cookies:

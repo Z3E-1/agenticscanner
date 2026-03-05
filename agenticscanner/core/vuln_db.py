@@ -428,6 +428,419 @@ VULN_DB: dict[str, VulnInfo] = {
         references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/02-Test_Application_Platform_Configuration"],
         pci_dss="6.5.10", iso27001="A.13.1.1", nist="SC-20",
     ),
+
+    # ══════════════════════════════════════════════════════════════
+    # NEW CATEGORIES (P1 VulnDB Expansion)
+    # ══════════════════════════════════════════════════════════════
+
+    # ── NoSQL Injection ──
+    "nosql_injection": VulnInfo(
+        cwe_id="CWE-943", cwe_name="Improper Neutralization of Special Elements in Data Query Logic",
+        cvss_score=9.8, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) MongoDB operator injection'a karşı input sanitize edin ($gt, $ne, $regex vb.)\n"
+                     "2) Schema validation uygulayın\n"
+                     "3) Parametrized query kullanın\n"
+                     "4) User input'u doğrudan query object'e koymayın",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/05.6-Testing_for_NoSQL_Injection"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── LDAP Injection ──
+    "ldap_injection": VulnInfo(
+        cwe_id="CWE-90", cwe_name="Improper Neutralization of Special Elements used in an LDAP Query",
+        cvss_score=9.8, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) LDAP special character'ları escape edin (*, (, ), \\, NUL)\n"
+                     "2) Input validation whitelist uygulayın\n"
+                     "3) Least-privilege LDAP bind kullanın",
+        references=["https://owasp.org/www-community/attacks/LDAP_Injection"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Prototype Pollution ──
+    "prototype_pollution": VulnInfo(
+        cwe_id="CWE-1321", cwe_name="Improperly Controlled Modification of Object Prototype Attributes",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) Object.create(null) ile prototype-free object kullanın\n"
+                     "2) __proto__, constructor, prototype key'lerini filtreleyin\n"
+                     "3) Map() veya Object.freeze() kullanın\n"
+                     "4) Deep merge library'leri güncelleyin",
+        references=["https://portswigger.net/web-security/prototype-pollution"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── OAuth Misconfiguration ──
+    "oauth_misconfig": VulnInfo(
+        cwe_id="CWE-287", cwe_name="Improper Authentication",
+        cvss_score=8.1, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) redirect_uri'yi strict whitelist ile doğrulayın\n"
+                     "2) PKCE (Proof Key for Code Exchange) kullanın\n"
+                     "3) state parameter zorunlu kılın\n"
+                     "4) Token'ları secure storage'da saklayın\n"
+                     "5) Scope'ları minimalize edin",
+        references=["https://portswigger.net/web-security/oauth"],
+        pci_dss="6.5.10", iso27001="A.9.2.3", nist="IA-8",
+    ),
+
+    # ── SAML Bypass ──
+    "saml_bypass": VulnInfo(
+        cwe_id="CWE-287", cwe_name="Improper Authentication",
+        cvss_score=9.8, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) XML signature wrapping saldırılarına karşı koruyun\n"
+                     "2) SAML response'ları strict validate edin\n"
+                     "3) Assertion consumer service URL'ini doğrulayın\n"
+                     "4) SAML library'yi güncel tutun",
+        references=["https://portswigger.net/web-security/saml"],
+        pci_dss="6.5.10", iso27001="A.9.2.3", nist="IA-8",
+    ),
+
+    # ── HTTP Parameter Pollution ──
+    "hpp": VulnInfo(
+        cwe_id="CWE-235", cwe_name="Improper Handling of Extra Parameters",
+        cvss_score=5.3, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) Duplicate parametre'lerin ilkini veya hepsini kabul etmeyin\n"
+                     "2) URL parsing tutarlılığı sağlayın (frontend/backend)\n"
+                     "3) Input validation uygulayın",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/04-Testing_for_HTTP_Parameter_Pollution"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Mass Assignment ──
+    "mass_assignment": VulnInfo(
+        cwe_id="CWE-915", cwe_name="Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) DTO/whitelist pattern kullanın (sadece izin verilen field'lar)\n"
+                     "2) role, isAdmin gibi sensitive field'ları blacklist'leyin\n"
+                     "3) Framework'ün mass assignment korumasını aktif edin\n"
+                     "4) API response'larda gereksiz field dönmeyin",
+        references=["https://cheatsheetseries.owasp.org/cheatsheets/Mass_Assignment_Cheat_Sheet.html"],
+        pci_dss="6.5.4", iso27001="A.14.2.5", nist="AC-3",
+    ),
+
+    # ── BOLA (Broken Object Level Authorization) ──
+    "bola": VulnInfo(
+        cwe_id="CWE-639", cwe_name="Authorization Bypass Through User-Controlled Key",
+        cvss_score=8.6, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:N/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) Her API endpoint'inde object-level authorization check yapın\n"
+                     "2) UUID/GUID kullanın (sequential ID yerine)\n"
+                     "3) Row-level security uygulayın\n"
+                     "4) Automated authorization regression test yazın",
+        references=["https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/"],
+        pci_dss="6.5.4", iso27001="A.9.4.1", nist="AC-3",
+    ),
+
+    # ── BFLA (Broken Function Level Authorization) ──
+    "bfla": VulnInfo(
+        cwe_id="CWE-285", cwe_name="Improper Authorization",
+        cvss_score=8.6, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) Function-level authorization her endpoint'te kontrol edin\n"
+                     "2) Role-based access control (RBAC) uygulayın\n"
+                     "3) Admin endpoint'lerini ayrı prefix'le ayırın\n"
+                     "4) Authorization matrix oluşturun ve test edin",
+        references=["https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/"],
+        pci_dss="6.5.4", iso27001="A.9.4.1", nist="AC-3",
+    ),
+
+    # ── Session Fixation ──
+    "session_fixation": VulnInfo(
+        cwe_id="CWE-384", cwe_name="Session Fixation",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) Login sonrası session ID'yi regenerate edin\n"
+                     "2) URL-based session ID kullanmayın\n"
+                     "3) HttpOnly, Secure, SameSite cookie flag'leri kullanın\n"
+                     "4) Session timeout uygulayın",
+        references=["https://owasp.org/www-community/attacks/Session_fixation"],
+        pci_dss="6.5.10", iso27001="A.9.4.2", nist="SC-23",
+    ),
+
+    # ── 2FA Bypass ──
+    "2fa_bypass": VulnInfo(
+        cwe_id="CWE-308", cwe_name="Use of Single-factor Authentication",
+        cvss_score=8.1, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) 2FA doğrulamasını server-side zorunlu kılın\n"
+                     "2) 2FA code rate limiting uygulayın\n"
+                     "3) Backup code'ları güvenli saklayın\n"
+                     "4) Response manipulation'a karşı server-side state kontrol edin\n"
+                     "5) Step-up authentication uygulayın",
+        references=["https://portswigger.net/web-security/authentication/multi-factor"],
+        pci_dss="8.3", iso27001="A.9.4.2", nist="IA-2",
+    ),
+
+    # ── Business Logic ──
+    "business_logic": VulnInfo(
+        cwe_id="CWE-840", cwe_name="Business Logic Errors",
+        cvss_score=6.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+        owasp_category="Software and Data Integrity Failures", owasp_id="A08:2021",
+        remediation="1) Business rule'ları server-side enforce edin\n"
+                     "2) Price/quantity manipulation'a karşı backend validation\n"
+                     "3) Coupon/discount abuse'a karşı rate limiting\n"
+                     "4) Workflow bypass'a karşı state machine uygulayın",
+        references=["https://portswigger.net/web-security/logic-flaws"],
+        pci_dss="6.5.10", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── API Rate Limiting / Abuse ──
+    "api_abuse": VulnInfo(
+        cwe_id="CWE-770", cwe_name="Allocation of Resources Without Limits or Throttling",
+        cvss_score=5.3, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        owasp_category="Unrestricted Resource Consumption", owasp_id="A04:2021",
+        remediation="1) API rate limiting uygulayın (per-user, per-IP)\n"
+                     "2) Request size limit koyun\n"
+                     "3) Pagination zorunlu kılın\n"
+                     "4) API key/token based throttling\n"
+                     "5) DDoS koruması (Cloudflare, AWS Shield)",
+        references=["https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/"],
+        pci_dss="6.5.10", iso27001="A.14.1.2", nist="SC-5",
+    ),
+
+    # ── GraphQL Batching Attack ──
+    "graphql_batching": VulnInfo(
+        cwe_id="CWE-770", cwe_name="Allocation of Resources Without Limits or Throttling",
+        cvss_score=6.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:L",
+        owasp_category="Unrestricted Resource Consumption", owasp_id="A04:2021",
+        remediation="1) Query batching'i devre dışı bırakın veya limit koyun\n"
+                     "2) Query complexity analysis uygulayın\n"
+                     "3) Depth limiting ekleyin\n"
+                     "4) Rate limiting per-query uygulayın",
+        references=["https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html"],
+        pci_dss="6.5.10", iso27001="A.14.2.5", nist="SC-5",
+    ),
+
+    # ── DNS Rebinding ──
+    "dns_rebinding": VulnInfo(
+        cwe_id="CWE-350", cwe_name="Reliance on Reverse DNS Resolution for a Security-Critical Action",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:N",
+        owasp_category="SSRF", owasp_id="A10:2021",
+        remediation="1) DNS resolution sonucunu IP whitelist ile doğrulayın\n"
+                     "2) Private IP aralıklarını engelleyin\n"
+                     "3) DNS TTL'yi minimum tutun\n"
+                     "4) Host header validation uygulayın",
+        references=["https://portswigger.net/web-security/ssrf"],
+        pci_dss="6.5.9", iso27001="A.13.1.1", nist="SC-7",
+    ),
+
+    # ── Path Traversal ──
+    "path_traversal": VulnInfo(
+        cwe_id="CWE-22", cwe_name="Improper Limitation of a Pathname to a Restricted Directory",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) Canonical path karşılaştırma yapın\n"
+                     "2) Dosya yollarını whitelist ile kısıtlayın\n"
+                     "3) ../ ve encoded variant'larını filtreleyin\n"
+                     "4) chroot environment kullanın",
+        references=["https://owasp.org/www-community/attacks/Path_Traversal"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Email Header Injection ──
+    "email_injection": VulnInfo(
+        cwe_id="CWE-93", cwe_name="Improper Neutralization of CRLF Sequences",
+        cvss_score=6.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) Email header'larına user input koymayın\n"
+                     "2) CRLF karakterlerini strip edin\n"
+                     "3) Email library (not raw SMTP) kullanın\n"
+                     "4) Rate limiting uygulayın",
+        references=["https://owasp.org/www-community/attacks/Email_Injection"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Server-Side Prototype Pollution ──
+    "sspp": VulnInfo(
+        cwe_id="CWE-1321", cwe_name="Improperly Controlled Modification of Object Prototype Attributes",
+        cvss_score=9.8, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) JSON body'de __proto__ key'ini reject edin\n"
+                     "2) Object.create(null) kullanın\n"
+                     "3) Node.js --disable-proto flag kullanın\n"
+                     "4) Input schema validation (ajv, joi) uygulayın",
+        references=["https://portswigger.net/research/server-side-prototype-pollution"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Insecure Password Reset ──
+    "password_reset": VulnInfo(
+        cwe_id="CWE-640", cwe_name="Weak Password Recovery Mechanism for Forgotten Password",
+        cvss_score=8.1, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) Password reset token'ını cryptographically random yapın\n"
+                     "2) Token expiration (15-30 dk) uygulayın\n"
+                     "3) Token'ı bir kez kullanılır yapın\n"
+                     "4) Host header poisoning'e karşı koruyun\n"
+                     "5) User enumeration'a karşı generic response dönün",
+        references=["https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html"],
+        pci_dss="6.5.10", iso27001="A.9.2.4", nist="IA-5",
+    ),
+
+    # ── Account Takeover ──
+    "account_takeover": VulnInfo(
+        cwe_id="CWE-287", cwe_name="Improper Authentication",
+        cvss_score=9.8, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        owasp_category="Identification and Authentication Failures", owasp_id="A07:2021",
+        remediation="1) Multi-factor authentication zorunlu kılın\n"
+                     "2) Session invalidation uygulayın\n"
+                     "3) Password change'de eski password doğrulayın\n"
+                     "4) Login anomaly detection ekleyin\n"
+                     "5) Account lockout policy uygulayın",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/04-Authentication_Testing/"],
+        pci_dss="8.1", iso27001="A.9.4.2", nist="IA-2",
+    ),
+
+    # ── Insecure Direct Object Reference (API) ──
+    "api_idor": VulnInfo(
+        cwe_id="CWE-639", cwe_name="Authorization Bypass Through User-Controlled Key",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) API endpoint'lerinde object-level authorization\n"
+                     "2) UUID kullanın\n"
+                     "3) Per-resource permission check\n"
+                     "4) API gateway'de authorization enforce edin",
+        references=["https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/"],
+        pci_dss="6.5.4", iso27001="A.9.4.1", nist="AC-3",
+    ),
+
+    # ── Server Misconfiguration ──
+    "server_misconfig": VulnInfo(
+        cwe_id="CWE-16", cwe_name="Configuration",
+        cvss_score=5.3, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        owasp_category="Security Misconfiguration", owasp_id="A05:2021",
+        remediation="1) Default credential'ları değiştirin\n"
+                     "2) Gereksiz servisleri kapatın\n"
+                     "3) Directory listing'i devre dışı bırakın\n"
+                     "4) Error handling'de bilgi sızıntısını önleyin\n"
+                     "5) Security header'ları yapılandırın",
+        references=["https://owasp.org/Top10/A05_2021-Security_Misconfiguration/"],
+        pci_dss="2.1", iso27001="A.14.1.2", nist="CM-6",
+    ),
+
+    # ── Sensitive Data Exposure ──
+    "sensitive_data": VulnInfo(
+        cwe_id="CWE-311", cwe_name="Missing Encryption of Sensitive Data",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Cryptographic Failures", owasp_id="A02:2021",
+        remediation="1) Sensitive data'yı transit ve rest'te şifreleyin\n"
+                     "2) PII masking uygulayın\n"
+                     "3) Gereksiz data saklamamaya özen gösterin\n"
+                     "4) HTTPS zorunlu kılın\n"
+                     "5) Backup'ları şifreleyin",
+        references=["https://owasp.org/Top10/A02_2021-Cryptographic_Failures/"],
+        pci_dss="3.4", iso27001="A.10.1.1", nist="SC-28",
+    ),
+
+    # ── CORS Preflight Bypass ──
+    "cors_preflight": VulnInfo(
+        cwe_id="CWE-942", cwe_name="Permissive CORS Policy",
+        cvss_score=6.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N",
+        owasp_category="Security Misconfiguration", owasp_id="A05:2021",
+        remediation="1) OPTIONS response'unda strict origin kontrolü\n"
+                     "2) Access-Control-Allow-Methods'ı minimize edin\n"
+                     "3) Access-Control-Max-Age'i kısıtlayın\n"
+                     "4) Custom header'ları kontrol edin",
+        references=["https://portswigger.net/web-security/cors"],
+        pci_dss="6.5.10", iso27001="A.14.1.2", nist="AC-4",
+    ),
+
+    # ── XML Injection ──
+    "xml_injection": VulnInfo(
+        cwe_id="CWE-91", cwe_name="XML Injection",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Injection", owasp_id="A03:2021",
+        remediation="1) XML input validation uygulayın\n"
+                     "2) XML special character'ları encode edin\n"
+                     "3) JSON tercih edin\n"
+                     "4) Schema validation kullanın",
+        references=["https://owasp.org/www-community/vulnerabilities/XML_Injection"],
+        pci_dss="6.5.1", iso27001="A.14.2.5", nist="SI-10",
+    ),
+
+    # ── Insecure File Download ──
+    "insecure_download": VulnInfo(
+        cwe_id="CWE-494", cwe_name="Download of Code Without Integrity Check",
+        cvss_score=6.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N",
+        owasp_category="Software and Data Integrity Failures", owasp_id="A08:2021",
+        remediation="1) Content-Disposition header kullanın\n"
+                     "2) Content-Type'ı doğru ayarlayın\n"
+                     "3) Path traversal koruması uygulayın\n"
+                     "4) File access kontrolü yapın",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/10-Business_Logic_Testing/09-Test_Upload_of_Malicious_Files"],
+        pci_dss="6.5.8", iso27001="A.14.2.5", nist="SI-7",
+    ),
+
+    # ── Improper Error Handling ──
+    "error_handling": VulnInfo(
+        cwe_id="CWE-209", cwe_name="Generation of Error Message Containing Sensitive Information",
+        cvss_score=5.3, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        owasp_category="Security Misconfiguration", owasp_id="A05:2021",
+        remediation="1) Custom error page'ler kullanın\n"
+                     "2) Stack trace'leri production'da göstermeyin\n"
+                     "3) Generic error message'lar dönün\n"
+                     "4) Error logging'i internal tutun",
+        references=["https://owasp.org/www-community/Improper_Error_Handling"],
+        pci_dss="6.5.5", iso27001="A.14.1.2", nist="SI-11",
+    ),
+
+    # ── Insufficient Logging ──
+    "insufficient_logging": VulnInfo(
+        cwe_id="CWE-778", cwe_name="Insufficient Logging",
+        cvss_score=3.7, cvss_vector="CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+        owasp_category="Security Logging and Monitoring Failures", owasp_id="A09:2021",
+        remediation="1) Authentication event'lerini loglayın\n"
+                     "2) Centralized logging (ELK, Splunk) kullanın\n"
+                     "3) Alert mechanism ekleyin\n"
+                     "4) Log integrity koruması uygulayın",
+        references=["https://owasp.org/Top10/A09_2021-Security_Logging_and_Monitoring_Failures/"],
+        pci_dss="10.2", iso27001="A.12.4.1", nist="AU-2",
+    ),
+
+    # ── SSRF via PDF Generation ──
+    "ssrf_pdf": VulnInfo(
+        cwe_id="CWE-918", cwe_name="Server-Side Request Forgery",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="SSRF", owasp_id="A10:2021",
+        remediation="1) HTML-to-PDF rendering'de URL fetching'i kısıtlayın\n"
+                     "2) Private IP range'lerini engelleyin\n"
+                     "3) Sandbox environment kullanın\n"
+                     "4) User input'u HTML'de sanitize edin",
+        references=["https://portswigger.net/web-security/ssrf"],
+        pci_dss="6.5.9", iso27001="A.13.1.1", nist="SC-7",
+    ),
+
+    # ── Exposed Admin Panel ──
+    "exposed_admin": VulnInfo(
+        cwe_id="CWE-425", cwe_name="Direct Request (Forced Browsing)",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Broken Access Control", owasp_id="A01:2021",
+        remediation="1) Admin panel'i VPN/IP whitelist arkasına alın\n"
+                     "2) Multi-factor authentication zorunlu kılın\n"
+                     "3) Custom URL path kullanın\n"
+                     "4) Rate limiting uygulayın\n"
+                     "5) robots.txt'te admin path'i listelemeyin",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/04-Review_Old_Backup_and_Unreferenced_Files"],
+        pci_dss="6.5.4", iso27001="A.9.4.1", nist="AC-3",
+    ),
+
+    # ── Exposed Git/SVN Repository ──
+    "exposed_repo": VulnInfo(
+        cwe_id="CWE-538", cwe_name="Insertion of Sensitive Information into Externally-Accessible File or Directory",
+        cvss_score=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        owasp_category="Security Misconfiguration", owasp_id="A05:2021",
+        remediation="1) .git/ dizinini web root'tan kaldırın\n"
+                     "2) Web server'da .git/ erişimini engelleyin\n"
+                     "3) .svn/, .env, backup dosyalarını temizleyin\n"
+                     "4) Deployment pipeline kullanın (manual copy yerine)",
+        references=["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/04-Review_Old_Backup_and_Unreferenced_Files"],
+        pci_dss="6.5.5", iso27001="A.14.1.2", nist="CM-6",
+    ),
 }
 
 
