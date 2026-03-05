@@ -201,9 +201,10 @@ class AIProvider:
                     errors.append(f"{pname}: rate-limited ({wait:.0f}s)")
                     continue
                 else:
-                    # Last resort: wait for cooldown
+                    # Last resort: wait for cooldown (wait up to 90s for primary/groq)
                     wait = self._rate_limiter.get_wait_time(pname)
-                    if wait > 0 and wait < 120:
+                    if wait > 0 and wait <= 90:
+                        print(f"[AI] All providers busy, waiting {wait:.0f}s for {pname}...")
                         logger.info(f"[AI] Waiting {wait:.0f}s for {pname} cooldown (last provider)")
                         await asyncio.sleep(wait)
 
