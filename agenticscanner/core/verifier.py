@@ -549,3 +549,89 @@ class FindingVerifier:
 
     def _verify_info(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
         return VerificationResult(verified=True, confidence=0.8, reason="Informational finding")
+
+    # ── Clickjacking Verification ──
+
+    def _verify_clickjacking(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
+        """Verify clickjacking by checking X-Frame-Options and CSP frame-ancestors."""
+        out, err, code = self._ssh_exec(f"curl -s -I '{url}'", timeout=15)
+        headers = (out or err or "").lower()
+
+        has_xfo = "x-frame-options" in headers
+        has_csp_frame = "frame-ancestors" in headers
+
+        if not has_xfo and not has_csp_frame:
+            return VerificationResult(
+                verified=True, confidence=0.8,
+                reason="Clickjacking confirmed — no X-Frame-Options or CSP frame-ancestors header",
+                additional_evidence=f"Headers checked at {url}"
+            )
+        elif has_xfo or has_csp_frame:
+            return VerificationResult(
+                verified=False, confidence=0.1,
+                reason="Clickjacking mitigated — X-Frame-Options or CSP frame-ancestors present"
+            )
+        return VerificationResult(verified=False, confidence=0.3, reason="Could not determine clickjacking status")
+
+    # ── Open Redirect Verification ──
+
+    def _verify_open_redirect(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
+        """Verify open redirect by checking actual redirect location."""
+        if not param:
+            return VerificationResult(verified=False, confidence=0.2, reason="No param specified")
+
+        evil_url = "https://evil-redirect-verify.com/pwned"
+        encoded = urllib.parse.quote(evil_url)
+        test_url = f"{url}?{param}={encoded}" if "?" not in url else f"{url}&{param}={encoded}"
+        out, err, code = self._ssh_exec(f"curl -s -I -L --max-redirs 3 '{test_url}'", timeout=15)
+        resp = out or err or ""
+
+        if "evil-redirect-verify.com" in resp:
+            return VerificationResult(
+                verified=True, confidence=0.9,
+                reason="Open redirect confirmed — redirects to arbitrary external domain",
+                additional_evidence=f"Payload: {evil_url}"
+            )
+        return VerificationResult(verified=False, confidence=0.15, reason="Open redirect not confirmed")
+
+    # ── CRLF Verification ──
+
+    def _verify_crlf(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
+        """Verify CRLF injection by injecting a custom header."""
+        if not param:
+            return VerificationResult(verified=False, confidence=0.2, reason="No param specified")
+
+        canary_header = "X-CRLF-Verify"
+        payload = urllib.parse.quote(f"\r\n{canary_header}: injected")
+        test_url = f"{url}?{param}={payload}" if "?" not in url else f"{url}&{param}={payload}"
+        out, err, code = self._ssh_exec(f"curl -s -I '{test_url}'", timeout=15)
+        resp = out or err or ""
+
+        if canary_header.lower() in resp.lower():
+            return VerificationResult(
+                verified=True, confidence=0.9,
+                reason="CRLF confirmed — injected header appears in response"
+            )
+        return VerificationResult(verified=False, confidence=0.15, reason="CRLF not confirmed")
+
+    # ── Host Header Verification ──
+
+    def _verify_host_header(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
+        """Verify host header injection."""
+        if "host header" in output.lower() and ("reflected" in output.lower() or "injected" in output.lower()):
+            return VerificationResult(
+                verified=True, confidence=0.7,
+                reason="Host header injection indicated in tool output"
+            )
+        return VerificationResult(verified=False, confidence=0.3, reason="Host header injection not confirmed")
+
+    # ── File Upload Verification ──
+
+    def _verify_file_upload(self, url: str, param: str, output: str, args: dict) -> VerificationResult:
+        """File upload vuln confirmed if shell/payload was uploaded and accessible."""
+        if "uploaded" in output.lower() and ("200" in output or "success" in output.lower()):
+            return VerificationResult(
+                verified=True, confidence=0.8,
+                reason="File upload successful — payload accepted"
+            )
+        return VerificationResult(verified=False, confidence=0.3, reason="File upload not confirmed")
