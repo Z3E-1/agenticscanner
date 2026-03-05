@@ -535,19 +535,33 @@ class RAGSystem:
 
 
 class OllamaEmbeddingFunction:
-    """ChromaDB embedding function using Ollama's nomic-embed-text model."""
+    """ChromaDB embedding function using Ollama's nomic-embed-text model.
+    
+    Has circuit-breaker: after first connection failure, returns zero vectors
+    immediately without retrying (avoids ~40s delay per scan iteration).
+    """
 
     def __init__(self, model: str = "nomic-embed-text", base_url: str = "http://localhost:11434"):
         self._model_name = model
         self.base_url = base_url.rstrip("/")
+        self._ollama_down = False  # Circuit breaker flag
+        self._failure_count = 0
 
     def name(self) -> str:
         """ChromaDB requires name() as a method."""
         return f"ollama_{self._model_name}"
 
     def __call__(self, input: list[str]) -> list[list[float]]:
-        """Generate embeddings for a list of texts."""
+        """Generate embeddings for a list of texts.
+        
+        Circuit breaker: if Ollama connection failed before, return zero vectors
+        immediately without network calls. This prevents 40+ second delays.
+        """
         import httpx
+
+        # Circuit breaker — skip if Ollama is known to be down
+        if self._ollama_down:
+            return [[0.0] * 768 for _ in input]
         
         embeddings = []
         for text in input:
@@ -555,14 +569,27 @@ class OllamaEmbeddingFunction:
                 resp = httpx.post(
                     f"{self.base_url}/api/embeddings",
                     json={"model": self._model_name, "prompt": text[:8000]},
-                    timeout=30.0,
+                    timeout=10.0,
                 )
                 resp.raise_for_status()
                 embedding = resp.json().get("embedding", [])
                 embeddings.append(embedding)
+                # Reset failure count on success
+                self._failure_count = 0
+            except (httpx.ConnectError, httpx.ConnectTimeout, ConnectionRefusedError, OSError) as e:
+                self._failure_count += 1
+                if self._failure_count >= 1:
+                    # Trip circuit breaker on first connection failure
+                    self._ollama_down = True
+                    logger.warning(f"[RAG] Ollama not reachable — disabling embeddings (use 'ollama serve' to enable). Error: {e}")
+                    embeddings.append([0.0] * 768)
+                    # Fill remaining with zero vectors immediately
+                    remaining = len(input) - len(embeddings)
+                    embeddings.extend([[0.0] * 768] * remaining)
+                    return embeddings
+                embeddings.append([0.0] * 768)
             except Exception as e:
                 logger.error(f"[RAG] Embedding error: {e}")
-                # Return zero vector as fallback
                 embeddings.append([0.0] * 768)
         
         return embeddings
