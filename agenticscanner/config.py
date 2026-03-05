@@ -67,12 +67,23 @@ class ScannerConfig:
 
 
 @dataclass
+class BountyConfig:
+    """Bug bounty platform configuration."""
+    h1_username: str = os.getenv("H1_USERNAME", "")
+    h1_api_token: str = os.getenv("H1_API_TOKEN", "")
+    bc_api_token: str = os.getenv("BC_API_TOKEN", "")
+    auto_submit_severities: str = os.getenv("AUTO_SUBMIT_SEVERITIES", "critical,high")
+    auto_submit_verified_only: bool = os.getenv("AUTO_SUBMIT_VERIFIED_ONLY", "true").lower() in ("true", "1", "yes")
+
+
+@dataclass
 class AppConfig:
     """Main application configuration."""
     ai: AIConfig = field(default_factory=AIConfig)
     osint: OSINTConfig = field(default_factory=OSINTConfig)
     scanner: ScannerConfig = field(default_factory=ScannerConfig)
     ssh: SSHConfig = field(default_factory=SSHConfig)
+    bounty: BountyConfig = field(default_factory=BountyConfig)
     
     def validate(self) -> list[str]:
         """Validate configuration and return list of warnings."""

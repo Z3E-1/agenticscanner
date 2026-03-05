@@ -1,4 +1,4 @@
-# AgenticScanner v7 — Autonomous AI Bug Bounty Engine
+# AgenticScanner v7.1 — Autonomous AI Bug Bounty Engine
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 *Groq • Gemini • Ollama • HuggingFace • OpenRouter × Kali Linux × Playwright*
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
-[![Tests](https://img.shields.io/badge/tests-129%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-200%20passed-brightgreen.svg)]()
 [![VulnDB](https://img.shields.io/badge/VulnDB-55%2B%20categories-orange.svg)]()
 
 </div>
@@ -18,15 +18,17 @@
 
 AgenticScanner is a fully autonomous AI pentester that combines:
 
-- **40+ Kali Linux tools** via SSH (nmap, sqlmap, nuclei, nikto, gobuster, etc.)
-- **5 AI providers** with smart fallback routing
+- **60+ Kali Linux tools** via SSH (nmap, sqlmap, nuclei, nikto, gobuster, etc.)
+- **5 AI providers** with smart fallback routing + **native function calling** (Gemini/Groq/OpenRouter)
 - **Custom ReAct loop** — AI decides what to test, not you
+- **Command injection prevention** — all 60+ tool handlers validated & sanitized
 - **Real-time finding verification** — 96% → <10% false positive rate
 - **OOB blind vulnerability detection** (interactsh integration)
-- **Browser automation** (Playwright-based DOM XSS, SPA crawling)
+- **Browser automation** (Playwright-based DOM XSS with console canary, SPA crawling)
 - **NVD CVE intelligence** (technology → known CVE mapping)
 - **WAF detection & adaptive evasion** (9 signatures)
 - **RAG knowledge system** (ChromaDB + nomic-embed-text)
+- **Bug bounty platform integration** (HackerOne + BugCrowd APIs)
 - **Professional bug bounty reports** (HTML, Markdown, JSON)
 
 ### Architecture
@@ -34,7 +36,7 @@ AgenticScanner is a fully autonomous AI pentester that combines:
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                      CLI (Typer + Rich)                         │
-│   scan • hunt • resume • status • tools • rag-seed • ai-test   │
+│  scan • hunt • bounty • resume • status • tools • rag-seed     │
 ├─────────────────────────────────────────────────────────────────┤
 │              Agentic PenTest Engine v7 (ReAct Loop)             │
 │  ┌─────────────────────────────────────────────────────────┐    │
@@ -45,12 +47,16 @@ AgenticScanner is a fully autonomous AI pentester that combines:
 │ Verifier │ OOB Srv  │ CVE Intel │ WAF/EVA  │ Browser (Playwright)│
 │ FP<10%   │interactsh│ NVD 2.0   │ 9 sigs   │ DOM XSS, SPA crawl │
 ├──────────┴──────────┴───────────┴──────────┴────────────────────┤
+│          Bounty Platforms: HackerOne │ BugCrowd                  │
+│          Scope Resolve → Pipeline → Auto-Submit (dry-run)       │
+├─────────────────────────────────────────────────────────────────┤
 │              AI Provider Layer (Auto-Fallback + Cache)           │
 │  Gemini │ Groq │ Ollama │ HuggingFace │ OpenRouter             │
 ├─────────────────────────────────────────────────────────────────┤
-│              Tool Executor (SSH to Kali VM)                      │
-│  40+ tools: nmap, sqlmap, nuclei, nikto, gobuster, wpscan,     │
-│  hydra, subfinder, whatweb, dalfox, commix, feroxbuster...     │
+│              Tool Executor (SSH to Kali VM, command injection safe) │
+│  60+ tools: nmap, sqlmap, nuclei, nikto, gobuster, wpscan,         │
+│  hydra, subfinder, whatweb, dalfox, commix, feroxbuster...         │
+│  + URL validation + shell sanitization on ALL handlers             │
 ├─────────────────────────────────────────────────────────────────┤
 │  RAG (ChromaDB)  │  VulnDB (55+)  │  Memory  │  Scope Manager  │
 └──────────────────┴────────────────┴──────────┴──────────────────┘
@@ -180,6 +186,22 @@ agenticscanner scan https://target.com --profile wp
 agenticscanner hunt targets.txt --iterations 30
 ```
 
+### Bug Bounty Platform Scan
+
+```bash
+# List HackerOne programs
+agenticscanner bounty -p hackerone --list
+
+# Scan a HackerOne program (scope auto-resolved)
+agenticscanner bounty -p hackerone --program paypal -i 50 --concurrent 3
+
+# BugCrowd scan with auto-submit preview (dry-run)
+agenticscanner bounty -p bugcrowd --program tesla -i 100 --auto-submit
+
+# Live submit verified critical/high findings (CAUTION!)
+agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high
+```
+
 ### Resume Interrupted Scan
 
 ```bash
@@ -261,7 +283,7 @@ When technologies are detected during recon:
 | **Directory Discovery** | gobuster, feroxbuster |
 | **Vulnerability Scanning** | nuclei (auto-updated templates) |
 | **SQL Injection** | sqlmap (URL + dump modes) |
-| **XSS** | custom xss_test, dalfox |
+| **XSS** | custom xss_test, dalfox, **browser_xss** (DOM XSS with Playwright canary) |
 | **SSTI** | custom ssti_test (unique math verification) |
 | **SSRF** | custom ssrf_test (OOB + metadata + internal) |
 | **Command Injection** | commix |
@@ -305,7 +327,7 @@ agenticscanner/
 │   ├── config.py                 # Configuration
 │   ├── pipeline.py               # Multi-target orchestration
 │   ├── agents/
-│   │   ├── agentic_pentest.py    # CORE ENGINE (~3,750 LOC)
+│   │   ├── agentic_pentest.py    # CORE ENGINE (~4,200 LOC)
 │   │   └── master_agent.py       # LangGraph orchestrator
 │   ├── core/
 │   │   ├── verifier.py           # Finding verification (v7)
@@ -318,11 +340,16 @@ agenticscanner/
 │   │   ├── rag.py                # RAG (ChromaDB + nomic-embed)
 │   │   └── deduplicator.py       # Finding deduplication
 │   ├── ai/
-│   │   └── provider.py           # Multi-provider AI (5 providers)
+│   │   └── provider.py           # Multi-provider AI + function calling
+│   ├── platforms/
+│   │   ├── hackerone.py          # HackerOne API v1 client
+│   │   ├── bugcrowd.py           # BugCrowd API v4 client
+│   │   ├── scope_resolver.py     # Platform scope → pipeline resolver
+│   │   └── report_submitter.py   # Auto-submit findings to platforms
 │   └── tools/
 │       ├── ssh_executor.py       # SSH to Kali VM
 │       └── browser_automation.py # Playwright scanner
-├── tests/                        # 129 unit tests
+├── tests/                        # 200 unit + integration tests
 ├── reports/                      # Generated reports
 ├── .env.example
 └── pyproject.toml
@@ -332,8 +359,9 @@ agenticscanner/
 
 ```bash
 python -m pytest tests/ -v
-# 129 tests across 7 test files:
+# 200 tests across 9 test files:
 #   test_detection_logic.py  (31 tests) — SSTI, XSS, LFI, SSRF, SQLi, CORS, CSRF, RCE
+#   test_integration.py      (31 tests) — Command injection, verifier, browser, FC schemas
 #   test_ai_parsing.py       (12 tests) — AI response parsing edge cases
 #   test_vuln_db.py          (30 tests) — VulnDB completeness & enrichment
 #   test_scope.py            ( 5 tests) — Scope management
@@ -341,7 +369,35 @@ python -m pytest tests/ -v
 #   test_waf.py              ( 5 tests) — WAF detection
 #   test_exporter.py         (27 tests) — SARIF, CSV, Markdown export
 #   test_verifier.py         (15 tests) — Finding verification & FP elimination
+#   test_bounty_platforms.py (40 tests) — HackerOne, BugCrowd, ScopeResolver, ReportSubmitter
 ```
+
+---
+
+## v7.1 Changelog (Production-Ready Refactor)
+
+### Security (P0 — Critical)
+- **Command Injection Prevention**: All 60+ tool handlers now validate URLs/targets via `_validate_url()`, `_validate_target()`, and `_sanitize_shell_arg()`. Centralized shell metacharacter guard in `execute()` dispatcher prevents injection even if individual handlers are bypassed.
+- **SSH Command Filtering**: `ssh_command` blocks dangerous patterns (`rm -rf`, `mkfs`, `dd`, fork bombs).
+- **Verifier Gate on `add_finding`**: AI-recorded findings now pass through the FindingVerifier before being added — false positives are rejected automatically.
+
+### Browser Automation (P0)
+- **`browser_xss` tool**: DOM XSS testing via Playwright — injects payloads into URL params and checks browser console for unique canary strings. Supports 4 XSS vector types (img onerror, script, svg onload, details ontoggle).
+
+### AI Function Calling (P1)
+- **64 structured tool schemas** (`FC_TOOL_SCHEMAS`): Full JSON Schema definitions for all tools, enabling native function calling on Gemini/Groq/OpenRouter.
+- **`_ai_think()` upgrade**: Tries function calling first for structured tool invocation, falls back to text-based parsing for Ollama and other providers without FC support.
+
+### Tests
+- **200 tests** (up from 129): `test_integration.py` (31) + `test_bounty_platforms.py` (40) covering command injection, verifier, browser XSS, FC schemas, HackerOne/BugCrowd APIs, scope resolver, report submitter.
+
+### Bug Bounty Platform Integration (v7.2)
+- **HackerOne API v1**: Program listing, structured scope retrieval, bounty range parsing, report submission (dry-run default). Rate limiting (200 req/min) + 1h response cache + exponential backoff.
+- **BugCrowd API v4**: Program listing, target groups → targets resolution, VRT-mapped report submission. Rate limiting (100 req/min) + caching.
+- **`BountyScopeResolver`**: Platform scope → wildcard expansion (subfinder) → httpx alive probe → AgenticScanner pipeline. Automatic out-of-scope exclusion.
+- **`ReportSubmitter`**: Finding → platform-format conversion with severity filtering, verification gates, duplicate prevention, dry-run mode, interactive confirmation.
+- **CLI `bounty` command**: `agenticscanner bounty -p hackerone --program paypal -i 50 --concurrent 3`
+- **24 VRT mappings** per platform (HackerOne weakness IDs + BugCrowd VRT v2 taxonomy).
 
 ---
 
