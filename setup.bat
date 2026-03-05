@@ -29,13 +29,22 @@ if not exist ".venv" (
 call .venv\Scripts\activate.bat
 
 REM Install dependencies
-echo [3/5] Python paketleri yukleniyor...
+echo [3/6] Python paketleri yukleniyor...
 pip install --upgrade pip wheel setuptools >nul 2>&1
 pip install -e .
 echo   Paketler yuklendi
 
+REM Install Playwright
+echo [4/6] Playwright browser kuruluyor...
+playwright install chromium >nul 2>&1
+if %errorlevel% equ 0 (
+    echo   Chromium yuklendi
+) else (
+    echo   Playwright chromium yuklenemedi (opsiyonel)
+)
+
 REM Create .env
-echo [4/5] Konfigurasyon dosyasi...
+echo [5/6] Konfigurasyon dosyasi...
 if not exist ".env" (
     copy .env.example .env >nul
     echo   .env dosyasi olusturuldu.
@@ -52,7 +61,7 @@ REM Create reports directory
 if not exist "reports" mkdir reports
 
 REM Check tools
-echo [5/5] Sistem araclari kontrol ediliyor...
+echo [6/6] Sistem araclari kontrol ediliyor...
 echo   Not: Kali Linux araclari Windows'ta WSL ile kullanilabilir.
 echo   WSL kurulumu: wsl --install
 echo.
@@ -68,8 +77,9 @@ echo.
 echo Kullanim:
 echo   .venv\Scripts\activate.bat
 echo   agenticscanner status
-echo   agenticscanner scan ^<target^> --type full
-echo   agenticscanner chat
+echo   agenticscanner scan ^<target^>
+echo   agenticscanner scan ^<target^> --profile quick
+echo   agenticscanner ai       (interactive AI chat)
 echo.
 echo Onemli: Ilk kullanimdan once .env dosyasina en az 1 API key ekleyin!
 echo.

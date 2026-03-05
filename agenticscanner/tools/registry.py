@@ -354,8 +354,8 @@ class ToolRegistry:
         """Pretty-print tool availability."""
         lines = ["=== Tool Availability ==="]
         for name, available in self.list_all().items():
-            status = "✓" if available else "✗"
-            lines.append(f"  {status} {name}")
+            mark = "+" if available else "-"
+            lines.append(f"  {mark} {name}")
         lines.append(f"\n  {len(self.list_available())} / {len(self._tool_instances)} tools available")
         lines.append(f"  {len(self._langchain_tools)} LangChain tools registered (includes research tools)")
         return "\n".join(lines)

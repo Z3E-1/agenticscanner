@@ -38,13 +38,17 @@ fi
 source .venv/bin/activate
 
 # Install dependencies
-echo -e "${CYAN}[3/5] Python paketleri yükleniyor...${NC}"
+echo -e "${CYAN}[3/6] Python paketleri yükleniyor...${NC}"
 pip install --upgrade pip wheel setuptools > /dev/null 2>&1
 pip install -e . 2>&1 | tail -5
 echo -e "${GREEN}  Paketler yüklendi${NC}"
 
+# Install Playwright browser
+echo -e "${CYAN}[4/6] Playwright browser kuruluyor...${NC}"
+playwright install chromium > /dev/null 2>&1 && echo -e "${GREEN}  Chromium yüklendi${NC}" || echo -e "${YELLOW}  Playwright chromium yüklenemedi (opsiyonel)${NC}"
+
 # Create .env
-echo -e "${CYAN}[4/5] Konfigürasyon dosyası...${NC}"
+echo -e "${CYAN}[5/6] Konfigürasyon dosyası...${NC}"
 if [ ! -f ".env" ]; then
     cp .env.example .env
     echo -e "${YELLOW}  .env dosyası oluşturuldu. API keylerini ekleyin:${NC}"
@@ -61,7 +65,14 @@ fi
 mkdir -p reports
 
 # Check tools
-echo -e "${CYAN}[5/5] Sistem araçları kontrol ediliyor...${NC}"
+echo -e "${CYAN}[6/6] Sistem araçları kontrol ediliyor...${NC}"
+
+# Check Ollama
+if command -v ollama &> /dev/null; then
+    echo -e "  ${GREEN}✓ ollama (local AI)${NC}"
+else
+    echo -e "  ${YELLOW}○ ollama kurulu değil (opsiyonel - https://ollama.ai)${NC}"
+fi
 TOOLS=(nmap nikto gobuster sqlmap nuclei subfinder hydra john whatweb wpscan amass)
 FOUND=0
 TOTAL=${#TOOLS[@]}
@@ -84,7 +95,8 @@ echo ""
 echo -e "Kullanım:"
 echo -e "  ${CYAN}source .venv/bin/activate${NC}"
 echo -e "  ${CYAN}agenticscanner status${NC}"
-echo -e "  ${CYAN}agenticscanner scan <target> --type full${NC}"
-echo -e "  ${CYAN}agenticscanner chat${NC}"
+echo -e "  ${CYAN}agenticscanner scan <target>${NC}"
+echo -e "  ${CYAN}agenticscanner scan <target> --profile quick${NC}"
+echo -e "  ${CYAN}agenticscanner ai${NC}  (interactive AI chat)"
 echo ""
 echo -e "${YELLOW}Önemli: İlk kullanımdan önce .env dosyasına en az 1 API key ekleyin!${NC}"

@@ -1,13 +1,15 @@
 """
-AgenticScanner CLI v3 - Full-featured command-line interface.
+AgenticScanner CLI v7 - Full-featured command-line interface.
 
 Commands:
   hunt       - Multi-target bug bounty scan (wildcard, file, batch)
-  scan       - Single target agentic pentest (v3 engine)
+  scan       - Single target agentic pentest (v7 engine)
   resume     - Resume interrupted scan session
   sessions   - List saved scan sessions
   ai         - Interactive AI chat (ask anything, AI decides tools)
   scope      - Scope management (resolve wildcards, probe alive)
+  rag-seed   - Seed RAG knowledge base
+  ai-test    - Test AI provider connectivity
   status     - System status (tools, AI, SSH, features)
   tools      - List available tools
   zap        - OWASP ZAP integration
@@ -57,8 +59,8 @@ BANNER = """
 /_/  |_\\__, /\\___/_/ /_/\\__/_/\\___//____/\\___/\\__,_/_/ /_/_/ /_/\\___/_/     
       /____/                                                                
 [/bold red]
-[bold cyan]  Autonomous Agentic AI Pentester v3[/bold cyan]
-[dim]  Engine v3 | WAF Evasion | RAG Knowledge | Session Resume | Multi-Model[/dim]
+[bold cyan]  Autonomous AI Pentester v7[/bold cyan]
+[dim]  Engine v7 | Verification | OOB Detection | CVE Intel | WAF Evasion | Browser | RAG[/dim]
 """
 
 
@@ -205,7 +207,7 @@ def scan(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
 ):
     """
-    Single target agentic pentest v4. AI decides everything autonomously.
+    Single target agentic pentest v7. AI decides everything autonomously.
     
     Features: WAF evasion, RAG knowledge, session persistence, multi-phase strategy,
     CVSS/CWE scoring, compliance mapping, authenticated scanning.
@@ -558,9 +560,10 @@ Be concise but thorough. Suggest specific actionable commands."""
 
             # AI chat
             with console.status("[bold cyan]Thinking...[/bold cyan]"):
+                ssh_host = ssh_executor.config.host if ssh_executor.config else '192.168.1.225'
                 context = f"""User: {user_input}
 
-SSH Kali VM: {ssh_executor._config.host if ssh_executor._config else '192.168.1.225'}
+SSH Kali VM: {ssh_host}
 Tip: User can type 'ssh <command>' to run directly, or 'scan <target>' for full pentest."""
 
                 response = asyncio.run(ai_provider.chat(
@@ -753,6 +756,122 @@ def burp(
 
 
 # ═══════════════════════════════════════════════════════════════
+# RAG-SEED — Seed RAG knowledge base
+# ═══════════════════════════════════════════════════════════════
+
+@app.command(name="rag-seed")
+def rag_seed(
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Seed the RAG knowledge base with common vulnerability techniques.
+
+    Populates ChromaDB with SQLi, XSS, SSTI, SSRF, CORS, IDOR, RCE,
+    file upload, JWT, XXE payloads and patterns for AI-augmented testing.
+
+    Requires Ollama running (nomic-embed-text model).
+    """
+    setup_logging("DEBUG" if verbose else "INFO")
+    console.print(BANNER)
+    console.print("[cyan]Seeding RAG knowledge base...[/cyan]")
+
+    try:
+        from agenticscanner.core.rag import RAGSystem
+        rag = RAGSystem()
+        rag.initialize()
+        if not rag._initialized:
+            console.print("[red]RAG initialization failed. Is Ollama running?[/red]")
+            console.print("[dim]Install: curl -fsSL https://ollama.ai/install.sh | sh[/dim]")
+            console.print("[dim]Then: ollama pull nomic-embed-text[/dim]")
+            raise typer.Exit(1)
+
+        rag.seed_knowledge_base()
+        stats = rag.stats
+        console.print(f"[green]RAG seeded successfully![/green]")
+        for name, count in stats.items():
+            console.print(f"  {name}: {count}")
+    except ImportError:
+        console.print("[red]RAG system not available (missing chromadb or ollama)[/red]")
+    except Exception as e:
+        console.print(f"[red]RAG seed failed: {e}[/red]")
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════
+# AI-TEST — Test AI providers
+# ═══════════════════════════════════════════════════════════════
+
+@app.command(name="ai-test")
+def ai_test(
+    provider: str = typer.Option("", "--provider", "-p", help="Test specific provider: gemini, groq, ollama, openrouter, huggingface"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Test AI provider connectivity and response quality.
+
+    Sends a simple prompt to each configured provider and shows
+    response time and status. Useful for verifying API keys work.
+    """
+    setup_logging("DEBUG" if verbose else "WARNING")
+    console.print(BANNER)
+    console.print("[cyan]Testing AI providers...[/cyan]\n")
+
+    from agenticscanner.ai.provider import ai_provider
+
+    status_info = ai_provider.status()
+
+    providers_to_test = [provider] if provider else status_info["available"]
+
+    test_prompt = "Respond with exactly: HELLO. Nothing else."
+
+    table = Table(title="AI Provider Test Results")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Status")
+    table.add_column("Response Time")
+    table.add_column("Response Preview")
+
+    import time as _time
+
+    for prov in providers_to_test:
+        if prov not in status_info["available"]:
+            table.add_row(prov, "[red]No API key[/red]", "-", "-")
+            continue
+
+        try:
+            start = _time.time()
+            # Force specific provider
+            original_order = ai_provider._provider_order[:]
+            ai_provider._provider_order = [prov] + [p for p in original_order if p != prov]
+
+            response = asyncio.run(ai_provider.chat(
+                prompt=test_prompt,
+                system_prompt="You are a test assistant. Follow instructions exactly.",
+            ))
+
+            elapsed = _time.time() - start
+            ai_provider._provider_order = original_order
+
+            preview = response.strip()[:60] if response else "(empty)"
+            table.add_row(
+                prov,
+                "[green]OK[/green]",
+                f"{elapsed:.1f}s",
+                preview,
+            )
+        except Exception as e:
+            ai_provider._provider_order = original_order
+            table.add_row(
+                prov,
+                "[red]FAILED[/red]",
+                "-",
+                str(e)[:60],
+            )
+
+    console.print(table)
+    console.print(f"\n[dim]Primary: {status_info['primary']} | Available: {', '.join(status_info['available'])}[/dim]")
+
+
+# ═══════════════════════════════════════════════════════════════
 # STATUS & TOOLS
 # ═══════════════════════════════════════════════════════════════
 
@@ -857,27 +976,49 @@ def _show_status():
     # Available modes
     console.print(Panel(
         "[bold]Commands:[/bold]\n"
-        "  [cyan]hunt[/cyan]     - Multi-target bug bounty (wildcards, batch, concurrent)\n"
-        "  [cyan]scan[/cyan]     - Single target autonomous pentest (v3 engine)\n"
-        "  [cyan]resume[/cyan]   - Resume interrupted scan session\n"
-        "  [cyan]sessions[/cyan] - List saved scan sessions\n"
-        "  [cyan]ai[/cyan]       - Interactive AI chat with tool access\n"
-        "  [cyan]scope[/cyan]    - Resolve wildcards, discover subdomains\n"
-        "  [cyan]zap[/cyan]      - OWASP ZAP integration\n"
-        "  [cyan]burp[/cyan]     - Burp Suite Pro integration\n"
-        "  [cyan]status[/cyan]   - This status page\n"
-        "  [cyan]tools[/cyan]    - List all tools",
+        "  [cyan]hunt[/cyan]      - Multi-target bug bounty (wildcards, batch, concurrent)\n"
+        "  [cyan]scan[/cyan]      - Single target autonomous pentest (v7 engine)\n"
+        "  [cyan]resume[/cyan]    - Resume interrupted scan session\n"
+        "  [cyan]sessions[/cyan]  - List saved scan sessions\n"
+        "  [cyan]ai[/cyan]        - Interactive AI chat with tool access\n"
+        "  [cyan]scope[/cyan]     - Resolve wildcards, discover subdomains\n"
+        "  [cyan]rag-seed[/cyan]  - Seed RAG knowledge base\n"
+        "  [cyan]ai-test[/cyan]   - Test AI provider connectivity\n"
+        "  [cyan]zap[/cyan]       - OWASP ZAP integration\n"
+        "  [cyan]burp[/cyan]      - Burp Suite Pro integration\n"
+        "  [cyan]status[/cyan]    - This status page\n"
+        "  [cyan]tools[/cyan]     - List all tools",
         title="[bold]Available Commands[/bold]",
         border_style="cyan",
     ))
 
-    # v3 features
+    # v7 features
     features = []
     try:
+        from agenticscanner.core.verifier import FindingVerifier
+        features.append("[green]Finding Verification (FP<10%)[/green]")
+    except ImportError:
+        features.append("[dim]Finding Verification[/dim]")
+    try:
+        from agenticscanner.core.oob_server import OOBServer
+        features.append("[green]OOB Blind Detection (interactsh)[/green]")
+    except ImportError:
+        features.append("[dim]OOB Blind Detection[/dim]")
+    try:
+        from agenticscanner.core.cve_lookup import CVELookup
+        features.append("[green]CVE Intelligence (NVD 2.0)[/green]")
+    except ImportError:
+        features.append("[dim]CVE Intelligence[/dim]")
+    try:
         from agenticscanner.core.waf import WAFDetector
-        features.append("[green]WAF Detection[/green]")
+        features.append("[green]WAF Detection + Evasion[/green]")
     except ImportError:
         features.append("[dim]WAF Detection[/dim]")
+    try:
+        from agenticscanner.tools.browser_automation import ModernWebScanner
+        features.append("[green]Browser Automation (Playwright)[/green]")
+    except ImportError:
+        features.append("[dim]Browser Automation[/dim]")
     try:
         from agenticscanner.core.rag import RAGSystem
         features.append("[green]RAG Knowledge[/green]")
@@ -885,8 +1026,7 @@ def _show_status():
         features.append("[dim]RAG Knowledge[/dim]")
     try:
         from agenticscanner.core.memory import SessionManager, EpisodicMemory
-        features.append("[green]Session Resume[/green]")
-        features.append("[green]Episodic Memory[/green]")
+        features.append("[green]Session Resume + Episodic Memory[/green]")
     except ImportError:
         features.append("[dim]Session Resume[/dim]")
     try:
@@ -894,10 +1034,15 @@ def _show_status():
         features.append("[green]Token Manager[/green]")
     except ImportError:
         features.append("[dim]Token Manager[/dim]")
+    try:
+        from agenticscanner.core.exporter import export_report
+        features.append("[green]Export: SARIF + CSV + Markdown[/green]")
+    except ImportError:
+        features.append("[dim]Export Formats[/dim]")
 
     console.print(Panel(
         "\n".join(f"  {f}" for f in features),
-        title="[bold]v3 Features[/bold]",
+        title="[bold]v7 Features[/bold]",
         border_style="magenta",
     ))
 
