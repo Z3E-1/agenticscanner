@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenticscanner"
-version = "6.0.0"
-description = "Autonomous Agentic AI Pentester v3 - Security Researcher - Bug Bounty Hunter"
+version = "7.0.0"
+description = "Autonomous AI Pentester v7 - Finding Verification, OOB Detection, CVE Intelligence, Browser Automation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

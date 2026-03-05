@@ -22,32 +22,19 @@ class TestFindingDeduplicator:
         self.dedup = FindingDeduplicator()
 
     def test_exact_duplicate_rejected(self):
-        findings = [
-            {"category": "xss", "url": "http://example.com/page?q=1", "title": "XSS in q"},
-            {"category": "xss", "url": "http://example.com/page?q=1", "title": "XSS in q"},
-        ]
-        result = self.dedup.deduplicate(findings)
-        assert len(result) == 1
+        assert not self.dedup.is_duplicate("xss", "http://example.com/page?q=1", "XSS in q")
+        assert self.dedup.is_duplicate("xss", "http://example.com/page?q=1", "XSS in q")
 
     def test_different_urls_kept(self):
-        findings = [
-            {"category": "xss", "url": "http://example.com/page1?q=1", "title": "XSS in q"},
-            {"category": "xss", "url": "http://example.com/page2?q=1", "title": "XSS in q"},
-        ]
-        result = self.dedup.deduplicate(findings)
-        assert len(result) == 2
+        assert not self.dedup.is_duplicate("xss", "http://example.com/page1?q=1", "XSS in q")
+        assert not self.dedup.is_duplicate("xss", "http://example.com/page2?q=1", "XSS in q")
 
     def test_different_categories_kept(self):
-        findings = [
-            {"category": "xss", "url": "http://example.com/page?q=1", "title": "XSS"},
-            {"category": "sqli", "url": "http://example.com/page?q=1", "title": "SQLi"},
-        ]
-        result = self.dedup.deduplicate(findings)
-        assert len(result) == 2
+        assert not self.dedup.is_duplicate("xss", "http://example.com/page?q=1", "XSS")
+        assert not self.dedup.is_duplicate("sqli", "http://example.com/page?q=1", "SQLi")
 
     def test_empty_findings(self):
-        result = self.dedup.deduplicate([])
-        assert len(result) == 0
+        assert not self.dedup.is_duplicate("", "", "")
 
 
 if __name__ == "__main__":

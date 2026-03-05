@@ -22,19 +22,19 @@ class TestWAFDetector:
         self.waf = WAFDetector()
 
     def test_cloudflare_detection(self):
-        headers = {"server": "cloudflare", "cf-ray": "abc123"}
-        result = self.waf.detect_from_headers(headers)
+        output = "HTTP/1.1 403 Forbidden\r\nserver: cloudflare\r\ncf-ray: abc123\r\n\r\nAttention Required! | Cloudflare"
+        result = self.waf.analyze_response(output, 403)
         assert result.detected is True
         assert "cloudflare" in result.waf_name.lower()
 
     def test_akamai_detection(self):
-        headers = {"server": "AkamaiGHost", "x-akamai-transformed": "9 - 0 pmb=mRUM,2"}
-        result = self.waf.detect_from_headers(headers)
+        output = "HTTP/1.1 403 Forbidden\r\nserver: AkamaiGHost\r\n\r\nAccess Denied - AkamaiGHost"
+        result = self.waf.analyze_response(output, 403)
         assert result.detected is True
 
     def test_no_waf(self):
-        headers = {"server": "nginx/1.21.0", "content-type": "text/html"}
-        result = self.waf.detect_from_headers(headers)
+        output = "HTTP/1.1 200 OK\r\nserver: nginx/1.21.0\r\ncontent-type: text/html\r\n\r\n<html>OK</html>"
+        result = self.waf.analyze_response(output, 200)
         # May or may not detect — just check it doesn't crash
         assert isinstance(result.detected, bool)
 
