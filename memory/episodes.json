@@ -378,5 +378,63 @@
       "SQL Injection"
     ],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-03-06T04:44:34.993623",
+    "target_domain": "pentest-ground.com",
+    "technologies": [],
+    "findings_summary": [],
+    "successful_tools": [
+      "nmap_scan"
+    ],
+    "failed_tools": [
+      "nmap_scan("
+    ],
+    "attack_patterns": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-03-06T04:56:53.878186",
+    "target_domain": "pentest-ground.com",
+    "technologies": [],
+    "findings_summary": [],
+    "successful_tools": [
+      "nikto_scan",
+      "gobuster_dir",
+      "fetch_page",
+      "sqlmap_dump"
+    ],
+    "failed_tools": [],
+    "attack_patterns": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-03-06T06:15:38.018332",
+    "target_domain": "kruidvat.nl",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "medium",
+        "category": "clickjacking",
+        "title": "Clickjacking Vulnerable"
+      }
+    ],
+    "successful_tools": [
+      "cache_poison_test",
+      "sqlmap_url",
+      "xss_test",
+      "gobuster_dir",
+      "csrf_test",
+      "cors_test",
+      "clickjacking_test",
+      "nmap_scan"
+    ],
+    "failed_tools": [
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "CLICKJACKING"
+    ],
+    "notes": ""
   }
 ]
