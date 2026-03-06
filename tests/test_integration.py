@@ -1,5 +1,5 @@
 """
-Integration tests for AgenticScanner v7.1
+Integration tests for AgenticScanner v7.2
 Tests the full pipeline: tool execution, command injection prevention,
 verifier integration, browser automation, AI function calling.
 
@@ -413,7 +413,13 @@ class TestLiveKali:
             finally:
                 client.close()
 
-        return ToolExecutor(ssh_executor=ssh_exec)
+        executor = object.__new__(ToolExecutor)
+        executor._scope_manager = None
+        executor._auth_cookies = {}
+        executor._auth_headers = {}
+        executor._engine_ref = None
+        executor._ssh = ssh_exec
+        return executor
 
     def test_nmap_scan(self, live_executor):
         success, output = live_executor.execute("nmap_scan", {"target": "127.0.0.1", "args": "-sV -T4 --top-ports 20"})

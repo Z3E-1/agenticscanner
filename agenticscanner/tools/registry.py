@@ -2,7 +2,9 @@
 Tool Registry - Discovers and registers all available pentesting tools.
 Provides LangChain-compatible tool wrappers for the agent system.
 """
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
@@ -23,6 +25,24 @@ from .osint_tools import (
 from .research_tool import WebResearchTool
 
 logger = logging.getLogger(__name__)
+
+_async_executor = ThreadPoolExecutor(max_workers=4)
+
+
+def _run_async(coro):
+    """Run an async coroutine safely, even inside an already-running event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        # Already inside an event loop (e.g., agent framework) — run in a thread
+        import concurrent.futures
+        future = _async_executor.submit(asyncio.run, coro)
+        return future.result(timeout=120)
+    else:
+        return asyncio.run(coro)
 
 
 # ====== Pydantic Input Schemas for LangChain Tools ======
@@ -298,34 +318,33 @@ class ToolRegistry:
             ))
 
         # === RESEARCH TOOLS (always available - no binary dependency) ===
-        import asyncio
 
         tools.append(StructuredTool.from_function(
-            func=lambda query: asyncio.run(self._research.search_cve(query)),
+            func=lambda query: _run_async(self._research.search_cve(query)),
             name="cve_lookup",
             description="Look up CVE details from NVD (National Vulnerability Database)",
             args_schema=QueryInput,
         ))
         tools.append(StructuredTool.from_function(
-            func=lambda query: asyncio.run(self._research.search_vulnerability(query)),
+            func=lambda query: _run_async(self._research.search_vulnerability(query)),
             name="vulnerability_research",
             description="Research vulnerabilities across multiple sources (NVD, ExploitDB, GitHub)",
             args_schema=QueryInput,
         ))
         tools.append(StructuredTool.from_function(
-            func=lambda url: asyncio.run(self._research.get_security_headers(url)),
+            func=lambda url: _run_async(self._research.get_security_headers(url)),
             name="security_headers_check",
             description="Check security headers of a URL",
             args_schema=URLInput,
         ))
         tools.append(StructuredTool.from_function(
-            func=lambda url: asyncio.run(self._research.fetch_url(url)),
+            func=lambda url: _run_async(self._research.fetch_url(url)),
             name="fetch_webpage",
             description="Fetch and read content from a URL",
             args_schema=URLInput,
         ))
         tools.append(StructuredTool.from_function(
-            func=lambda query: asyncio.run(self._research.search_github_exploits(query)),
+            func=lambda query: _run_async(self._research.search_github_exploits(query)),
             name="github_exploit_search",
             description="Search GitHub for PoC exploits and security tools",
             args_schema=QueryInput,

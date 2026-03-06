@@ -6,7 +6,7 @@ from agenticscanner.agents.master_agent import MasterAgent
 
 t = ToolExecutor()
 
-print('=== AgenticScanner v7.1 Verification ===')
+print('=== AgenticScanner v7.2 Verification ===')
 print(f'✓ FC_TOOL_SCHEMAS: {len(FC_TOOL_SCHEMAS)} tool schemas')
 print(f'✓ FindingVerifier: imported')
 print(f'✓ OOBServer: imported')

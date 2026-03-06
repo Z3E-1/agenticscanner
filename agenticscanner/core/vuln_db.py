@@ -845,12 +845,27 @@ VULN_DB: dict[str, VulnInfo] = {
 
 
 def enrich_finding(category: str, severity_override: str = "") -> VulnInfo:
-    """Get VulnInfo for a finding category. Returns fallback if not found."""
+    """Get VulnInfo for a finding category. Returns fallback if not found.
+    
+    If severity_override is provided, adjusts the CVSS score accordingly:
+    critical=9.5, high=7.5, medium=5.0, low=2.5, info=0.0
+    """
+    from dataclasses import replace
+    
     info = VULN_DB.get(category.lower(), VulnInfo(
         cwe_id="CWE-0", cwe_name="Unknown",
         owasp_category="Unknown", owasp_id="N/A",
         remediation="Manuel güvenlik değerlendirmesi yapılmalı.",
     ))
+    
+    if severity_override:
+        severity_cvss = {
+            "critical": 9.5, "high": 7.5, "medium": 5.0, "low": 2.5, "info": 0.0
+        }
+        override_score = severity_cvss.get(severity_override.lower())
+        if override_score is not None:
+            info = replace(info, cvss_score=override_score)
+    
     return info
 
 

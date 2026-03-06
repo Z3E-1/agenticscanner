@@ -1,4 +1,4 @@
-# AgenticScanner v7.1 — Autonomous AI Bug Bounty Engine
+# AgenticScanner v7.2 — Autonomous AI Bug Bounty Engine
 
 <div align="center">
 

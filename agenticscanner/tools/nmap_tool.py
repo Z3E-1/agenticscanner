@@ -15,7 +15,7 @@ class NmapTool(BaseTool):
 
     def quick_scan(self, target: str, ports: str = "1-1000") -> ToolResult:
         """Quick TCP SYN scan of common ports."""
-        cmd = ["nmap", "-sS", "-T4", "--top-ports", "1000", "-oN", "-", target]
+        cmd = ["nmap", "-sS", "-T4", "-p", ports, "-oN", "-", target]
         return self._run_command(cmd, timeout=120)
 
     def full_scan(self, target: str) -> ToolResult:

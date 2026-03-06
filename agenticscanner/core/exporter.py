@@ -1,5 +1,5 @@
 """
-AgenticScanner v7 — Export Formats
+AgenticScanner v7.2 — Export Formats
 
 Supports:
   - SARIF 2.1.0 (GitHub Security / Code Scanning)

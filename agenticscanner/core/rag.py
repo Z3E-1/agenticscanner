@@ -45,11 +45,26 @@ class RAGSystem:
                 settings=Settings(anonymized_telemetry=False),
             )
             
-            # Create embedding function using Ollama
+            # Try Ollama first, then fall back to sentence-transformers
             self._embed_fn = OllamaEmbeddingFunction(
                 model=self.embedding_model,
                 base_url=self.ollama_base_url,
             )
+            
+            # Test Ollama connectivity — if it fails, switch to sentence-transformers
+            try:
+                test_result = self._embed_fn(["test"])
+                # If all zeros, Ollama is down (circuit breaker tripped)
+                if test_result and all(v == 0.0 for v in test_result[0]):
+                    raise ConnectionError("Ollama returned zero vectors")
+            except Exception:
+                logger.info("[RAG] Ollama unavailable, trying sentence-transformers fallback...")
+                fallback = SentenceTransformerEmbeddingFunction()
+                if fallback.is_available():
+                    self._embed_fn = fallback
+                    logger.info("[RAG] Using sentence-transformers (all-MiniLM-L6-v2) for embeddings")
+                else:
+                    logger.warning("[RAG] No embedding provider available — using zero-vector fallback")
             
             # Initialize collections
             self._collections["cve"] = self._client.get_or_create_collection(
@@ -600,4 +615,68 @@ class OllamaEmbeddingFunction:
 
     def embed_query(self, input: list[str]) -> list[list[float]]:
         """ChromaDB calls this for query embedding. Same as __call__."""
+        return self.__call__(input)
+
+
+class SentenceTransformerEmbeddingFunction:
+    """Fallback embedding function using sentence-transformers (all-MiniLM-L6-v2).
+    
+    Used when Ollama is unavailable. Runs entirely locally (~80MB model).
+    Produces 384-dimensional embeddings (padded to 768 for ChromaDB compatibility).
+    """
+
+    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
+        self._model_name = model_name
+        self._model = None
+        self._available = None
+
+    def is_available(self) -> bool:
+        """Check if sentence-transformers is installed and model loads."""
+        if self._available is not None:
+            return self._available
+        try:
+            from sentence_transformers import SentenceTransformer
+            self._model = SentenceTransformer(self._model_name)
+            self._available = True
+            return True
+        except ImportError:
+            logger.warning("[RAG] sentence-transformers not installed. pip install sentence-transformers")
+            self._available = False
+            return False
+        except Exception as e:
+            logger.warning(f"[RAG] sentence-transformers load error: {e}")
+            self._available = False
+            return False
+
+    def name(self) -> str:
+        return f"sentence_transformer_{self._model_name}"
+
+    def __call__(self, input: list[str]) -> list[list[float]]:
+        """Generate embeddings using sentence-transformers."""
+        if not self._model:
+            if not self.is_available():
+                return [[0.0] * 768 for _ in input]
+
+        try:
+            embeddings = self._model.encode(
+                [text[:8000] for text in input],
+                show_progress_bar=False,
+                normalize_embeddings=True,
+            )
+            # Pad to 768 dims if needed (MiniLM produces 384)
+            result = []
+            for emb in embeddings:
+                emb_list = emb.tolist()
+                if len(emb_list) < 768:
+                    emb_list.extend([0.0] * (768 - len(emb_list)))
+                result.append(emb_list)
+            return result
+        except Exception as e:
+            logger.error(f"[RAG] sentence-transformers embedding error: {e}")
+            return [[0.0] * 768 for _ in input]
+
+    def embed_documents(self, input: list[str]) -> list[list[float]]:
+        return self.__call__(input)
+
+    def embed_query(self, input: list[str]) -> list[list[float]]:
         return self.__call__(input)

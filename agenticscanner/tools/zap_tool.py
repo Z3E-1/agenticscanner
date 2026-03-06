@@ -73,7 +73,7 @@ class ZAPScanner:
 
     # ═══ SPIDER ═══
 
-    def spider_scan(self, target: str, max_depth: int = 5, max_children: int = 10) -> dict:
+    def spider_scan(self, target: str, max_depth: int = 5, max_children: int = 10, timeout: int = 600) -> dict:
         """Start a spider (crawl) scan."""
         result = self._api("JSON/spider/action/scan/", {
             "url": target,
@@ -88,13 +88,16 @@ class ZAPScanner:
         scan_id = result.get("scan", "0")
         logger.info(f"[ZAP] Spider started: {target} (id={scan_id})")
         
-        # Wait for completion
-        while True:
+        # Wait for completion with timeout
+        start = time.time()
+        while time.time() - start < timeout:
             status = self._api("JSON/spider/view/status/", {"scanId": scan_id})
             progress = int(status.get("status", "100"))
             if progress >= 100:
                 break
             time.sleep(2)
+        else:
+            logger.warning(f"[ZAP] Spider timed out after {timeout}s")
         
         # Get results
         urls_result = self._api("JSON/spider/view/results/", {"scanId": scan_id})
@@ -136,7 +139,7 @@ class ZAPScanner:
 
     # ═══ ACTIVE SCAN ═══
 
-    def active_scan(self, target: str, policy: str = "", scan_policy_strength: str = "MEDIUM") -> dict:
+    def active_scan(self, target: str, policy: str = "", scan_policy_strength: str = "MEDIUM", timeout: int = 1800) -> dict:
         """Start an active vulnerability scan."""
         params = {"url": target, "recurse": "true"}
         if policy:
@@ -150,14 +153,17 @@ class ZAPScanner:
         scan_id = result.get("scan", "0")
         logger.info(f"[ZAP] Active scan started: {target} (id={scan_id})")
         
-        # Wait for completion (can take a long time)
-        while True:
+        # Wait for completion with timeout
+        start = time.time()
+        while time.time() - start < timeout:
             status = self._api("JSON/ascan/view/status/", {"scanId": scan_id})
             progress = int(status.get("status", "100"))
             if progress >= 100:
                 break
             logger.info(f"[ZAP] Active scan progress: {progress}%")
             time.sleep(10)
+        else:
+            logger.warning(f"[ZAP] Active scan timed out after {timeout}s")
         
         return {
             "scan_id": scan_id,

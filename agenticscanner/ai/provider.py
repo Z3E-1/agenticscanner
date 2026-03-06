@@ -242,7 +242,7 @@ class AIProvider:
                 continue
             except KeyboardInterrupt:
                 raise
-            except BaseException as e:
+            except Exception as e:
                 err_str = str(e)
                 short = err_str[:120] + "..." if len(err_str) > 120 else err_str
                 errors.append(f"{pname}: {short}")

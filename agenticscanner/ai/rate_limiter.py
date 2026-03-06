@@ -104,8 +104,8 @@ class AIResponseCache:
 
     def _hash(self, system_prompt: str, prompt: str) -> str:
         """Generate cache key from prompts."""
-        combined = f"{system_prompt[:200]}||{prompt[:500]}"
-        return hashlib.sha256(combined.encode()).hexdigest()[:24]
+        combined = f"{system_prompt}||{prompt}"
+        return hashlib.sha256(combined.encode()).hexdigest()[:32]
 
     def get(self, system_prompt: str, prompt: str) -> Optional[str]:
         """Look up cached response."""

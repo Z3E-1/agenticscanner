@@ -2,6 +2,7 @@
 OSINT and Reconnaissance tools - Subfinder, Amass, theHarvester, DNSRecon, Whois.
 """
 import json
+import shlex
 from typing import Optional
 from .base import BaseTool, ToolResult
 
@@ -99,7 +100,8 @@ class WayfindTool(BaseTool):
 
     def fetch(self, domain: str) -> ToolResult:
         # waybackurls reads from stdin normally, but we use echo pipe
-        cmd = ["bash", "-c", f"echo {domain} | waybackurls"]
+        safe_domain = shlex.quote(domain)
+        cmd = ["bash", "-c", f"echo {safe_domain} | waybackurls"]
         result = self._run_command(cmd, timeout=120)
         if result.success:
             urls = [u.strip() for u in result.stdout.strip().split("\n") if u.strip()]
@@ -152,8 +154,9 @@ class HttpxTool(BaseTool):
         return self._run_command(cmd, timeout=300)
 
     def probe_single(self, target: str) -> ToolResult:
+        safe_target = shlex.quote(target)
         cmd = [
             "bash", "-c",
-            f"echo {target} | httpx -status-code -title -tech-detect -follow-redirects -silent"
+            f"echo {safe_target} | httpx -status-code -title -tech-detect -follow-redirects -silent"
         ]
         return self._run_command(cmd, timeout=60)
