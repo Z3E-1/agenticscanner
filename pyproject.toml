@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenticscanner"
-version = "7.0.0"
+version = "7.2.0"
 description = "Autonomous AI Pentester v7 - Finding Verification, OOB Detection, CVE Intelligence, Browser Automation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,13 @@ dependencies = [
     "tiktoken>=0.7.0",
     "playwright>=1.40.0",
     "PyJWT>=2.8.0",
+    "sentence-transformers>=2.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
 ]
 
 [project.scripts]

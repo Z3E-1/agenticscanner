@@ -172,19 +172,7 @@ class ReportSubmitter:
                 )
 
         # Submit
-        result = self.api.submit_report(
-            program_id=program if self.platform == "bugcrowd" else None,
-            program_handle=program if self.platform == "hackerone" else None,
-            title=data["title"],
-            severity=data["severity"],
-            category=data["category"],
-            description=data["description"],
-            impact=data["impact"],
-            evidence=data["evidence"],
-            url=data["url"],
-            remediation=data["remediation"],
-            dry_run=dry_run,
-        ) if self.platform == "unknown" else self._platform_submit(data, program, dry_run)
+        result = self._platform_submit(data, program, dry_run)
 
         record = SubmissionRecord(
             finding_id=data["finding_id"],

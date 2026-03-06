@@ -1,0 +1,93 @@
+{
+  "session_id": "www.hackthissite.org__20260306_034651",
+  "target": "https://www.hackthissite.org/",
+  "started_at": "2026-03-06T03:47:07.124263",
+  "last_updated": "2026-03-06T04:01:10.915278",
+  "iteration": 5,
+  "max_iterations": 50,
+  "status": "running",
+  "technologies": [
+    "Content-Language en",
+    "Cookies HackThisSite",
+    "HTTPServer HackThisSite",
+    "JQuery 1.8.1",
+    "Meta-Author HackThisSite.org Staff",
+    "Open-Graph-Protocol website",
+    "PasswordField password",
+    "Script text/javascript",
+    "Strict-Transport-Security max-age=31536000; includeSubDomains; preload",
+    "UncommonHeaders upgrade,onion-location,access-control-allow-origin,content-security-policy,referrer-policy,feature-policy,public-key-pins-report-only,report-to,nel",
+    "X-XSS-Protection 0"
+  ],
+  "open_ports": [
+    80,
+    443
+  ],
+  "services": {
+    "80": "http-proxy HAProxy http proxy 1.3.1 - 1.9.0",
+    "443": "ssl/http-proxy HAProxy http proxy 1.3.1 - 1.9.0"
+  },
+  "urls_discovered": [
+    "https://www.hackthissite.org/"
+  ],
+  "parameters_found": [],
+  "forms_found": [],
+  "findings": [],
+  "actions_taken": [
+    {
+      "iteration": 1,
+      "tool": "nmap_scan",
+      "args": "{\"target\": \"https://www.hackthissite.org/\", \"args\": \"-sV -sC -T4\"}",
+      "success": true,
+      "summary": "Host is up (0.076s latency).\nNot shown: 997 filtered tcp ports (no-response)\nPORT    STATE  SERVICE        VERSION\n80/tcp  open   http-proxy     HAProxy http proxy 1.3.1 - 1.9.0\n|_http-open-proxy: Pro",
+      "exec_time": 128.7512984275818
+    },
+    {
+      "iteration": 2,
+      "tool": "nikto_scan",
+      "args": "{\"target\": \"https://www.hackthissite.org/\"}",
+      "success": true,
+      "summary": "+ Multiple IPs found: 137.74.187.103, 137.74.187.104, 137.74.187.101, 137.74.187.100, 137.74.187.102\n+ SSL Info:        Subject:  /CN=hackthisjogneh42n5o7gbzrewxee3vyu6ex37ukyvdw6jm66npakiyd.onion\nIss",
+      "exec_time": 312.7545790672302
+    },
+    {
+      "iteration": 3,
+      "tool": "nuclei_scan",
+      "args": "{\"target\": \"https://www.hackthissite.org/\", \"severity\": \"critical,high,medium\"}",
+      "success": true,
+      "summary": "No vulnerabilities found by nuclei",
+      "exec_time": 207.81414151191711
+    },
+    {
+      "iteration": 4,
+      "tool": "whatweb",
+      "args": "{\"target\": \"https://www.hackthissite.org/\"}",
+      "success": true,
+      "summary": "WhatWeb report for https://www.hackthissite.org/\nStatus    : 200 OK\nTitle     : Hack This Site\nIP        : 137.74.187.100\nCountry   : CANADA, CA\nSummary   : Content-Language[en], Cookies[HackThisSite]",
+      "exec_time": 35.09663653373718
+    },
+    {
+      "iteration": 5,
+      "tool": "wafw00f",
+      "args": "{\"target\": \"https://www.hackthissite.org/\"}",
+      "success": true,
+      "summary": "______\n/      \\\n(  Woof! )\n\\  ____/                      )\n,,                           ) (_\n.-. -    _______                 ( |__|\n()``; |==|_______)                .)|__|\n/ ('        /|\\           ",
+      "exec_time": 26.314185619354248
+    }
+  ],
+  "failed_actions": [],
+  "notes": [],
+  "action_hashes": [
+    "whatweb::{\"target\": \"https://www.hackthissite.org/\"}",
+    "nikto_scan::{\"target\": \"https://www.hackthissite.org/\"}",
+    "nuclei_scan::{\"severity\": \"critical,high,medium\", \"target\": \"https://www.hackthissite.org/\"}",
+    "nmap_scan::{\"args\": \"-sv -sc -t4\", \"target\": \"https://www.hackthissite.org/\"}",
+    "wafw00f::{\"target\": \"https://www.hackthissite.org/\"}"
+  ],
+  "waf_detected": false,
+  "waf_name": "",
+  "waf_evasion_mode": "normal",
+  "total_tokens_used": 14250,
+  "ai_calls": 5,
+  "elapsed_seconds": 843.7909910678864
+}

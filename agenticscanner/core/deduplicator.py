@@ -36,7 +36,8 @@ class FindingDeduplicator:
     def fingerprint(self, category: str, url: str, title: str = "") -> str:
         """Generate unique fingerprint for a finding."""
         norm_url = self._normalize_url(url)
-        key = f"{category.lower().strip()}:{norm_url}"
+        norm_title = title.lower().strip() if title else ""
+        key = f"{category.lower().strip()}:{norm_url}:{norm_title}"
         return hashlib.md5(key.encode()).hexdigest()[:16]
 
     def is_duplicate(self, category: str, url: str, title: str = "") -> bool:

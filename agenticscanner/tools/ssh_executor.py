@@ -129,13 +129,15 @@ class SSHPool:
     @contextmanager
     def get_connection(self, timeout: float = 30.0):
         """Borrow a connection from the pool."""
+        conn = None
         try:
             conn = self._available.get(timeout=timeout)
             if not conn.is_connected:
                 conn.connect()
             yield conn
         finally:
-            self._available.put(conn)
+            if conn is not None:
+                self._available.put(conn)
 
     def execute_parallel(self, commands: list[str], timeout: int = 300) -> list[tuple[str, str, int]]:
         """Execute multiple commands in parallel using pool."""

@@ -1,6 +1,7 @@
 """
 Bug Bounty Report Generator — Creates professional, submission-ready reports.
 Supports HTML, Markdown, and JSON output with CVSS scoring.
+Uses centralized VulnDB for CVSS, CWE, and remediation data.
 """
 import json
 import logging
@@ -9,75 +10,29 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from agenticscanner.core.vuln_db import VULN_DB, enrich_finding
+
 logger = logging.getLogger(__name__)
 
-# CVSS v3.1 base scores by category
-CVSS_SCORES = {
-    "rce": 9.8,
-    "sqli": 8.6,
-    "ssrf": 8.2,
-    "xxe": 8.0,
-    "deserialization": 8.5,
-    "auth_bypass": 8.0,
-    "idor": 7.5,
-    "lfi": 7.5,
-    "ssti": 7.5,
-    "file_upload": 7.2,
-    "xss": 6.1,
-    "csrf": 5.4,
-    "cors": 5.3,
-    "open_redirect": 4.7,
-    "clickjacking": 4.3,
-    "crlf": 4.3,
-    "cache_poison": 5.0,
-    "host_header": 4.5,
-    "jwt": 7.0,
-    "headers": 3.0,
-    "info": 2.0,
-    "subdomain_takeover": 7.5,
-}
 
-# CWE mapping
-CWE_MAP = {
-    "sqli": "CWE-89: SQL Injection",
-    "xss": "CWE-79: Cross-Site Scripting",
-    "lfi": "CWE-22: Path Traversal",
-    "ssrf": "CWE-918: Server-Side Request Forgery",
-    "csrf": "CWE-352: Cross-Site Request Forgery",
-    "idor": "CWE-639: Authorization Bypass Through User-Controlled Key",
-    "rce": "CWE-78: OS Command Injection",
-    "xxe": "CWE-611: XML External Entity",
-    "ssti": "CWE-1336: Server-Side Template Injection",
-    "open_redirect": "CWE-601: Open Redirect",
-    "cors": "CWE-942: CORS Misconfiguration",
-    "file_upload": "CWE-434: Unrestricted File Upload",
-    "crlf": "CWE-113: CRLF Injection",
-    "clickjacking": "CWE-1021: Clickjacking",
-    "jwt": "CWE-347: Improper Verification of Cryptographic Signature",
-    "headers": "CWE-693: Missing Security Headers",
-    "cache_poison": "CWE-444: Web Cache Poisoning",
-    "deserialization": "CWE-502: Insecure Deserialization",
-}
+def _get_cvss_score(category: str) -> float:
+    """Get CVSS score from centralized VulnDB."""
+    info = enrich_finding(category)
+    return info.cvss_score if info.cvss_score > 0 else 2.0
 
-# Remediation suggestions
-REMEDIATION = {
-    "sqli": "Use parameterized queries/prepared statements. Never concatenate user input into SQL.",
-    "xss": "Sanitize and encode all user input. Use Content-Security-Policy headers.",
-    "lfi": "Validate file paths against whitelist. Avoid user input in file operations.",
-    "ssrf": "Whitelist allowed URLs/IPs. Block internal/private IP ranges.",
-    "csrf": "Implement CSRF tokens on all state-changing forms.",
-    "idor": "Implement proper authorization checks. Don't rely on obscurity.",
-    "rce": "Never pass user input to system commands. Use safe APIs.",
-    "xxe": "Disable external entity processing in XML parsers.",
-    "ssti": "Don't allow user-controlled template expressions. Use safe rendering.",
-    "cors": "Configure strict CORS headers. Never reflect arbitrary Origins.",
-    "open_redirect": "Validate redirect URLs against whitelist.",
-    "file_upload": "Validate file type, size, content. Store outside webroot.",
-    "jwt": "Use strong secrets (256+ bit). Validate algorithm. Set expiration.",
-    "headers": "Add X-Frame-Options, X-Content-Type-Options, CSP, HSTS headers.",
-    "clickjacking": "Set X-Frame-Options: DENY and CSP frame-ancestors directive.",
-    "crlf": "Sanitize \\r\\n characters in HTTP header values.",
-}
+
+def _get_cwe(category: str) -> str:
+    """Get CWE mapping from centralized VulnDB."""
+    info = enrich_finding(category)
+    if info.cwe_id and info.cwe_id != "CWE-0":
+        return f"{info.cwe_id}: {info.cwe_name}"
+    return "CWE-0: Unknown"
+
+
+def _get_remediation(category: str) -> str:
+    """Get remediation from centralized VulnDB."""
+    info = enrich_finding(category)
+    return info.remediation if info.remediation else "Manuel güvenlik değerlendirmesi yapılmalı."
 
 
 class BountyReportGenerator:
@@ -99,9 +54,9 @@ class BountyReportGenerator:
         for f in findings:
             ef = dict(f) if isinstance(f, dict) else f.to_dict() if hasattr(f, "to_dict") else {"title": str(f)}
             cat = ef.get("category", "info").lower()
-            ef["cvss_score"] = CVSS_SCORES.get(cat, 2.0)
-            ef["cwe"] = CWE_MAP.get(cat, "")
-            ef["remediation"] = REMEDIATION.get(cat, "Apply security best practices.")
+            ef["cvss_score"] = _get_cvss_score(cat)
+            ef["cwe"] = _get_cwe(cat)
+            ef["remediation"] = _get_remediation(cat)
             enriched.append(ef)
 
         # Sort by severity (CVSS score descending)
@@ -111,7 +66,7 @@ class BountyReportGenerator:
             "title": f"Bug Bounty Report — {target}",
             "target": target,
             "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "scanner": "AgenticScanner v6",
+            "scanner": "AgenticScanner v7.2",
             "methodology": "OWASP Testing Guide v4 + Custom Bug Bounty Methodology",
             "executive_summary": self._executive_summary(target, enriched, duration),
             "severity_breakdown": self._severity_breakdown(enriched),
@@ -266,7 +221,7 @@ code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; }}
 {findings_html}
 
 <footer style="text-align:center;color:#adb5bd;margin-top:40px;padding-top:20px;border-top:1px solid #dee2e6">
-    Generated by AgenticScanner v6 | {report['date']}
+    Generated by AgenticScanner v7.2 | {report['date']}
 </footer>
 </body></html>"""
 

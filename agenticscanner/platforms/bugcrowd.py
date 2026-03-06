@@ -171,7 +171,7 @@ class BugCrowdAPI:
             headers={
                 "Authorization": f"Token {api_token}",
                 "Accept": "application/vnd.bugcrowd+json",
-                "User-Agent": "AgenticScanner/7.1",
+                "User-Agent": "AgenticScanner/7.2",
             },
             timeout=30.0,
         )
@@ -464,7 +464,7 @@ class BugCrowdAPI:
 {remediation or 'Follow OWASP remediation guidelines.'}
 
 ---
-*Report by AgenticScanner v7.1*
+*Report by AgenticScanner v7.2*
 """
 
         payload = {

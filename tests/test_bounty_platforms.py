@@ -198,7 +198,7 @@ class TestHackerOneAPI:
         assert result["dry_run"] is True
         assert result["program"] == "testprog"
         assert result["title"] == "XSS in search"
-        assert result["weakness"] == "cross_site_scripting_xss"
+        assert result["weakness"] == 60  # CWE-79 XSS
         assert "payload" in result
         api.close()
 
