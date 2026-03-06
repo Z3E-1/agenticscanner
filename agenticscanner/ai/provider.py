@@ -107,12 +107,14 @@ class AIProvider:
 
         elif name == "ollama":
             from langchain_ollama import ChatOllama
+            # Detect cloud models (no local VRAM needed) vs local models
+            is_cloud = "cloud" in ai.ollama_model
             return ChatOllama(
                 model=ai.ollama_model,
                 base_url=ai.ollama_base_url,
                 temperature=0.05,
-                num_ctx=4096,       # Small context = fast on 4GB VRAM
-                num_predict=1024,   # Short output for tool calls
+                num_ctx=32768 if is_cloud else 4096,
+                num_predict=4096 if is_cloud else 1024,
                 top_p=0.9,
             )
 
