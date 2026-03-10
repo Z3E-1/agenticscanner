@@ -195,6 +195,10 @@ class SSHExecutor:
         self.config = ssh_config or SSHConfig()
         self._client: Optional[paramiko.SSHClient] = None
         self._connected = False
+        # Per-instance lock: Paramiko channels are not thread-safe.
+        # Serialise every exec_command call so concurrent tool threads
+        # don't interleave reads/writes on the same transport.
+        self._exec_lock = threading.Lock()
 
     def configure(self, ssh_config: SSHConfig):
         """Update SSH configuration."""
@@ -293,30 +297,33 @@ class SSHExecutor:
         if sudo and self.config.username != "root":
             command = f"echo '{self.config.password}' | sudo -S {command}"
 
-        try:
-            logger.info(f"[SSH] Executing: {command[:200]}")
-            stdin, stdout, stderr = self._client.exec_command(
-                command, timeout=timeout
-            )
+        # Serialise command execution: Paramiko's SSHClient / Transport is not
+        # thread-safe for concurrent exec_command calls on the same connection.
+        with self._exec_lock:
+            try:
+                logger.info(f"[SSH] Executing: {command[:200]}")
+                stdin, stdout, stderr = self._client.exec_command(
+                    command, timeout=timeout
+                )
 
-            exit_code = stdout.channel.recv_exit_status()
-            out = stdout.read().decode("utf-8", errors="replace")
-            err = stderr.read().decode("utf-8", errors="replace")
+                exit_code = stdout.channel.recv_exit_status()
+                out = stdout.read().decode("utf-8", errors="replace")
+                err = stderr.read().decode("utf-8", errors="replace")
 
-            # Remove sudo password echo from stderr
-            if sudo and self.config.password in err:
-                err = err.replace(f"[sudo] password for {self.config.username}: ", "")
+                # Remove sudo password echo from stderr
+                if sudo and self.config.password in err:
+                    err = err.replace(f"[sudo] password for {self.config.username}: ", "")
 
-            logger.info(f"[SSH] Exit code: {exit_code}, stdout: {len(out)} bytes, stderr: {len(err)} bytes")
-            return (out, err, exit_code)
+                logger.info(f"[SSH] Exit code: {exit_code}, stdout: {len(out)} bytes, stderr: {len(err)} bytes")
+                return (out, err, exit_code)
 
-        except paramiko.SSHException as e:
-            logger.error(f"[SSH] Execution error: {e}")
-            self._connected = False
-            return ("", f"SSH execution error: {e}", -1)
-        except Exception as e:
-            logger.error(f"[SSH] Error: {e}")
-            return ("", str(e), -1)
+            except paramiko.SSHException as e:
+                logger.error(f"[SSH] Execution error: {e}")
+                self._connected = False
+                return ("", f"SSH execution error: {e}", -1)
+            except Exception as e:
+                logger.error(f"[SSH] Error: {e}")
+                return ("", str(e), -1)
 
     def check_tool(self, tool_name: str) -> bool:
         """Check if a tool is available on the remote Kali VM."""

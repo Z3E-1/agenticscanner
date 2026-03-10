@@ -8,7 +8,7 @@ import os
 import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -133,7 +133,7 @@ class SARIFReport:
             if res.fingerprint:
                 result["fingerprints"] = {"agenticscanner/v1": res.fingerprint}
             if res.location:
-                loc = {
+                loc: dict[str, Any] = {
                     "physicalLocation": {
                         "artifactLocation": {"uri": res.location.uri},
                     }
@@ -373,7 +373,7 @@ class CICDNotifier:
     def configure_slack(self, webhook_url: str):
         self._slack_webhook = webhook_url
 
-    def notify_findings(self, findings: list[dict], scan_meta: dict = None) -> dict:
+    def notify_findings(self, findings: list[dict], scan_meta: Optional[dict] = None) -> dict:
         """Send findings to all configured notification channels."""
         results = {}
 
@@ -388,7 +388,7 @@ class CICDNotifier:
 
         return results
 
-    def _send_webhooks(self, findings: list[dict], meta: dict = None) -> list[dict]:
+    def _send_webhooks(self, findings: list[dict], meta: Optional[dict] = None) -> list[dict]:
         results = []
         payload = {
             "scanner": "AgenticScanner",
@@ -444,7 +444,7 @@ class CICDNotifier:
 
         return results
 
-    def _send_slack(self, findings: list[dict], meta: dict = None) -> dict:
+    def _send_slack(self, findings: list[dict], meta: Optional[dict] = None) -> dict:
         """Send Slack notification."""
         counts = self._count_severities(findings)
         target = (meta or {}).get("target", "unknown")
@@ -481,7 +481,7 @@ class CICDNotifier:
 
         try:
             with httpx.Client(timeout=10) as client:
-                resp = client.post(self._slack_webhook, json={"blocks": blocks})
+                resp = client.post(self._slack_webhook or "", json={"blocks": blocks})
                 return {"status": resp.status_code}
         except Exception as e:
             return {"error": str(e)}
