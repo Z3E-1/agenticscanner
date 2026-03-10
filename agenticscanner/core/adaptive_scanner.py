@@ -85,18 +85,29 @@ class ScanState:
         }
 
     def save(self, path: str):
-        """Save state to disk for resume."""
-        import pickle
-        with open(path, "wb") as f:
-            pickle.dump(self, f)
+        """Save state to disk for resume (JSON, safe serialization)."""
+        from dataclasses import asdict
+        data = asdict(self)
+        # Convert enums to string values
+        data["phase"] = self.phase.value
+        data["depth"] = self.depth.value
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, default=str)
         logger.info(f"[AdaptiveScanner] State saved to {path}")
 
     @classmethod
     def load(cls, path: str) -> "ScanState":
-        """Load state from disk."""
-        import pickle
-        with open(path, "rb") as f:
-            state = pickle.load(f)
+        """Load state from disk (JSON)."""
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        # Reconstruct enums
+        data["phase"] = ScanPhase(data.get("phase", "init"))
+        data["depth"] = ScanDepth(data.get("depth", "standard"))
+        # Reconstruct TechProfile if present
+        tp = data.get("tech_profile")
+        if tp and isinstance(tp, dict):
+            data["tech_profile"] = TechProfile(**tp)
+        state = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
         logger.info(f"[AdaptiveScanner] State loaded from {path}")
         return state
 

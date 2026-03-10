@@ -8,7 +8,7 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from agenticscanner.core.vuln_db import VULN_DB, enrich_finding
 
@@ -52,7 +52,7 @@ class BountyReportGenerator:
         # Enrich findings
         enriched = []
         for f in findings:
-            ef = dict(f) if isinstance(f, dict) else f.to_dict() if hasattr(f, "to_dict") else {"title": str(f)}
+            ef: dict[str, Any] = dict(f) if isinstance(f, dict) else f.to_dict() if hasattr(f, "to_dict") else {"title": str(f)}
             cat = ef.get("category", "info").lower()
             ef["cvss_score"] = _get_cvss_score(cat)
             ef["cwe"] = _get_cwe(cat)

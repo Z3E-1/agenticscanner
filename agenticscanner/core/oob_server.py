@@ -308,6 +308,58 @@ class OOBServer:
         self._canaries.clear()
         self._interactions.clear()
 
+    def poll_interactions(self) -> list[OOBInteraction]:
+        """
+        Non-blocking poll for NEW OOB interactions since last check.
+        Truncates the interactsh output file after reading so we only
+        return truly new events on subsequent calls.
+        """
+        if not self._initialized or self._mode == "none":
+            return []
+
+        new_interactions: list[OOBInteraction] = []
+
+        if self._mode == "interactsh" and self._ssh:
+            try:
+                out, _err, code = self._ssh.execute(
+                    f"cat {self._interactsh_session_file} 2>/dev/null && "
+                    f"> {self._interactsh_session_file}",
+                    timeout=8,
+                )
+                if out:
+                    for line in out.strip().split("\n"):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            data = json.loads(line)
+                            full_id: str = data.get("full-id", data.get("unique-id", ""))
+                            # Canary is the first label of the subdomain
+                            candidate = full_id.split(".")[0] if "." in full_id else full_id
+                            # Match against any registered canary prefix
+                            matched_canary = next(
+                                (cid for cid in self._canaries
+                                 if candidate.startswith(cid) or cid.startswith(candidate)),
+                                None,
+                            )
+                            if matched_canary:
+                                interaction = OOBInteraction(
+                                    canary_id=matched_canary,
+                                    interaction_type=data.get("protocol", "http"),
+                                    remote_address=data.get("remote-address", ""),
+                                    raw_request=data.get("raw-request", "")[:500],
+                                    timestamp=data.get("timestamp", ""),
+                                    protocol=data.get("protocol", ""),
+                                )
+                                self._interactions.append(interaction)
+                                new_interactions.append(interaction)
+                        except (json.JSONDecodeError, KeyError):
+                            continue
+            except Exception as e:
+                logger.debug(f"[OOB] poll_interactions error: {e}")
+
+        return new_interactions
+
     @property
     def is_active(self) -> bool:
         return self._initialized

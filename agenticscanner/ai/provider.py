@@ -8,6 +8,7 @@ import asyncio
 import logging
 import time
 from typing import Optional, Any
+from pydantic import SecretStr
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from agenticscanner.config import config, AppConfig
@@ -21,12 +22,12 @@ logger = logging.getLogger(__name__)
 # ═══════════════════════════════════════════════════════════════
 
 TASK_ROUTES = {
-    "pentest_reasoning": ["groq", "ollama"],
-    "report_writing":    ["groq", "ollama"],
-    "code_analysis":     ["groq", "ollama"],
-    "quick_decision":    ["ollama", "groq"],
-    "local_private":     ["ollama"],
-    "summarize":         ["groq", "ollama"],
+    "pentest_reasoning": ["groq", "lmstudio", "ollama"],
+    "report_writing":    ["groq", "lmstudio", "ollama"],
+    "code_analysis":     ["groq", "lmstudio", "ollama"],
+    "quick_decision":    ["lmstudio", "ollama", "groq"],
+    "local_private":     ["lmstudio", "ollama"],
+    "summarize":         ["groq", "lmstudio", "ollama"],
 }
 
 PROVIDER_CAPS = {
@@ -35,6 +36,7 @@ PROVIDER_CAPS = {
     "ollama":      {"function_calling": False, "max_tokens": 8_192,     "speed": "slow",   "quality": "medium"},
     "huggingface": {"function_calling": False, "max_tokens": 4_096,     "speed": "medium", "quality": "medium"},
     "openrouter":  {"function_calling": True,  "max_tokens": 128_000,   "speed": "medium", "quality": "high"},
+    "lmstudio":    {"function_calling": False, "max_tokens": 32_768,    "speed": "medium", "quality": "medium"},
 }
 
 
@@ -100,7 +102,7 @@ class AIProvider:
             from langchain_groq import ChatGroq
             return ChatGroq(
                 model=ai.groq_model,
-                groq_api_key=ai.groq_api_key,
+                api_key=ai.groq_api_key,
                 temperature=0.1,
                 max_tokens=8192,
             )
@@ -122,7 +124,7 @@ class AIProvider:
             try:
                 from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
                 llm = HuggingFaceEndpoint(
-                    repo_id="mistralai/Mistral-7B-Instruct-v0.3",
+                    model="mistralai/Mistral-7B-Instruct-v0.3",
                     huggingfacehub_api_token=ai.huggingface_api_key,
                     temperature=0.1, max_new_tokens=2048,
                 )
@@ -138,10 +140,27 @@ class AIProvider:
                 from langchain_community.chat_models import ChatOpenAI
             return ChatOpenAI(
                 model="meta-llama/llama-3.3-70b-instruct:free",
-                api_key=ai.openrouter_api_key,
+                api_key=SecretStr(ai.openrouter_api_key),
                 base_url="https://openrouter.ai/api/v1",
                 temperature=0.1, max_tokens=8192,
             )
+
+        elif name == "lmstudio" and ai.lmstudio_enabled:
+            try:
+                from langchain_openai import ChatOpenAI
+            except ImportError:
+                from langchain_community.chat_models import ChatOpenAI
+            return ChatOpenAI(
+                model=ai.lmstudio_model,
+                # LMStudio requires a non-empty api_key; value is irrelevant
+                api_key=SecretStr("lm-studio"),
+                base_url=ai.lmstudio_base_url,
+                temperature=0.05,
+                max_tokens=ai.lmstudio_max_tokens,
+                timeout=300,
+                max_retries=1,
+            )
+
         return None
 
     def _get_route_order(self, task_type: Optional[str] = None) -> list[str]:
@@ -230,7 +249,7 @@ class AIProvider:
 
                 self._rate_limiter.record_call(pname)
                 self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
-                result = response.content
+                result = response.content if isinstance(response.content, str) else str(response.content)
                 logger.info(f"[AI] {pname} OK ({len(result)} chars)")
 
                 if use_cache:

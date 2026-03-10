@@ -55,3 +55,6 @@ dev = [
 
 [project.scripts]
 agenticscanner = "agenticscanner.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["agenticscanner*"]

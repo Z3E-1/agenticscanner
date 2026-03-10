@@ -22,9 +22,10 @@ class PentestCrew:
     Uses CrewAI for agent collaboration and task delegation.
     """
 
-    def __init__(self, ai_provider=None):
+    def __init__(self, ai_provider=None, tool_registry=None):
         from agenticscanner.ai.provider import ai_provider as default_ai
         self.ai = ai_provider or default_ai
+        self._registry = tool_registry
 
     def _create_crew(self, target: str, scan_type: str = "full"):
         """Create the CrewAI crew with specialized agents."""
@@ -32,6 +33,26 @@ class PentestCrew:
             from crewai import Agent, Task, Crew, Process
 
             llm = self.ai.get_langchain_llm()
+
+            # Bind LangChain tools from registry if available
+            all_tools = []
+            if self._registry:
+                try:
+                    all_tools = self._registry.get_langchain_tools()
+                except Exception as e:
+                    logger.warning(f"[CrewAI] Could not load tools from registry: {e}")
+
+            # Partition tools by role based on name prefixes
+            recon_tools = [t for t in all_tools if any(k in t.name for k in
+                           ("nmap", "subfinder", "amass", "theharvester", "dnsrecon",
+                            "whois", "waybackurls", "whatweb", "gobuster", "feroxbuster",
+                            "security_headers", "fetch_webpage"))]
+            vuln_tools = [t for t in all_tools if any(k in t.name for k in
+                          ("nikto", "nuclei", "sqlmap", "wpscan", "cve_lookup",
+                           "vulnerability_research"))]
+            exploit_tools = [t for t in all_tools if any(k in t.name for k in
+                             ("searchsploit", "metasploit", "github_exploit",
+                              "hydra", "cve_lookup"))]
 
             # === Define Agents ===
             recon_agent = Agent(
@@ -45,6 +66,7 @@ class PentestCrew:
                 llm=llm,
                 verbose=True,
                 allow_delegation=True,
+                tools=recon_tools,
             )
 
             vuln_agent = Agent(
@@ -58,6 +80,7 @@ class PentestCrew:
                 llm=llm,
                 verbose=True,
                 allow_delegation=True,
+                tools=vuln_tools,
             )
 
             exploit_agent = Agent(
@@ -71,6 +94,7 @@ class PentestCrew:
                 llm=llm,
                 verbose=True,
                 allow_delegation=False,
+                tools=exploit_tools,
             )
 
             report_agent = Agent(

@@ -619,13 +619,16 @@ class OllamaEmbeddingFunction:
 
 
 class SentenceTransformerEmbeddingFunction:
-    """Fallback embedding function using sentence-transformers (all-MiniLM-L6-v2).
-    
-    Used when Ollama is unavailable. Runs entirely locally (~80MB model).
-    Produces 384-dimensional embeddings (padded to 768 for ChromaDB compatibility).
+    """Fallback embedding function using sentence-transformers (all-mpnet-base-v2).
+
+    Used when Ollama is unavailable. Runs entirely locally (~420 MB model).
+    Produces 768-dimensional embeddings natively — same as nomic-embed-text via
+    Ollama, so ChromaDB collections stay dimension-consistent across providers.
+    Avoids the cosine-similarity distortion that would occur when padding a
+    384-dim model (all-MiniLM-L6-v2) with trailing zeros to 768 dims.
     """
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
+    def __init__(self, model_name: str = "all-mpnet-base-v2"):
         self._model_name = model_name
         self._model = None
         self._available = None
@@ -663,14 +666,9 @@ class SentenceTransformerEmbeddingFunction:
                 show_progress_bar=False,
                 normalize_embeddings=True,
             )
-            # Pad to 768 dims if needed (MiniLM produces 384)
-            result = []
-            for emb in embeddings:
-                emb_list = emb.tolist()
-                if len(emb_list) < 768:
-                    emb_list.extend([0.0] * (768 - len(emb_list)))
-                result.append(emb_list)
-            return result
+            # all-mpnet-base-v2 natively produces 768-dim vectors —
+            # no padding required, cosine similarity is not distorted.
+            return [emb.tolist() for emb in embeddings]
         except Exception as e:
             logger.error(f"[RAG] sentence-transformers embedding error: {e}")
             return [[0.0] * 768 for _ in input]

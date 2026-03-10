@@ -34,6 +34,13 @@ class AIConfig:
     # OpenRouter
     openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "")
 
+    # LMStudio (local OpenAI-compatible server — https://lmstudio.ai)
+    lmstudio_enabled: bool = os.getenv("LMSTUDIO_ENABLED", "false").lower() in ("true", "1", "yes")
+    lmstudio_base_url: str = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    lmstudio_model: str = os.getenv("LMSTUDIO_MODEL", "local-model")
+    lmstudio_max_tokens: int = int(os.getenv("LMSTUDIO_MAX_TOKENS", "8192"))
+    lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "32768"))
+
 
 @dataclass
 class OSINTConfig:
@@ -88,10 +95,57 @@ class AppConfig:
     def validate(self) -> list[str]:
         """Validate configuration and return list of warnings."""
         warnings = []
+
+        # ── AI provider ──────────────────────────────────────────────────
         if not self.ai.gemini_api_key and self.ai.primary_provider == "gemini":
             warnings.append("GEMINI_API_KEY not set - Gemini provider won't work")
         if not self.ai.groq_api_key and self.ai.primary_provider == "groq":
             warnings.append("GROQ_API_KEY not set - Groq provider won't work")
+        if not self.ai.openrouter_api_key and self.ai.primary_provider == "openrouter":
+            warnings.append("OPENROUTER_API_KEY not set - OpenRouter provider won't work")
+        if not self.ai.huggingface_api_key and self.ai.primary_provider == "huggingface":
+            warnings.append("HUGGINGFACE_API_KEY not set - HuggingFace provider won't work")
+
+        # ── SSH ───────────────────────────────────────────────────────────
+        if self.ssh.enabled:
+            if not self.ssh.host:
+                warnings.append(
+                    "SSH enabled (KALI_SSH_ENABLED=true) but KALI_SSH_HOST is not set — "
+                    "all SSH-based tools will be unavailable"
+                )
+            if not (1 <= self.ssh.port <= 65535):
+                warnings.append(
+                    f"KALI_SSH_PORT={self.ssh.port} is outside the valid range 1-65535"
+                )
+            if self.ssh.timeout < 1 or self.ssh.timeout > 300:
+                warnings.append(
+                    f"KALI_SSH_TIMEOUT={self.ssh.timeout}s is unusual; recommended range: 5-60"
+                )
+            if self.ssh.password == "kali" and not self.ssh.key_file:
+                warnings.append(
+                    "SSH is using the default password 'kali' — set a strong password or "
+                    "use key-based auth (KALI_SSH_KEY_FILE) for production use"
+                )
+
+        # ── Scanner ───────────────────────────────────────────────────────
+        if self.scanner.scan_timeout < 30:
+            warnings.append(
+                f"SCAN_TIMEOUT={self.scanner.scan_timeout}s is very low; "
+                "most tools require at least 120 s to complete"
+            )
+        if self.scanner.max_concurrent_scans < 1:
+            warnings.append("MAX_CONCURRENT_SCANS must be >= 1")
+
+        # ── Report output directory ───────────────────────────────────────
+        from pathlib import Path as _Path
+        try:
+            _Path(self.scanner.report_output_dir).mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            warnings.append(
+                f"Cannot create report output directory "
+                f"'{self.scanner.report_output_dir}': {exc}"
+            )
+
         return warnings
 
     def get_available_providers(self) -> list[str]:
@@ -105,6 +159,8 @@ class AppConfig:
             providers.append("huggingface")
         if self.ai.openrouter_api_key:
             providers.append("openrouter")
+        if self.ai.lmstudio_enabled:
+            providers.append("lmstudio")
         # Ollama is always potentially available
         providers.append("ollama")
         return providers
