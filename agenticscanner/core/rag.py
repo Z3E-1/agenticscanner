@@ -40,10 +40,22 @@ class RAGSystem:
             import chromadb
             from chromadb.config import Settings
             
-            self._client = chromadb.PersistentClient(
-                path=str(self.persist_dir),
-                settings=Settings(anonymized_telemetry=False),
-            )
+            try:
+                self._client = chromadb.PersistentClient(
+                    path=str(self.persist_dir),
+                    settings=Settings(anonymized_telemetry=False),
+                )
+            except BaseException as db_err:
+                # ChromaDB Rust bindings can panic with corrupted SQLite DB
+                # (pyo3_runtime.PanicException inherits from BaseException)
+                logger.warning(f"[RAG] Database corrupted, recreating: {db_err}")
+                import shutil
+                shutil.rmtree(self.persist_dir, ignore_errors=True)
+                self.persist_dir.mkdir(parents=True, exist_ok=True)
+                self._client = chromadb.PersistentClient(
+                    path=str(self.persist_dir),
+                    settings=Settings(anonymized_telemetry=False),
+                )
             
             # Try Ollama first, then fall back to sentence-transformers
             self._embed_fn = OllamaEmbeddingFunction(
@@ -93,7 +105,7 @@ class RAGSystem:
             
         except ImportError:
             logger.warning("[RAG] chromadb not installed. Run: pip install chromadb")
-        except Exception as e:
+        except BaseException as e:
             logger.error(f"[RAG] Init error: {e}")
 
     def add_cve_knowledge(self, cve_id: str, description: str, affected: str, 

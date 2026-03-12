@@ -36,7 +36,7 @@ PROVIDER_CAPS = {
     "ollama":      {"function_calling": False, "max_tokens": 8_192,     "speed": "slow",   "quality": "medium"},
     "huggingface": {"function_calling": False, "max_tokens": 4_096,     "speed": "medium", "quality": "medium"},
     "openrouter":  {"function_calling": True,  "max_tokens": 128_000,   "speed": "medium", "quality": "high"},
-    "lmstudio":    {"function_calling": False, "max_tokens": 32_768,    "speed": "medium", "quality": "medium"},
+    "lmstudio":    {"function_calling": True,  "max_tokens": 32_768,    "speed": "medium", "quality": "medium"},
 }
 
 
@@ -242,7 +242,7 @@ class AIProvider:
                         effective_prompt = "/no_think " + prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
-                effective_timeout = timeout if pname != "ollama" else max(timeout, 300)
+                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 300)
                 response = await asyncio.wait_for(
                     llm.ainvoke(messages), timeout=effective_timeout
                 )
@@ -306,7 +306,8 @@ class AIProvider:
                 if system_prompt:
                     messages.append(SystemMessage(content=system_prompt))
                 messages.append(HumanMessage(content=prompt))
-                response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=60)
+                fc_timeout = 180 if pname in ("lmstudio", "ollama") else 60
+                response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=fc_timeout)
                 tool_calls = []
                 if hasattr(response, "tool_calls") and response.tool_calls:
                     for tc in response.tool_calls:

@@ -67,14 +67,22 @@ BANNER = """
 
 def setup_logging(level: str = "INFO"):
     """Configure logging."""
+    # Use UTF-8 for file handler and a safe stream handler to avoid
+    # UnicodeEncodeError on Windows consoles (cp1252 can't handle →, — etc.)
+    stream_handler = logging.StreamHandler(
+        open(sys.stdout.fileno(), mode="w", encoding="utf-8", closefd=False)
+    )
+    file_handler = logging.FileHandler(
+        "agenticscanner.log", mode="a", encoding="utf-8"
+    )
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            logging.FileHandler("agenticscanner.log", mode="a"),
-        ],
+        handlers=[stream_handler, file_handler],
     )
+    # Suppress noisy library loggers that dump full request payloads
+    for noisy in ("openai", "httpx", "httpcore", "paramiko", "urllib3", "groq"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def _ensure_ssh():
@@ -248,6 +256,26 @@ def scan(
     if not target.startswith("http"):
         target = f"http://{target}"
 
+    # Prevent concurrent scans against the same target
+    from urllib.parse import urlparse
+    lock_name = urlparse(target).hostname or target
+    lock_file = Path(f"./sessions/.scan_lock_{lock_name}")
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    if lock_file.exists():
+        try:
+            lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+            pid = lock_data.get("pid", 0)
+            # Check if the process is still running
+            import psutil
+            if psutil.pid_exists(pid):
+                console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid}, session: {lock_data.get('session_id', '?')})[/bold red]")
+                console.print("[yellow]Wait for it to finish, or delete the lock file to force: " + str(lock_file) + "[/yellow]")
+                raise typer.Exit(1)
+            else:
+                lock_file.unlink()  # stale lock, remove it
+        except (json.JSONDecodeError, ImportError):
+            lock_file.unlink()  # corrupt lock or psutil not installed, remove it
+
     _ensure_ssh()
 
     # ── Scan Profiles ──
@@ -324,6 +352,13 @@ def scan(
         console.print(f"[cyan]Extra scope: {', '.join(extra)}[/cyan]")
 
     try:
+        # Write scan lock file
+        lock_file.write_text(json.dumps({
+            "pid": os.getpid(),
+            "target": target,
+            "session_id": engine.session_id,
+            "started_at": __import__("datetime").datetime.now().isoformat(),
+        }), encoding="utf-8")
         result = asyncio.run(engine.run())
         findings = result.get("findings", [])
         console.print(f"\n[bold green]Scan complete: {len(findings)} findings[/bold green]")
@@ -332,6 +367,12 @@ def scan(
     except Exception as e:
         console.print(f"[red]Scan failed: {e}[/red]")
         raise typer.Exit(1)
+    finally:
+        # Always clean up lock file
+        try:
+            lock_file.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ═══════════════════════════════════════════════════════════════

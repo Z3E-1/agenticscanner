@@ -184,7 +184,7 @@ class MultiAgentOrchestrator:
 
     async def _run_deep_exploit(self, state: AgentState) -> AgentState:
         """
-        Deep exploitation for critical findings — try exploit chains.
+        Deep exploitation for critical findings — execute exploit chains.
         """
         critical = [f for f in state.findings if f.get("severity") == "critical"]
         logger.info(
@@ -192,17 +192,22 @@ class MultiAgentOrchestrator:
         )
 
         try:
-            from agenticscanner.core.exploit_chain import ExploitChainExecutor
-            chain_executor = ExploitChainExecutor()
+            from agenticscanner.core.exploit_chain import ExploitChain
+            chain = ExploitChain()
             for finding in critical[:5]:
-                chains = chain_executor.find_chains(finding.get("category", ""))
-                for chain in chains:
-                    tool_calls = chain_executor.build_tool_calls(chain, state.target)
+                chain_results = await chain.execute_chain(finding)
+                if chain_results:
                     state.metadata.setdefault("exploit_chains", []).append({
                         "finding": finding.get("title", ""),
-                        "chain": chain.get("name", ""),
-                        "steps": len(tool_calls),
+                        "category": finding.get("category", ""),
+                        "steps_total": len(chain_results),
+                        "steps_succeeded": sum(1 for r in chain_results if r.get("success")),
+                        "results": chain_results,
                     })
+                    # Add chain impact to finding
+                    impact_parts = [r.get("impact", "") for r in chain_results if r.get("impact")]
+                    if impact_parts:
+                        finding["chain_impact"] = "; ".join(impact_parts)
         except Exception as e:
             logger.warning(f"[Orchestrator] Chain exploitation failed: {e}")
 

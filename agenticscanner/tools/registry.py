@@ -23,6 +23,13 @@ from .osint_tools import (
     DNSReconTool, WhoisTool, WayfindTool, NucleiTool, HttpxTool,
 )
 from .research_tool import WebResearchTool
+from .race_condition_tool import RaceConditionTool
+from .cache_poisoning_tool import CachePoisoningTool
+from .file_upload_tool import FileUploadTool
+from .http_smuggling_tool import HTTPSmugglingTool
+from .business_logic_tool import BusinessLogicTool
+from .cors_tool import CORSTool
+from .dns_tool import DNSTool
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +95,32 @@ class NucleiScanInput(BaseModel):
     severity: str = Field(default="critical,high,medium", description="Severity filter")
 
 
+class ConcurrencyTestInput(BaseModel):
+    url: str = Field(description="URL to test for race conditions")
+    method: str = Field(default="POST", description="HTTP method")
+    concurrency: int = Field(default=20, description="Number of concurrent requests")
+
+class CachePoisonInput(BaseModel):
+    url: str = Field(description="URL to test for cache poisoning")
+
+class FileUploadTestInput(BaseModel):
+    upload_url: str = Field(description="URL of the file upload endpoint")
+    field_name: str = Field(default="file", description="Form field name for file upload")
+
+class SmugglingTestInput(BaseModel):
+    url: str = Field(description="URL to test for HTTP request smuggling")
+
+class CORSTestInput(BaseModel):
+    url: str = Field(description="URL to test for CORS misconfigurations")
+
+class DNSTestInput(BaseModel):
+    domain: str = Field(description="Domain to test for DNS security issues")
+
+class BusinessLogicTestInput(BaseModel):
+    url: str = Field(description="URL of the endpoint to test")
+    method: str = Field(default="POST", description="HTTP method")
+
+
 class ToolRegistry:
     """Registry that discovers available tools and provides LangChain wrappers."""
 
@@ -95,6 +128,14 @@ class ToolRegistry:
         self._tool_instances: dict[str, Any] = {}
         self._langchain_tools: list[StructuredTool] = []
         self._research = WebResearchTool()
+        # Pure-Python attack tools (no binary dependency)
+        self._race_tool = RaceConditionTool()
+        self._cache_tool = CachePoisoningTool()
+        self._upload_tool = FileUploadTool()
+        self._smuggling_tool = HTTPSmugglingTool()
+        self._biz_tool = BusinessLogicTool()
+        self._cors_tool = CORSTool()
+        self._dns_tool = DNSTool()
         self._discover_tools()
         self._build_langchain_tools()
 
@@ -348,6 +389,54 @@ class ToolRegistry:
             name="github_exploit_search",
             description="Search GitHub for PoC exploits and security tools",
             args_schema=QueryInput,
+        ))
+
+        # === PURE-PYTHON ATTACK TOOLS (always available) ===
+
+        tools.append(StructuredTool.from_function(
+            func=lambda url, method="POST", concurrency=20: _run_async(
+                self._race_tool.test_race_condition(url, method, concurrency=concurrency)
+            ),
+            name="race_condition_test",
+            description="Test an endpoint for race conditions by sending concurrent requests",
+            args_schema=ConcurrencyTestInput,
+        ))
+
+        tools.append(StructuredTool.from_function(
+            func=lambda url: _run_async(self._cache_tool.test_unkeyed_headers(url)),
+            name="cache_poisoning_test",
+            description="Test for web cache poisoning via unkeyed headers",
+            args_schema=CachePoisonInput,
+        ))
+
+        tools.append(StructuredTool.from_function(
+            func=lambda upload_url, field_name="file": _run_async(
+                self._upload_tool.test_extension_bypass(upload_url, field_name)
+            ),
+            name="file_upload_test",
+            description="Test file upload endpoint for extension bypass and path traversal",
+            args_schema=FileUploadTestInput,
+        ))
+
+        tools.append(StructuredTool.from_function(
+            func=lambda url: _run_async(self._smuggling_tool.test_all(url)),
+            name="http_smuggling_test",
+            description="Test for HTTP request smuggling (CL.TE, TE.CL, TE.TE desync)",
+            args_schema=SmugglingTestInput,
+        ))
+
+        tools.append(StructuredTool.from_function(
+            func=lambda url: _run_async(self._cors_tool.test_all(url)),
+            name="cors_test",
+            description="Test for CORS misconfigurations (null origin, regex bypass, wildcard)",
+            args_schema=CORSTestInput,
+        ))
+
+        tools.append(StructuredTool.from_function(
+            func=lambda domain: _run_async(self._dns_tool.test_all(domain)),
+            name="dns_security_test",
+            description="Test DNS security: zone transfers, subdomain takeover, DNSSEC, rebinding",
+            args_schema=DNSTestInput,
         ))
 
         self._langchain_tools = tools
