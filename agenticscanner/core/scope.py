@@ -13,13 +13,47 @@ import ipaddress
 import json
 import logging
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from agenticscanner.tools.ssh_executor import ssh_executor
-
 logger = logging.getLogger(__name__)
+
+
+def _get_ssh():
+    """Lazy import SSH executor — returns None if not configured."""
+    try:
+        from agenticscanner.tools.ssh_executor import ssh_executor
+        if ssh_executor.is_configured:
+            return ssh_executor
+    except Exception:
+        pass
+    return None
+
+
+def _local_execute(command: str, timeout: int = 120) -> tuple[str, str, int]:
+    """Execute a command locally via subprocess."""
+    try:
+        proc = subprocess.run(
+            command, shell=True, capture_output=True, text=True, timeout=timeout,
+        )
+        return (proc.stdout, proc.stderr, proc.returncode)
+    except subprocess.TimeoutExpired:
+        return ("", f"Command timed out after {timeout}s", -1)
+    except FileNotFoundError:
+        return ("", "Command not found", -1)
+    except Exception as e:
+        return ("", str(e), -1)
+
+
+def _execute(command: str, timeout: int = 120) -> tuple[str, str, int]:
+    """Execute command via SSH if configured, otherwise locally."""
+    ssh = _get_ssh()
+    if ssh:
+        return ssh.execute(command, timeout=timeout)
+    return _local_execute(command, timeout=timeout)
 
 
 @dataclass
@@ -217,7 +251,7 @@ class ScopeManager:
         
         try:
             # subfinder
-            out, err, code = ssh_executor.execute(
+            out, err, code = _execute(
                 f"subfinder -d {domain} -silent -t 20 -timeout 3 2>/dev/null | head -{self.scope.max_subdomains_per_domain}",
                 timeout=120
             )
@@ -253,7 +287,7 @@ class ScopeManager:
         target_str = "\\n".join(target_list)
         
         try:
-            out, err, code = ssh_executor.execute(
+            out, err, code = _execute(
                 f"echo -e '{target_str}' | httpx -silent -status-code -title -tech-detect -no-color -threads 30 -timeout 5 2>/dev/null",
                 timeout=300
             )

@@ -108,7 +108,7 @@ class DynamicRePlanner:
         if chainable:
             decisions.append(ReplanDecision(
                 decision=ScanDecision.EXPLOIT_CHAIN,
-                reason=f"Exploit chain opportunity: {chainable[0]['chain']}",
+                reason=f"Exploit chain opportunity: {chainable[0]['name']}",
                 metadata={"chains": chainable},
             ))
 

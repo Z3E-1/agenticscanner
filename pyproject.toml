@@ -45,6 +45,7 @@ dependencies = [
     "playwright>=1.40.0",
     "PyJWT>=2.8.0",
     "sentence-transformers>=2.2.0",
+    "cryptography>=42.0.0",
 ]
 
 [project.optional-dependencies]
