@@ -1,10 +1,22 @@
 """
 CrewAI Integration - Multi-agent collaboration for pentesting.
 Defines specialized agents that work together as a crew.
+
+.. deprecated::
+    This module is part of Architecture 2 (CrewAI) and is NOT wired to the CLI.
+    The CLI exclusively uses ``AgenticPentestEngine``.
 """
 import asyncio
 import logging
+import warnings
 from typing import Optional
+
+warnings.warn(
+    "crew_agent module is Architecture 2 and not wired to CLI. "
+    "Use AgenticPentestEngine from agentic_pentest instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 logger = logging.getLogger(__name__)
 

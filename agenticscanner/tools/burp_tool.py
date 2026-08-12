@@ -25,7 +25,7 @@ class BurpScanner:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:1337",
+        base_url: str = "http://192.168.1.77:1337",
         api_key: str = "",
         timeout: int = 30,
     ):

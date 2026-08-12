@@ -1,0 +1,41 @@
+{
+  "session_id": "192.168.1.113_20260322_043207",
+  "target": "http://192.168.1.113",
+  "started_at": "2026-03-22T04:32:16.669544",
+  "last_updated": "2026-03-22T04:37:55.991376",
+  "iteration": 2,
+  "max_iterations": 30,
+  "status": "running",
+  "technologies": [],
+  "open_ports": [
+    80
+  ],
+  "services": {
+    "80": "http Apache httpd 2.4.18 ((Ubuntu))"
+  },
+  "urls_discovered": [],
+  "parameters_found": [],
+  "forms_found": [],
+  "findings": [],
+  "actions_taken": [
+    {
+      "iteration": 1,
+      "tool": "nmap_scan",
+      "args": "{\"target\": \"http://192.168.1.113\", \"args\": \"-sV -sC -T4\"}",
+      "success": true,
+      "summary": "Host is up (0.00043s latency).\nNot shown: 999 filtered tcp ports (no-response)\nPORT   STATE SERVICE VERSION\n80/tcp open  http    Apache httpd 2.4.18 ((Ubuntu))\n|_http-title: IMF - Homepage\nService det",
+      "exec_time": 15.92775273323059
+    }
+  ],
+  "failed_actions": [],
+  "notes": [],
+  "action_hashes": [
+    "nmap_scan::{\"args\": \"-sv -sc -t4\", \"target\": \"http://192.168.1.113\"}"
+  ],
+  "waf_detected": false,
+  "waf_name": "",
+  "waf_evasion_mode": "normal",
+  "total_tokens_used": 3223,
+  "ai_calls": 1,
+  "elapsed_seconds": 339.3218104839325
+}

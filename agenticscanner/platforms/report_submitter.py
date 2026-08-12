@@ -117,6 +117,7 @@ class ReportSubmitter:
         dry_run: bool = True,
         require_verified: bool = True,
         confirm_callback: Optional[callable] = None,
+        allow_unattended: bool = False,
     ) -> SubmissionRecord:
         """
         Submit a single finding to the platform.
@@ -128,6 +129,11 @@ class ReportSubmitter:
             require_verified: If True, skip unverified findings
             confirm_callback: Optional callback(title, severity) -> bool
                               for interactive confirmation
+            allow_unattended: Must be explicitly True to allow a LIVE (dry_run=False)
+                              submission WITHOUT a confirm_callback. Defaults to False
+                              so live reports are never sent to a real platform without
+                              either a human confirmation or a deliberate opt-in
+                              (Y5 fail-closed safety gate).
 
         Returns:
             SubmissionRecord with status
@@ -156,6 +162,26 @@ class ReportSubmitter:
                 title=data["title"],
                 severity=data["severity"],
                 status="skipped_unverified",
+            )
+
+        # Fail-closed safety gate (Y5): never send a LIVE report to a real platform
+        # without an explicit human confirmation callback — unless the caller has
+        # deliberately opted into unattended submission. This stops a programmatic
+        # caller from silently filing reports just by passing dry_run=False, and it
+        # blunts the "verified false-positive -> auto-submit spam" risk.
+        if not dry_run and confirm_callback is None and not allow_unattended:
+            logger.error(
+                f"[Submit] BLOCKED live submission of '{data['title']}' — no confirm_callback "
+                f"provided and allow_unattended=False. Refusing to submit unattended. Pass a "
+                f"confirm_callback for interactive use, or allow_unattended=True to opt in."
+            )
+            return SubmissionRecord(
+                finding_id=data["finding_id"],
+                platform=self.platform,
+                program=program,
+                title=data["title"],
+                severity=data["severity"],
+                status="blocked_no_confirmation",
             )
 
         # Interactive confirmation
@@ -233,6 +259,7 @@ class ReportSubmitter:
         severity_filter: Optional[list[str]] = None,
         require_verified: bool = True,
         confirm_callback: Optional[callable] = None,
+        allow_unattended: bool = False,
     ) -> list[SubmissionRecord]:
         """
         Submit multiple findings to a platform.
@@ -264,6 +291,7 @@ class ReportSubmitter:
                 dry_run=dry_run,
                 require_verified=require_verified,
                 confirm_callback=confirm_callback,
+                allow_unattended=allow_unattended,
             )
             results.append(record)
 

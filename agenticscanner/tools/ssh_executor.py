@@ -199,6 +199,12 @@ class SSHExecutor:
         # Serialise every exec_command call so concurrent tool threads
         # don't interleave reads/writes on the same transport.
         self._exec_lock = threading.Lock()
+        # Connection pool for parallel execution
+        self._pool: Optional[SSHPool] = None
+        self._pool_lock = threading.Lock()
+        # Keepalive background thread
+        self._keepalive_thread: Optional[threading.Thread] = None
+        self._keepalive_stop = threading.Event()
 
     def configure(self, ssh_config: SSHConfig):
         """Update SSH configuration."""
@@ -255,6 +261,7 @@ class SSHExecutor:
 
             self._client.connect(**connect_kwargs)
             self._connected = True
+            self._start_keepalive()
             logger.info(f"[SSH] Connected to {self.config.host}:{self.config.port} as {self.config.username}")
             return True
 
@@ -269,7 +276,11 @@ class SSHExecutor:
             return False
 
     def disconnect(self):
-        """Close SSH connection."""
+        """Close SSH connection and pool."""
+        self._keepalive_stop.set()
+        if self._pool:
+            self._pool.close_all()
+            self._pool = None
         if self._client:
             try:
                 self._client.close()
@@ -278,6 +289,40 @@ class SSHExecutor:
             self._client = None
             self._connected = False
             logger.info("[SSH] Disconnected")
+
+    def _start_keepalive(self):
+        """Start background keepalive thread to prevent SSH timeouts."""
+        if self._keepalive_thread and self._keepalive_thread.is_alive():
+            return
+        self._keepalive_stop.clear()
+
+        def _keepalive_loop():
+            while not self._keepalive_stop.wait(timeout=30):
+                try:
+                    if self._client:
+                        transport = self._client.get_transport()
+                        if transport and transport.is_active():
+                            transport.send_ignore()
+                except Exception:
+                    pass
+
+        self._keepalive_thread = threading.Thread(
+            target=_keepalive_loop, daemon=True, name="ssh-keepalive"
+        )
+        self._keepalive_thread.start()
+
+    def get_pool(self, pool_size: int = 3) -> SSHPool:
+        """Get or create the connection pool for parallel execution."""
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = SSHPool(self.config, pool_size=pool_size)
+                self._pool.initialize()
+            return self._pool
+
+    def execute_parallel(self, commands: list[str], timeout: int = 300) -> list[tuple[str, str, int]]:
+        """Execute multiple commands in parallel using the connection pool."""
+        pool = self.get_pool()
+        return pool.execute_parallel(commands, timeout=timeout)
 
     def execute(
         self,
@@ -306,7 +351,21 @@ class SSHExecutor:
                     command, timeout=timeout
                 )
 
-                exit_code = stdout.channel.recv_exit_status()
+                # IMPORTANT: recv_exit_status() ignores the exec_command timeout and
+                # blocks until the remote command finishes. A hanging command (e.g.
+                # `curl` with no --max-time to an unreachable host) would otherwise
+                # freeze the whole engine indefinitely. Bound the wait explicitly and
+                # abort the command if it overruns the timeout.
+                channel = stdout.channel
+                if not channel.status_event.wait(timeout=timeout):
+                    try:
+                        channel.close()
+                    except Exception:
+                        pass
+                    logger.warning(f"[SSH] Command timed out after {timeout}s: {command[:120]}")
+                    return ("", f"SSH command timed out after {timeout}s", -124)
+
+                exit_code = channel.recv_exit_status()
                 out = stdout.read().decode("utf-8", errors="replace")
                 err = stderr.read().decode("utf-8", errors="replace")
 

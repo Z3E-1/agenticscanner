@@ -101,6 +101,59 @@ def _ensure_ssh():
     ssh_executor.connect()
 
 
+def _startup_health_check(verbose: bool = False):
+    """Run startup health check — validate config and report module availability."""
+    from agenticscanner.config import config as app_config
+
+    # Config validation
+    warnings = app_config.validate()
+    if warnings:
+        console.print(f"[yellow]Config warnings ({len(warnings)}):[/yellow]")
+        for w in warnings:
+            console.print(f"  [yellow]⚠ {w}[/yellow]")
+
+    # Module availability check
+    _modules = {
+        "Context Compressor": "agenticscanner.core.context_compressor.ContextCompressor",
+        "Exploit Chain": "agenticscanner.core.exploit_chain.ExploitChain",
+        "Bounty Report": "agenticscanner.core.bounty_report.BountyReportGenerator",
+        "Deduplicator": "agenticscanner.core.deduplicator.FindingDeduplicator",
+        "OOB Server": "agenticscanner.core.oob_server.OOBServer",
+        "Finding Verifier": "agenticscanner.core.verifier.FindingVerifier",
+        "CVE Lookup": "agenticscanner.core.cve_lookup.CVELookup",
+        "Browser Automation": "agenticscanner.tools.browser_automation.ModernWebScanner",
+        "API Security": "agenticscanner.tools.api_security_tool.APISecurityTool",
+        "Auth Attack": "agenticscanner.tools.auth_attack_tool.AuthAttackTool",
+        "RAG System": "agenticscanner.core.rag.RAGSystem",
+        "Secret Manager": "agenticscanner.core.secret_manager.SecretManager",
+        "Exporter": "agenticscanner.core.exporter.export_report",
+    }
+
+    available = []
+    missing = []
+    for name, import_path in _modules.items():
+        module_path, _, attr = import_path.rpartition(".")
+        try:
+            mod = __import__(module_path, fromlist=[attr])
+            if getattr(mod, attr, None) is not None:
+                available.append(name)
+            else:
+                missing.append(name)
+        except (ImportError, Exception):
+            missing.append(name)
+
+    if verbose:
+        console.print(f"[green]Active modules ({len(available)}):[/green] {', '.join(available)}")
+    if missing:
+        console.print(f"[dim]Inactive modules ({len(missing)}): {', '.join(missing)}[/dim]")
+
+    # SecretManager status
+    if app_config.secret_manager:
+        console.print("[green]SecretManager: Active — credentials will be masked in logs/reports[/green]")
+    else:
+        console.print("[yellow]⚠ SecretManager: Inactive — credentials may appear in plaintext[/yellow]")
+
+
 # ═══════════════════════════════════════════════════════════════
 # HUNT - Multi-target bug bounty scanning
 # ═══════════════════════════════════════════════════════════════
@@ -212,6 +265,7 @@ def scan(
     cookies: str = typer.Option("", "--cookies", help="Auth cookies: 'key1=val1; key2=val2'"),
     auth_header: str = typer.Option("", "--auth-header", help="Auth header: 'Authorization: Bearer xxx'"),
     scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
+    language: str = typer.Option("", "--language", "--lang", help="Report language: tr, en, de, fr, es, ja, zh"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip authorization confirmation"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
 ):
@@ -233,7 +287,16 @@ def scan(
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
+    # Startup health check - validate config and modules
+    _startup_health_check(verbose=verbose)
+
+    # Apply language override from CLI
+    from agenticscanner.config import config as _cfg
+    if language:
+        _cfg.scanner.report_language = language
+
     ai_label = provider if provider else "default (fallback chain)"
+    report_lang = _cfg.scanner.report_language if hasattr(_cfg.scanner, 'report_language') else "tr"
     console.print(Panel(
         f"[bold]Target:[/bold] {target}\n"
         f"[bold]Engine:[/bold] Agentic PenTest v7 (autonomous AI)\n"
@@ -244,6 +307,7 @@ def scan(
         f"[bold]Auth Cookies:[/bold] {'Set' if cookies else 'None'}\n"
         f"[bold]Auth Header:[/bold] {'Set' if auth_header else 'None'}\n"
         f"[bold]Extra Scope:[/bold] {scope or 'Auto'}\n"
+        f"[bold]Report Language:[/bold] {report_lang}\n"
         f"[bold]Output:[/bold] {output}",
         title="[bold yellow]Agentic Scan v7[/bold yellow]",
         border_style="yellow",
@@ -261,20 +325,58 @@ def scan(
     lock_name = urlparse(target).hostname or target
     lock_file = Path(f"./sessions/.scan_lock_{lock_name}")
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    if lock_file.exists():
+
+    # Atomic lock check using OS-level file locking (no TOCTOU race)
+    _lock_fd = None
+    try:
+        _lock_fd = open(lock_file, "a+")
+        import msvcrt
+        _lock_fd.seek(0)
         try:
-            lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
-            pid = lock_data.get("pid", 0)
-            # Check if the process is still running
-            import psutil
-            if psutil.pid_exists(pid):
+            msvcrt.locking(_lock_fd.fileno(), msvcrt.LK_NBLCK, max(1, _lock_fd.seek(0, 2) or 1))
+            _lock_fd.seek(0)
+        except (OSError, IOError):
+            # Lock held by another process — read existing lock data
+            _lock_fd.seek(0)
+            try:
+                lock_data = json.loads(_lock_fd.read())
+                pid = lock_data.get("pid", 0)
                 console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid}, session: {lock_data.get('session_id', '?')})[/bold red]")
-                console.print("[yellow]Wait for it to finish, or delete the lock file to force: " + str(lock_file) + "[/yellow]")
+            except (json.JSONDecodeError, ValueError):
+                console.print(f"[bold red]Another scan for {lock_name} is already running[/bold red]")
+            _lock_fd.close()
+            raise typer.Exit(1)
+    except ImportError:
+        # Fallback for non-Windows: try fcntl, then simple file check
+        try:
+            import fcntl
+            _lock_fd = open(lock_file, "a+")
+            try:
+                fcntl.flock(_lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (OSError, IOError):
+                _lock_fd.seek(0)
+                try:
+                    lock_data = json.loads(_lock_fd.read())
+                    pid = lock_data.get("pid", 0)
+                    console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid})[/bold red]")
+                except (json.JSONDecodeError, ValueError):
+                    console.print(f"[bold red]Another scan for {lock_name} is already running[/bold red]")
+                _lock_fd.close()
                 raise typer.Exit(1)
-            else:
-                lock_file.unlink()  # stale lock, remove it
-        except (json.JSONDecodeError, ImportError):
-            lock_file.unlink()  # corrupt lock or psutil not installed, remove it
+        except ImportError:
+            # Last resort: psutil-based check (original approach)
+            if lock_file.exists():
+                try:
+                    lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+                    pid = lock_data.get("pid", 0)
+                    import psutil
+                    if psutil.pid_exists(pid):
+                        console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid})[/bold red]")
+                        raise typer.Exit(1)
+                    else:
+                        lock_file.unlink()
+                except (json.JSONDecodeError, ImportError):
+                    lock_file.unlink()
 
     _ensure_ssh()
 
@@ -352,13 +454,20 @@ def scan(
         console.print(f"[cyan]Extra scope: {', '.join(extra)}[/cyan]")
 
     try:
-        # Write scan lock file
-        lock_file.write_text(json.dumps({
+        # Write scan lock data (using fd if available for atomic write)
+        lock_data_str = json.dumps({
             "pid": os.getpid(),
             "target": target,
             "session_id": engine.session_id,
             "started_at": __import__("datetime").datetime.now().isoformat(),
-        }), encoding="utf-8")
+        })
+        if _lock_fd and not _lock_fd.closed:
+            _lock_fd.seek(0)
+            _lock_fd.truncate()
+            _lock_fd.write(lock_data_str)
+            _lock_fd.flush()
+        else:
+            lock_file.write_text(lock_data_str, encoding="utf-8")
         result = asyncio.run(engine.run())
         findings = result.get("findings", [])
         console.print(f"\n[bold green]Scan complete: {len(findings)} findings[/bold green]")
@@ -368,8 +477,10 @@ def scan(
         console.print(f"[red]Scan failed: {e}[/red]")
         raise typer.Exit(1)
     finally:
-        # Always clean up lock file
+        # Always clean up lock file and release lock
         try:
+            if _lock_fd and not _lock_fd.closed:
+                _lock_fd.close()
             lock_file.unlink(missing_ok=True)
         except Exception:
             pass

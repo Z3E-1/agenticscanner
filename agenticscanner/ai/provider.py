@@ -6,6 +6,7 @@ Optimized for: GTX 1650 Ti 4GB VRAM, 16GB RAM.
 """
 import asyncio
 import logging
+import re
 import time
 from typing import Optional, Any
 from pydantic import SecretStr
@@ -36,8 +37,18 @@ PROVIDER_CAPS = {
     "ollama":      {"function_calling": False, "max_tokens": 8_192,     "speed": "slow",   "quality": "medium"},
     "huggingface": {"function_calling": False, "max_tokens": 4_096,     "speed": "medium", "quality": "medium"},
     "openrouter":  {"function_calling": True,  "max_tokens": 128_000,   "speed": "medium", "quality": "high"},
-    "lmstudio":    {"function_calling": True,  "max_tokens": 32_768,    "speed": "medium", "quality": "medium"},
+    "lmstudio":    {"function_calling": False, "max_tokens": 32_768,    "speed": "medium", "quality": "medium"},
 }
+
+
+def _is_thinking_model(llm) -> bool:
+    """Detect Qwen3-thinking or similar thinking/reasoning models that use reasoning_content.
+    These models burn tokens on internal chain-of-thought and can't reliably produce
+    structured function calls via the OpenAI API."""
+    model_name = str(getattr(llm, "model_name", getattr(llm, "model", ""))).lower()
+    return ("thinking" in model_name or "reasoning" in model_name) and (
+        "qwen3" in model_name or "qwen2.5" in model_name or "deepseek" in model_name
+    )
 
 
 class AIProvider:
@@ -150,13 +161,16 @@ class AIProvider:
                 from langchain_openai import ChatOpenAI
             except ImportError:
                 from langchain_community.chat_models import ChatOpenAI
+            # Thinking models need extra tokens: reasoning eats into max_tokens budget
+            is_thinking = "thinking" in ai.lmstudio_model.lower() or "reasoning" in ai.lmstudio_model.lower()
+            effective_max_tokens = ai.lmstudio_max_tokens * 3 if is_thinking else ai.lmstudio_max_tokens
             return ChatOpenAI(
                 model=ai.lmstudio_model,
                 # LMStudio requires a non-empty api_key; value is irrelevant
                 api_key=SecretStr("lm-studio"),
                 base_url=ai.lmstudio_base_url,
                 temperature=0.05,
-                max_tokens=ai.lmstudio_max_tokens,
+                max_tokens=effective_max_tokens,
                 timeout=300,
                 max_retries=1,
             )
@@ -222,9 +236,9 @@ class AIProvider:
                     errors.append(f"{pname}: rate-limited ({wait:.0f}s)")
                     continue
                 else:
-                    # Last resort: wait for cooldown (wait up to 90s for primary/groq)
+                    # Last resort: wait for cooldown (wait up to 120s for primary/groq)
                     wait = self._rate_limiter.get_wait_time(pname)
-                    if wait > 0 and wait <= 90:
+                    if wait > 0 and wait <= 120:
                         print(f"[AI] All providers busy, waiting {wait:.0f}s for {pname}...")
                         logger.info(f"[AI] Waiting {wait:.0f}s for {pname} cooldown (last provider)")
                         await asyncio.sleep(wait)
@@ -236,9 +250,9 @@ class AIProvider:
                     messages.append(SystemMessage(content=system_prompt))
 
                 effective_prompt = prompt
-                if pname == "ollama":
-                    model_name = str(getattr(llm, "model", ""))
-                    if "qwen3" in model_name.lower():
+                if pname in ("ollama", "lmstudio"):
+                    model_name = str(getattr(llm, "model_name", getattr(llm, "model", "")))
+                    if "qwen3" in model_name.lower() and "thinking" in model_name.lower():
                         effective_prompt = "/no_think " + prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
@@ -250,6 +264,25 @@ class AIProvider:
                 self._rate_limiter.record_call(pname)
                 self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
                 result = response.content if isinstance(response.content, str) else str(response.content)
+
+                # Qwen3 Thinking fallback: if content is empty, extract from reasoning_content
+                if not result or not result.strip():
+                    reasoning = getattr(response, "reasoning_content", None)
+                    if not reasoning:
+                        add_kw = getattr(response, "additional_kwargs", {})
+                        reasoning = add_kw.get("reasoning_content", "")
+                    if reasoning and reasoning.strip():
+                        # Try to find ACTION/ACTION_INPUT markers in reasoning first
+                        action_m = re.search(r'ACTION:\s*(\S+)', reasoning)
+                        if action_m:
+                            # Reasoning contains structured output — use it directly
+                            result = reasoning.strip()
+                            logger.info(f"[AI] {pname}: extracted structured response from reasoning_content ({len(result)} chars)")
+                        else:
+                            # Reasoning is just chain-of-thought — synthesize action from intent
+                            result = self._synthesize_action_from_reasoning(reasoning.strip())
+                            logger.info(f"[AI] {pname}: synthesized action from reasoning_content ({len(result)} chars)")
+
                 logger.info(f"[AI] {pname} OK ({len(result)} chars)")
 
                 if use_cache:
@@ -293,12 +326,38 @@ class AIProvider:
             content = await self.chat(prompt, system_prompt, provider, task_type)
             return {"content": content, "tool_calls": []}
 
-        for pname in self._get_route_order(task_type):
-            if pname not in self._providers:
-                continue
-            caps = PROVIDER_CAPS.get(pname, {})
-            if not caps.get("function_calling"):
-                continue
+        errors = []
+        fc_providers = [
+            p for p in self._get_route_order(task_type)
+            if p in self._providers and PROVIDER_CAPS.get(p, {}).get("function_calling")
+            and not _is_thinking_model(self._providers[p])  # Skip thinking models — they can't produce structured FC
+        ]
+
+        # If no FC providers left (e.g. only thinking model available), skip straight to text fallback
+        if not fc_providers:
+            logger.info("[AI] No FC-capable providers (thinking models excluded), using text fallback")
+            content = await self.chat(prompt, system_prompt, provider, task_type)
+            return {"content": content, "tool_calls": []}
+
+        for pname in fc_providers:
+            # Check rate limit — wait if this is the last FC-capable provider
+            if not self._rate_limiter.can_call(pname):
+                remaining_fc = [
+                    p for p in fc_providers
+                    if p != pname and p in self._providers and self._rate_limiter.can_call(p)
+                ]
+                if remaining_fc:
+                    wait = self._rate_limiter.get_wait_time(pname)
+                    errors.append(f"{pname}: rate-limited ({wait:.0f}s)")
+                    continue
+                else:
+                    # Last resort: wait for cooldown
+                    wait = self._rate_limiter.get_wait_time(pname)
+                    if 0 < wait <= 120:
+                        print(f"[AI] All FC providers busy, waiting {wait:.0f}s for {pname}...")
+                        logger.info(f"[AI] Waiting {wait:.0f}s for {pname} cooldown (last FC provider)")
+                        await asyncio.sleep(wait)
+
             try:
                 llm = self._providers[pname]
                 llm_with_tools = llm.bind_tools(tools)
@@ -308,21 +367,88 @@ class AIProvider:
                 messages.append(HumanMessage(content=prompt))
                 fc_timeout = 180 if pname in ("lmstudio", "ollama") else 60
                 response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=fc_timeout)
+                self._rate_limiter.record_call(pname)
                 tool_calls = []
                 if hasattr(response, "tool_calls") and response.tool_calls:
                     for tc in response.tool_calls:
                         tool_calls.append({"name": tc.get("name", ""), "args": tc.get("args", {})})
-                return {"content": response.content or "", "tool_calls": tool_calls}
+                content = response.content or ""
+                # Fallback: extract content from reasoning_content if both empty
+                if not content.strip() and not tool_calls:
+                    reasoning = getattr(response, "reasoning_content", None)
+                    if not reasoning:
+                        add_kw = getattr(response, "additional_kwargs", {})
+                        reasoning = add_kw.get("reasoning_content", "")
+                    if reasoning:
+                        content = reasoning.strip()
+                        logger.info(f"[AI] {pname}: extracted tool response from reasoning_content")
+                return {"content": content, "tool_calls": tool_calls}
             except Exception as e:
+                err_str = str(e)
+                short = err_str[:120] + "..." if len(err_str) > 120 else err_str
+                errors.append(f"{pname}: {short}")
                 logger.warning(f"[AI] {pname} tool call failed: {e}")
+                if any(code in err_str for code in ["429", "rate_limit", "quota", "ResourceExhausted", "RESOURCE_EXHAUSTED"]):
+                    cooldown = 60 if pname == "groq" else 120
+                    self._rate_limiter.mark_rate_limited(pname, cooldown)
+                    print(f"[RateLimit] {pname} cooldown {cooldown}s")
                 continue
 
+        # Fallback to text-only chat (which has its own rate limit waiting)
         content = await self.chat(prompt, system_prompt, provider, task_type)
         return {"content": content, "tool_calls": []}
 
     def chat_sync(self, prompt: str, system_prompt: str = "", provider: Optional[str] = None) -> str:
         """Synchronous chat."""
         return asyncio.run(self.chat(prompt, system_prompt, provider))
+
+    @staticmethod
+    def _synthesize_action_from_reasoning(reasoning: str) -> str:
+        """Extract tool intent from thinking model's chain-of-thought.
+        When a thinking model produces only reasoning_content (no structured output),
+        try to build THOUGHT/ACTION/ACTION_INPUT from the reasoning text."""
+        # Known tool names to look for in reasoning
+        recon_tools = ["nmap_scan", "whatweb", "nikto_scan", "nuclei_scan", "wafw00f",
+                        "security_headers", "ssl_test", "dns_recon", "gobuster_dir",
+                        "dirsearch", "subfinder", "shodan_search", "wayback_urls"]
+        exploit_tools = ["sqlmap_url", "sqlmap_forms", "xss_test", "dalfox_xss",
+                         "lfi_test", "ssrf_test", "ssti_test", "commix_test"]
+        all_tools = recon_tools + exploit_tools + [
+            "curl_get", "fetch_page", "multi_tool", "add_finding", "add_note", "finish"]
+
+        reasoning_lower = reasoning.lower()
+        mentioned_tools = [t for t in all_tools if t in reasoning_lower]
+
+        if not mentioned_tools:
+            # No tools found in reasoning — return as-is for text parsing
+            return reasoning
+
+        # Extract target from reasoning if present
+        target_m = re.search(r'(?:target|host|ip).*?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})', reasoning, re.I)
+        url_m = re.search(r'(https?://[^\s,\'"]+)', reasoning, re.I)
+        target = url_m.group(1) if url_m else (target_m.group(1) if target_m else "")
+
+        # If multi_tool is mentioned or multiple tools, create multi_tool action
+        if len(mentioned_tools) >= 3 or "multi_tool" in mentioned_tools:
+            tools_list = [t for t in mentioned_tools if t != "multi_tool"][:5]
+            tools_json = ", ".join(
+                f'{{"tool": "{t}", "args": {{"target": "{target}"}}}}'
+                for t in tools_list
+            )
+            return (
+                f"THOUGHT: Run parallel recon based on reasoning analysis\n"
+                f'ACTION: multi_tool\n'
+                f'ACTION_INPUT: {{"tools": [{tools_json}]}}'
+            )
+
+        # Single tool
+        tool = mentioned_tools[0]
+        arg_key = "url" if tool in ("curl_get", "fetch_page", "sqlmap_url") else "target"
+        return (
+            f"THOUGHT: Execute {tool} based on reasoning analysis\n"
+            f"ACTION: {tool}\n"
+            f'ACTION_INPUT: {{"{arg_key}": "{target}"}}'
+        )
 
     def get_langchain_llm(self, provider: Optional[str] = None) -> BaseChatModel:
         return self.get_llm(provider)

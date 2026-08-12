@@ -1,0 +1,38 @@
+{
+  "session_id": "testphp.vulnweb.com_20260812_005207",
+  "target": "http://testphp.vulnweb.com",
+  "started_at": "2026-08-12T00:52:14.288118",
+  "last_updated": "2026-08-12T00:53:12.173317",
+  "iteration": 2,
+  "max_iterations": 50,
+  "status": "running",
+  "technologies": [],
+  "open_ports": [],
+  "services": {},
+  "urls_discovered": [],
+  "parameters_found": [],
+  "forms_found": [],
+  "findings": [],
+  "actions_taken": [
+    {
+      "iteration": 1,
+      "tool": "add_note",
+      "args": "AI response parsing failed, skipping this iteration",
+      "success": true,
+      "summary": "AI response parsing failed, skipping this iteration"
+    }
+  ],
+  "failed_actions": [],
+  "notes": [
+    "AI response parsing failed, skipping this iteration"
+  ],
+  "action_hashes": [
+    "add_note::{\"note\": \"ai response parsing failed, skipping this iteration\"}"
+  ],
+  "waf_detected": false,
+  "waf_name": "",
+  "waf_evasion_mode": "normal",
+  "total_tokens_used": 0,
+  "ai_calls": 0,
+  "elapsed_seconds": 57.885185956954956
+}

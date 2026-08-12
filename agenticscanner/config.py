@@ -2,6 +2,7 @@
 AgenticScanner Configuration System
 Loads settings from .env and provides defaults.
 """
+import logging
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -71,6 +74,7 @@ class ScannerConfig:
     scan_timeout: int = int(os.getenv("SCAN_TIMEOUT", "300"))
     report_output_dir: str = os.getenv("REPORT_OUTPUT_DIR", "./reports")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    report_language: str = os.getenv("REPORT_LANGUAGE", "tr")  # tr, en, de, fr, es, ja, zh
 
 
 @dataclass
@@ -91,6 +95,27 @@ class AppConfig:
     scanner: ScannerConfig = field(default_factory=ScannerConfig)
     ssh: SSHConfig = field(default_factory=SSHConfig)
     bounty: BountyConfig = field(default_factory=BountyConfig)
+
+    def __post_init__(self):
+        """Initialize SecretManager for credential masking and secure storage."""
+        self._secret_manager = None
+        try:
+            from agenticscanner.core.secret_manager import SecretManager
+            self._secret_manager = SecretManager()
+            logger.debug("[Config] SecretManager initialized")
+        except ImportError:
+            logger.warning("[Config] SecretManager not available — credentials will NOT be masked")
+
+    @property
+    def secret_manager(self):
+        """Access the global SecretManager instance."""
+        return self._secret_manager
+
+    def mask_sensitive(self, text: str) -> str:
+        """Mask sensitive data in text using SecretManager patterns."""
+        if self._secret_manager:
+            return self._secret_manager.mask_text(text)
+        return text
     
     def validate(self) -> list[str]:
         """Validate configuration and return list of warnings."""

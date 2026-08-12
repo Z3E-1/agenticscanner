@@ -1,13 +1,26 @@
 """
 LangGraph-based Master Agent - Orchestrates the entire pentesting workflow.
 Uses a state graph to manage phases: Recon -> Vuln Scan -> Exploit -> Report.
+
+.. deprecated::
+    This module is part of Architecture 2 (LangGraph multi-agent) which is NOT
+    wired to the CLI.  The CLI exclusively uses ``AgenticPentestEngine``.
+    Kept for future integration.
 """
 import asyncio
 import json
 import logging
 import operator
+import warnings
 from typing import TypedDict, Annotated, Sequence, Optional
 from datetime import datetime
+
+warnings.warn(
+    "master_agent module is Architecture 2 and not wired to CLI. "
+    "Use AgenticPentestEngine from agentic_pentest instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
 from langgraph.graph import StateGraph, END

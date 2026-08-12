@@ -51,7 +51,7 @@ class FindingVerifier:
         times = []
         for _ in range(3):
             start = time.time()
-            self._ssh_exec(f"curl -s -o /dev/null -w '%{{time_total}}' '{target}'", timeout=15)
+            self._ssh_exec(f"curl -s --max-time 8 -o /dev/null -w '%{{time_total}}' '{target}'", timeout=12)
             elapsed = time.time() - start
             times.append(elapsed)
             time.sleep(0.5)

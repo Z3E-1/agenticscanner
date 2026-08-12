@@ -20,7 +20,7 @@ class ContextCompressor:
         "gobuster_dir": 1500,
         "sqlmap_url": 1200,
         "sqlmap_dump": 1500,
-        "fetch_page": 1500,
+        "fetch_page": 2500,
         "xss_test": 800,
         "lfi_test": 800,
         "security_headers": 800,
@@ -124,14 +124,37 @@ class ContextCompressor:
 
     def _compress_fetch_page(self, output: str) -> str:
         """Extract actionable elements from HTML."""
-        # Strip HTML tags but keep form/input/link info
+        sections = []
+
+        # Extract HTML comments (may contain flags, debug info, credentials, hints)
+        comments = re.findall(r'<!--(.*?)-->', output, re.DOTALL)
+        if comments:
+            comment_lines = []
+            for c in comments:
+                c = c.strip()
+                # Skip empty and boilerplate comments
+                if c and len(c) > 2 and not re.match(r'^\[if\s', c, re.I):
+                    comment_lines.append(f"<!-- {c[:200]} -->")
+            if comment_lines:
+                sections.append("HTML Comments:\n" + "\n".join(comment_lines[:10]))
+
+        # Extract page title
+        title_m = re.search(r'<title[^>]*>(.*?)</title>', output, re.I | re.DOTALL)
+        if title_m:
+            sections.append(f"Title: {title_m.group(1).strip()[:100]}")
+
+        # Extract actionable tags (forms, inputs, links, scripts, meta)
         actionable = []
         for match in re.finditer(r'<(form|input|a|script|meta|link)[^>]*>', output, re.IGNORECASE):
             tag = match.group(0)
             if len(tag) < 300:
                 actionable.append(tag)
         if actionable:
-            return f"Page elements ({len(actionable)}):\n" + "\n".join(actionable[:20])
+            sections.append(f"Page elements ({len(actionable)}):\n" + "\n".join(actionable[:20]))
+
+        if sections:
+            return "\n\n".join(sections)
+
         # Fallback: strip tags
         text = re.sub(r'<[^>]+>', ' ', output)
         text = re.sub(r'\s+', ' ', text).strip()

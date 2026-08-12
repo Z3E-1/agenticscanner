@@ -1,6 +1,12 @@
 """
 Multi-Agent Orchestrator — Coordinates specialized agents in a pipeline.
 
+.. deprecated::
+    This module is part of Architecture 2 (multi-agent) which is NOT wired to
+    the CLI.  The CLI exclusively uses ``AgenticPentestEngine`` from
+    ``agentic_pentest.py``.  This code is kept for future integration but
+    should not be relied upon for production scans.
+
 Architecture:
   ReconAgent → ExploitAgent → VerificationAgent → ReportAgent
   
@@ -15,8 +21,16 @@ Uses LangGraph-style state machine with conditional transitions.
 import asyncio
 import logging
 import time
+import warnings
 from dataclasses import dataclass, field
 from enum import Enum
+
+warnings.warn(
+    "orchestrator module is Architecture 2 and not wired to CLI. "
+    "Use AgenticPentestEngine from agentic_pentest instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 from typing import Callable, Optional
 
 from agenticscanner.agents.base_agent import AgentState, AgentStatus
