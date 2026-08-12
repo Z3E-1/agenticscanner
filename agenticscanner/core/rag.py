@@ -168,7 +168,9 @@ class RAGSystem:
         if not self._initialized:
             return
         
-        doc_id = f"scan_{hashlib.md5(f'{target}_{finding.get("title", "")}_{datetime.now().isoformat()}'.encode()).hexdigest()[:12]}"
+        _title = finding.get("title", "")
+        _raw_id = f"{target}_{_title}_{datetime.now().isoformat()}"
+        doc_id = f"scan_{hashlib.md5(_raw_id.encode()).hexdigest()[:12]}"
         text = (
             f"Target: {target}\n"
             f"Finding: [{finding.get('severity', 'info')}] {finding.get('title', '')}\n"

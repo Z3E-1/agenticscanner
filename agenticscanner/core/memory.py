@@ -137,6 +137,7 @@ class EpisodicMemory:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self._episodes_file = self.memory_dir / "episodes.json"
         self._episodes: list[dict] = self._load_episodes()
+        self.seed_knowledge()  # A.5: pre-load curated real-world knowledge so learning starts smart
 
     def _load_episodes(self) -> list[dict]:
         """Load episodes from disk."""
@@ -153,6 +154,57 @@ class EpisodicMemory:
         with open(self._episodes_file, "w", encoding="utf-8") as f:
             json.dump(self._episodes, f, indent=2, ensure_ascii=False)
 
+    def seed_knowledge(self):
+        """A.5 'training': pre-load curated REAL-WORLD pentest knowledge (tech stack ->
+        effective attacks, best tools, and common false positives) so the learning loop
+        starts SMART instead of empty. Idempotent — runs once (seed episodes are marked)."""
+        if any(ep.get("seed") for ep in self._episodes):
+            return
+        seed = [
+            {"tech": ["php", "apache", "nginx", "mysql"],
+             "finds": [("critical", "sqli", "SQLi in numeric id/cat param"), ("high", "xss", "Reflected XSS in search"),
+                       ("high", "lfi", "LFI via page/file param")],
+             "tools": ["sqlmap_url", "dalfox_xss", "lfi_test"], "fp": ["ssti", "xxe"],
+             "notes": "PHP: SQLi in ?id=/?cat=/?artist= ; LFI in ?page=/?file= ; PHP type-juggling on '==' ; login then re-crawl the authed area."},
+            {"tech": ["dotnet", "asp.net", "iis", "mssql"],
+             "finds": [("critical", "sqli", "SQLi in .aspx?id"), ("high", "deserialization", "ViewState deserialization"),
+                       ("medium", "headers", "Missing security headers")],
+             "tools": ["sqlmap_url", "curl_get"], "fp": ["lfi"],
+             "notes": "ASP.NET: SQLi in ReadNews.aspx?id / Comments.aspx ; __VIEWSTATE deserialization ; Windows paths (win.ini, NOT /etc/passwd)."},
+            {"tech": ["node", "express", "mongodb", "javascript"],
+             "finds": [("critical", "nosql_injection", "NoSQL injection"), ("high", "prototype_pollution", "Prototype pollution"),
+                       ("high", "ssrf", "SSRF in url/proxy param")],
+             "tools": ["curl_post", "ssrf_test"], "fp": ["lfi", "xxe"],
+             "notes": "Node: NoSQL ({'$ne':1}) ; prototype pollution (__proto__[x]) ; SSRF in fetch/redirect params."},
+            {"tech": ["java", "spring", "tomcat"],
+             "finds": [("critical", "deserialization", "Java deserialization"), ("critical", "rce", "Spring/actuator RCE")],
+             "tools": ["nuclei_scan", "curl_get"], "fp": ["ssti"],
+             "notes": "Java: /actuator/* , Spring4Shell, Log4Shell (${jndi:ldap://}) , deserialization gadgets."},
+            {"tech": ["python", "django", "flask"],
+             "finds": [("critical", "ssti", "SSTI (Jinja2 {{7*7}})"), ("high", "deserialization", "Pickle deserialization")],
+             "tools": ["ssti_test", "curl_get"], "fp": ["xxe"],
+             "notes": "Python: SSTI {{7*7}}/${7*7} ; Django DEBUG leak ; Flask debug PIN ; pickle."},
+            {"tech": ["wordpress", "php"],
+             "finds": [("high", "plugin_vuln", "Vulnerable WP plugin"), ("medium", "info", "User enumeration")],
+             "tools": ["wpscan", "nuclei_scan"], "fp": [],
+             "notes": "WordPress: wpscan plugins/users ; xmlrpc.php abuse ; /wp-json/ user enumeration."},
+            {"tech": ["graphql", "api", "rest"],
+             "finds": [("medium", "graphql", "Introspection enabled"), ("high", "idor", "BOLA on object IDs")],
+             "tools": ["api_spec", "graphql_test"], "fp": [],
+             "notes": "GraphQL: introspection/batching/field-suggestion ; API: BOLA/IDOR by changing object IDs, test as 2 users."},
+        ]
+        for s in seed:
+            self._episodes.append({
+                "seed": True, "timestamp": "seed", "target_domain": "knowledge-base",
+                "technologies": s["tech"],
+                "findings_summary": [{"severity": sv, "category": c, "title": t} for sv, c, t in s["finds"]],
+                "successful_tools": s["tools"], "failed_tools": [],
+                "attack_patterns": [c for _, c, _ in s["finds"]],
+                "false_positives": s["fp"], "notes": s["notes"],
+            })
+        self._save_episodes()
+        logger.info(f"[Memory] Seeded {len(seed)} curated real-world knowledge episodes")
+
     def record_episode(
         self,
         target: str,
@@ -161,6 +213,7 @@ class EpisodicMemory:
         successful_tools: list[str],
         failed_tools: list[str],
         notes: str = "",
+        false_positives: list[str] = None,
     ):
         """Record a scan episode for future reference."""
         episode = {
@@ -174,6 +227,7 @@ class EpisodicMemory:
             "successful_tools": successful_tools,
             "failed_tools": failed_tools,
             "attack_patterns": self._extract_patterns(findings),
+            "false_positives": false_positives or [],  # A.5: FP categories to warn about next time
             "notes": notes,
         }
         self._episodes.append(episode)
@@ -233,7 +287,18 @@ class EpisodicMemory:
                 lines.append(f"  Effective attacks: {', '.join(patterns[:5])}")
             if good_tools:
                 lines.append(f"  Best tools: {', '.join(good_tools[:5])}")
-        
+
+        # A.5: aggregate false-positive categories seen on similar targets and WARN the AI,
+        # so it stops re-reporting the same false positives (learning from rejections).
+        fps: dict = {}
+        for ep in episodes:
+            for c in ep.get("false_positives", []):
+                fps[c] = fps.get(c, 0) + 1
+        if fps:
+            top_fp = sorted(fps, key=fps.get, reverse=True)[:5]
+            lines.append(f"  [!] Frequent FALSE POSITIVES on similar targets: {', '.join(top_fp)} "
+                         f"- verify these EXTRA carefully (or skip) before add_finding.")
+
         return "\n".join(lines)
 
     def _extract_domain(self, target: str) -> str:

@@ -1,0 +1,214 @@
+{
+  "session_id": "testaspnet.vulnweb.com_20260812_212626",
+  "target": "http://testaspnet.vulnweb.com",
+  "started_at": "2026-08-12T21:26:32.576779",
+  "last_updated": "2026-08-12T21:55:48.211914",
+  "iteration": 14,
+  "max_iterations": 15,
+  "status": "completed",
+  "technologies": [
+    "ASP_NET 2.0.50727",
+    "Cookies ASP.NET_SessionId",
+    "HTTPServer Microsoft-IIS/8.5",
+    "HttpOnly ASP.NET_SessionId",
+    "MetaGenerator Microsoft Visual Studio .NET 7.1",
+    "Microsoft-IIS 8.5",
+    "X-Powered-By ASP.NET"
+  ],
+  "open_ports": [
+    80
+  ],
+  "services": {
+    "80": "tcpwrapped | http-methods:"
+  },
+  "urls_discovered": [
+    "http://testaspnet.vulnweb.com/_vti_cnf/",
+    "http://testaspnet.vulnweb.com/ads/",
+    "http://testaspnet.vulnweb.com/aspnet_client/",
+    "http://testaspnet.vulnweb.com/cgi-bin/",
+    "http://testaspnet.vulnweb.com/images/",
+    "http://testaspnet.vulnweb.com/Images/",
+    "http://testaspnet.vulnweb.com/jscripts/",
+    "http://testaspnet.vulnweb.com/temp/",
+    "http://testaspnet.vulnweb.com/TEMP/",
+    "http://testaspnet.vulnweb.com/utils/",
+    "http://testaspnet.vulnweb.com/_vti_cnf",
+    "http://testaspnet.vulnweb.com/ads",
+    "http://testaspnet.vulnweb.com/aspnet_client",
+    "http://testaspnet.vulnweb.com/cgi-bin",
+    "http://testaspnet.vulnweb.com/favicon.ico",
+    "http://testaspnet.vulnweb.com/images",
+    "http://testaspnet.vulnweb.com/Images",
+    "http://testaspnet.vulnweb.com/jscripts",
+    "http://testaspnet.vulnweb.com/robots.txt",
+    "http://testaspnet.vulnweb.com/temp",
+    "http://testaspnet.vulnweb.com/TEMP",
+    "http://testaspnet.vulnweb.com/utils",
+    "http://testaspnet.vulnweb.com",
+    "http://testaspnet.vulnweb.com/page?id=1",
+    "http://testaspnet.vulnweb.com:",
+    "http://testaspnet.vulnweb.com/page?id=1?id=",
+    "http://testaspnet.vulnweb.com/default.aspx:"
+  ],
+  "parameters_found": [
+    "http://testaspnet.vulnweb.com/page?id=1",
+    "http://testaspnet.vulnweb.com/page?id=1?id="
+  ],
+  "forms_found": [
+    "POST http://testaspnet.vulnweb.com/default.aspx"
+  ],
+  "findings": [
+    {
+      "id": "F001",
+      "severity": "low",
+      "category": "headers",
+      "title": "Missing Headers (2)",
+      "description": "Missing: HSTS, CSP",
+      "evidence": "Headers for http://testaspnet.vulnweb.com:\nHTTP/1.1 200 OK\r\nCache-Control: private\r\nContent-Length: 14059\r\nContent-Type: text/html; charset=utf-8\r\nServer: Microsoft-IIS/8.5\r\nX-AspNet-Version: 2.0.50727\r\nSet-Cookie: ASP.NET_SessionId=[REDACTED] path=/; HttpOnly\r\nX-Powered-By: ASP.NET\r\nDate: Wed, 12 Aug 2026 18:45:55 GMT\r\n\r\n\n\nFINDINGS (10 issues):\n[!] Missing X-Frame-Options → Clickjacking risk\n[!] Missing X-Content-Type-Options → MIME sniffing risk\n[!] Missing X-XSS-Protection header\n[!] Missing ",
+      "url": "http://testaspnet.vulnweb.com",
+      "tool_used": "security_headers",
+      "exploitable": false,
+      "verified": true,
+      "cvss_score": 4.3,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N",
+      "cwe_id": "CWE-693",
+      "cwe_name": "Protection Mechanism Failure",
+      "owasp_category": "Security Misconfiguration",
+      "owasp_id": "A05:2021",
+      "remediation": "1) X-Frame-Options: DENY ekleyin\n2) X-Content-Type-Options: nosniff ekleyin\n3) Strict-Transport-Security ekleyin\n4) Content-Security-Policy ekleyin\n5) X-XSS-Protection: 0 (modern tarayıcılar için)\n6) Referrer-Policy: strict-origin-when-cross-origin",
+      "pci_dss": "6.5.10",
+      "iso27001": "A.14.1.2",
+      "nist": "SC-8"
+    }
+  ],
+  "actions_taken": [
+    {
+      "iteration": 1,
+      "tool": "nikto_scan",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\"}",
+      "success": true,
+      "summary": "+ [999986] /: Retrieved x-aspnet-version header: 2.0.50727.\n+ [999986] /: Retrieved x-powered-by header: ASP.NET.\n+ [999979] /aspnet_client: RFC-1918 IP address found in the 'location' header. The IP ",
+      "exec_time": 324.30925989151
+    },
+    {
+      "iteration": 2,
+      "tool": "gobuster_dir",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\", \"wordlist\": \"/usr/share/wordlists/dirb/common.txt\", \"extensions\": \"php,html\"}",
+      "success": true,
+      "summary": "_vti_cnf             (Status: 301) [Size: 162] [--> http://testaspnet.vulnweb.com/_vti_cnf/]\nads                  (Status: 301) [Size: 157] [--> http://testaspnet.vulnweb.com/ads/]\naspnet_client      ",
+      "exec_time": 102.64345979690552
+    },
+    {
+      "iteration": 3,
+      "tool": "nuclei_scan",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\", \"severity\": \"critical,high,medium\"}",
+      "success": true,
+      "summary": "No vulnerabilities found by nuclei",
+      "exec_time": 300.008638381958
+    },
+    {
+      "iteration": 5,
+      "tool": "nmap_scan",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\", \"args\": \"-sV -sC -T4\", \"ipv6\": false}",
+      "success": true,
+      "summary": "Host is up (0.20s latency).\nNot shown: 999 filtered tcp ports (no-response)\nPORT   STATE SERVICE    VERSION\n80/tcp open  tcpwrapped\n|_http-title: acublog news\nService detection performed. Please repor",
+      "exec_time": 36.360851526260376
+    },
+    {
+      "iteration": 6,
+      "tool": "whatweb",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\"}",
+      "success": true,
+      "summary": "WhatWeb report for http://testaspnet.vulnweb.com\nStatus    : 200 OK\nTitle     : acublog news\nIP        : 44.238.29.244\nCountry   : UNITED STATES, US\nSummary   : ASP_NET[2.0.50727], Cookies[ASP.NET_Ses",
+      "exec_time": 15.935038328170776
+    },
+    {
+      "iteration": 7,
+      "tool": "wafw00f",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\"}",
+      "success": true,
+      "summary": "?              ,.   (   .      )        .      \"\n__        ??          (\"     )  )'     ,'        )  . (`     '`\n(___()'`;   ???          .; )  ' (( (\" )    ;(,     ((  (  ;)  \"  )\")\n/,___ /`         ",
+      "exec_time": 11.756515502929688
+    },
+    {
+      "iteration": 9,
+      "tool": "security_headers",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com\"}",
+      "success": true,
+      "summary": "Headers for http://testaspnet.vulnweb.com:\nHTTP/1.1 200 OK\nCache-Control: private\nContent-Length: 14059\nContent-Type: text/html; charset=utf-8\nServer: Microsoft-IIS/8.5\nX-AspNet-Version: 2.0.50727\nSet",
+      "exec_time": 0.45474696159362793
+    },
+    {
+      "iteration": 10,
+      "tool": "xss_test",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com/page?id=1\", \"param\": \"id\", \"payload\": \"<script>alert(1)</script>\"}",
+      "success": true,
+      "summary": "[*] XSS not confirmed after 14 payloads.\nURL: http://testaspnet.vulnweb.com/page?id=1?id=",
+      "exec_time": 167.1358871459961
+    },
+    {
+      "iteration": 11,
+      "tool": "sqlmap_dump",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com/page?id=1\"}",
+      "success": true,
+      "summary": "___ ___[']_____ ___ ___  {1.10.6#stable}\n|_ -| . [\"]     | .'| . |\n|___|_  [.]_|_|_|__,|  _|\n|_|V...       |_|   https://sqlmap.org",
+      "exec_time": 97.07392239570618
+    },
+    {
+      "iteration": 12,
+      "tool": "ssti_test",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com/page?id=1\", \"param\": \"id\"}",
+      "success": true,
+      "summary": "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n<meta http-equiv=\"Content-Type\" content",
+      "exec_time": 42.38023281097412
+    },
+    {
+      "iteration": 13,
+      "tool": "browser_scan",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com\"}",
+      "success": true,
+      "summary": "Title: acublog news\nForms (1):\npost http://testaspnet.vulnweb.com/default.aspx: [{'name': '__EVENTTARGET', 'type': 'hidden', 'value': '', 'id': '__EVENTTARGET', 'required': False, 'placeholder': ''}, ",
+      "exec_time": 10.083201169967651
+    }
+  ],
+  "failed_actions": [
+    {
+      "iteration": 4,
+      "tool": "gobuster_dir",
+      "args": "{\"target\": \"http://testaspnet.vulnweb.com\", \"wordlist\": \"/usr/share/wordlists/dirb/common.txt\", \"ext",
+      "success": false,
+      "summary": "BLOCKED: duplicate"
+    },
+    {
+      "iteration": 8,
+      "tool": "sqlmap_url",
+      "args": "{\"url\": \"http://testaspnet.vulnweb.com/page?id=1\"}",
+      "success": false,
+      "summary": "SQLMap: no injection found",
+      "exec_time": 11.28674030303955
+    }
+  ],
+  "notes": [
+    "BASE64_DECODED: jscripts => +l"
+  ],
+  "action_hashes": [
+    "gobuster_dir::{\"extensions\": \"php,html\", \"target\": \"http://testaspnet.vulnweb.com\", \"wordlist\": \"/usr/share/wordlists/dirb/common.txt\"}",
+    "nikto_scan::{\"target\": \"http://testaspnet.vulnweb.com\"}",
+    "browser_scan::{\"url\": \"http://testaspnet.vulnweb.com\"}",
+    "nmap_scan::{\"args\": \"-sv -sc -t4\", \"ipv6\": false, \"target\": \"http://testaspnet.vulnweb.com\"}",
+    "sqlmap_url::{\"url\": \"http://testaspnet.vulnweb.com/page?id=*\"}",
+    "sqlmap_dump::{\"url\": \"http://testaspnet.vulnweb.com/page?id=*\"}",
+    "security_headers::{\"url\": \"http://testaspnet.vulnweb.com\"}",
+    "wafw00f::{\"target\": \"http://testaspnet.vulnweb.com\"}",
+    "ssti_test::{\"param\": \"id\", \"url\": \"http://testaspnet.vulnweb.com/page?id=*\"}",
+    "nuclei_scan::{\"severity\": \"critical,high,medium\", \"target\": \"http://testaspnet.vulnweb.com\"}",
+    "xss_test::{\"param\": \"id\", \"payload\": \"<script>alert(1)</script>\", \"url\": \"http://testaspnet.vulnweb.com/page?id=*\"}",
+    "whatweb::{\"target\": \"http://testaspnet.vulnweb.com\"}"
+  ],
+  "waf_detected": false,
+  "waf_name": "",
+  "waf_evasion_mode": "normal",
+  "total_tokens_used": 53655,
+  "ai_calls": 14,
+  "elapsed_seconds": 1718.7239067554474
+}

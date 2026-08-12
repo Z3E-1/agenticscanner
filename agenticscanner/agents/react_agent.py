@@ -1,10 +1,22 @@
 """
 ReAct Agent - Interactive reasoning agent using LangGraph's ReAct pattern.
 Allows the AI to think, plan, use tools, and adapt dynamically.
+
+.. deprecated::
+    This module is part of Architecture 2 (LangGraph) and is NOT wired to the
+    CLI.  The CLI exclusively uses ``AgenticPentestEngine``.
 """
 import asyncio
 import logging
+import warnings
 from typing import Optional
+
+warnings.warn(
+    "react_agent module is Architecture 2 and not wired to CLI. "
+    "Use AgenticPentestEngine from agentic_pentest instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.prebuilt import create_react_agent
