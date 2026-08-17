@@ -836,5 +836,400 @@
     "attack_patterns": [],
     "false_positives": [],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-08-13T22:53:36.781375",
+    "target_domain": "vulnweb.com",
+    "technologies": [
+      "Cookies ASPSESSIONIDCACTTBSA",
+      "HTTPServer Microsoft-IIS/8.5",
+      "Microsoft-IIS 8.5",
+      "X-Powered-By ASP.NET"
+    ],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'id' - showforum.asp"
+      },
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "Missing Headers (2)"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page",
+      "security_headers",
+      "nikto_scan",
+      "gobuster_dir",
+      "whatweb",
+      "lfi_test",
+      "sqlmap_dump"
+    ],
+    "failed_tools": [
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "Security Headers",
+      "SQL Injection"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-14T19:24:57.006992",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'id' - Comments.aspx"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'time-based' - ReadNews.aspx"
+      }
+    ],
+    "successful_tools": [
+      "nuclei_scan",
+      "sqlmap_url",
+      "fetch_page",
+      "gobuster_dir",
+      "nikto_scan"
+    ],
+    "failed_tools": [
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "SQL Injection"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-14T21:26:21.482938",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "critical",
+        "category": "deserialization",
+        "title": "Insecure Deserialization"
+      }
+    ],
+    "successful_tools": [
+      "gobuster_dir",
+      "nikto_scan",
+      "curl_post",
+      "fetch_page",
+      "nuclei_scan",
+      "deserialization_test"
+    ],
+    "failed_tools": [
+      "curl_post",
+      "deserialization_test",
+      "fetch_page",
+      "nuclei_scan"
+    ],
+    "attack_patterns": [
+      "DESERIALIZATION"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-15T21:49:12.255258",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in '__VIEWSTATE' - default.aspx"
+      }
+    ],
+    "successful_tools": [
+      "xss_test",
+      "fetch_page",
+      "gobuster_dir",
+      "sqlmap_post",
+      "dalfox_xss",
+      "nikto_scan",
+      "nuclei_scan",
+      "sqli_probe"
+    ],
+    "failed_tools": [
+      "sqlmap_url",
+      "sqlmap_post",
+      "fetch_page"
+    ],
+    "attack_patterns": [
+      "Cross-Site Scripting"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-15T22:16:58.731284",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tbUsername' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /Comments.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /ReadNews.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "deserialization",
+        "title": "DESERIALIZATION in '?' - /"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page"
+    ],
+    "failed_tools": [],
+    "attack_patterns": [
+      "AUTH",
+      "Security Headers",
+      "DESERIALIZATION",
+      "SQL Injection"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-15T23:07:46.857981",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tbUsername' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /Comments.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tbComment' - /Comments.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /ReadNews.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "deserialization",
+        "title": "DESERIALIZATION in '?' - /"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "sqlmap_dump",
+      "login",
+      "fetch_page"
+    ],
+    "failed_tools": [
+      "sqlmap_dump",
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "AUTH",
+      "SQL Injection",
+      "Security Headers",
+      "DESERIALIZATION"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-16T01:21:10.736666",
+    "target_domain": "1.115",
+    "technologies": [
+      "Apache 2.4.10",
+      "HTTPServer Debian Linux",
+      "PasswordField pw"
+    ],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'usr' - login.php"
+      }
+    ],
+    "successful_tools": [
+      "hydra_brute",
+      "whatweb",
+      "commix_test",
+      "login",
+      "ssh_command",
+      "sqlmap_dump",
+      "fetch_page",
+      "nmap_scan",
+      "sqlmap_post"
+    ],
+    "failed_tools": [
+      "sqlmap_post",
+      "ssh_command"
+    ],
+    "attack_patterns": [
+      "Security Headers",
+      "SQL Injection",
+      "AUTH"
+    ],
+    "false_positives": [
+      "rce"
+    ],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-16T02:24:57.160199",
+    "target_domain": "1.115",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page",
+      "ssrf_test",
+      "nmap_scan",
+      "xss_test",
+      "gobuster_dir",
+      "nikto_scan",
+      "sqlmap_post",
+      "lfi_test",
+      "hydra_brute"
+    ],
+    "failed_tools": [
+      "ssrf_test",
+      "sqlmap_url",
+      "xss_test",
+      "sqlmap_post",
+      "lfi_test"
+    ],
+    "attack_patterns": [
+      "Security Headers",
+      "AUTH"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-16T23:12:08.134468",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tbUsername' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /Comments.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /ReadNews.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "deserialization",
+        "title": "DESERIALIZATION in '?' - /"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_dump",
+      "xss_test",
+      "lfi_test",
+      "deserialization_test",
+      "sqlmap_url",
+      "open_redirect_test"
+    ],
+    "failed_tools": [
+      "auth_session_fix",
+      "sqlmap_dump",
+      "xss_test",
+      "deserialization_test",
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Security Headers",
+      "DESERIALIZATION",
+      "AUTH"
+    ],
+    "false_positives": [],
+    "notes": ""
   }
 ]
