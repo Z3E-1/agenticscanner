@@ -35,6 +35,22 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+# #17: never crash on emoji (⚠, ✓, …) hitting a legacy Windows console (cp1254). Keep the
+# console encoding but substitute unencodable chars instead of raising UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except Exception:
+        pass
+# #17: silence chromadb/posthog telemetry so it does not throw an atexit traceback on shutdown.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+os.environ.setdefault("CHROMA_TELEMETRY_IMPL", "none")
+try:
+    import posthog as _posthog
+    _posthog.disabled = True
+except Exception:
+    pass
+
 import typer
 from rich.console import Console
 from rich.panel import Panel

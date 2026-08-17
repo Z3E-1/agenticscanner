@@ -13,6 +13,11 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+# #17: quiet chromadb/posthog telemetry (set before chromadb is imported in initialize())
+# so it does not emit an "ignored atexit" traceback on shutdown. Covers non-CLI import paths.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+os.environ.setdefault("CHROMA_TELEMETRY_IMPL", "none")
+
 
 class RAGSystem:
     """RAG system with ChromaDB vector store and Ollama embeddings."""
@@ -57,26 +62,41 @@ class RAGSystem:
                     settings=Settings(anonymized_telemetry=False),
                 )
             
-            # Try Ollama first, then fall back to sentence-transformers
-            self._embed_fn = OllamaEmbeddingFunction(
-                model=self.embedding_model,
-                base_url=self.ollama_base_url,
-            )
-            
-            # Test Ollama connectivity — if it fails, switch to sentence-transformers
+            # #16: pick the embedder. On a GPU-constrained box the Ollama embedder competes
+            # with the worker model and times out, so allow forcing the CPU embedder via
+            # RAG_EMBEDDER=sentence-transformers (or cpu/st); default tries Ollama then falls back.
+            import os
+            prefer = os.getenv("RAG_EMBEDDER", "").lower().strip()
+            if prefer in ("sentence-transformers", "sentence_transformers", "st", "cpu"):
+                st = SentenceTransformerEmbeddingFunction()
+                self._embed_fn = st if st.is_available() else OllamaEmbeddingFunction(
+                    model=self.embedding_model, base_url=self.ollama_base_url)
+                if st.is_available():
+                    logger.info("[RAG] Using sentence-transformers (CPU) per RAG_EMBEDDER")
+            else:
+                self._embed_fn = OllamaEmbeddingFunction(
+                    model=self.embedding_model,
+                    base_url=self.ollama_base_url,
+                )
+
+            # Probe with a REALISTIC-length doc (not "test") so a setup that will time out on
+            # real documents falls back to the CPU embedder NOW instead of failing every call
+            # during the scan (that was the "[RAG] Embedding error: timed out" spam).
             try:
-                test_result = self._embed_fn(["test"])
-                # If all zeros, Ollama is down (circuit breaker tripped)
-                if test_result and all(v == 0.0 for v in test_result[0]):
-                    raise ConnectionError("Ollama returned zero vectors")
+                probe = ("SQL injection is a web vulnerability where untrusted input reaches a "
+                         "database query, enabling data exfiltration or auth bypass. ") * 4
+                test_result = self._embed_fn([probe])
+                if not test_result or all(v == 0.0 for v in test_result[0]):
+                    raise ConnectionError("embedder returned zero vectors")
             except Exception:
-                logger.info("[RAG] Ollama unavailable, trying sentence-transformers fallback...")
+                logger.info("[RAG] Primary embedder unavailable/slow — trying sentence-transformers (CPU) fallback...")
                 fallback = SentenceTransformerEmbeddingFunction()
                 if fallback.is_available():
                     self._embed_fn = fallback
-                    logger.info("[RAG] Using sentence-transformers (all-MiniLM-L6-v2) for embeddings")
+                    logger.info("[RAG] Using sentence-transformers (all-MiniLM-L6-v2, CPU) for embeddings")
                 else:
-                    logger.warning("[RAG] No embedding provider available — using zero-vector fallback")
+                    logger.warning("[RAG] No embedding provider available — using zero-vector fallback "
+                                   "(install sentence-transformers, or set RAG_EMBEDDER=cpu, for working RAG)")
             
             # Initialize collections
             self._collections["cve"] = self._client.get_or_create_collection(
@@ -598,19 +618,24 @@ class OllamaEmbeddingFunction:
                 resp = httpx.post(
                     f"{self.base_url}/api/embeddings",
                     json={"model": self._model_name, "prompt": text[:8000]},
-                    timeout=10.0,
+                    timeout=25.0,  # allow first-request model load + GPU contention
                 )
                 resp.raise_for_status()
                 embedding = resp.json().get("embedding", [])
                 embeddings.append(embedding)
                 # Reset failure count on success
                 self._failure_count = 0
-            except (httpx.ConnectError, httpx.ConnectTimeout, ConnectionRefusedError, OSError) as e:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
+                    httpx.TimeoutException, ConnectionRefusedError, OSError) as e:
+                # A READ timeout (not just connect) also trips the breaker: on a 4GB GPU the
+                # embedder competes with the worker model and times out repeatedly — retrying
+                # 7x at 25s each just stalled the scan. Fail fast → zero vectors (degraded but
+                # non-blocking); the init probe below prefers the CPU embedder when this happens.
                 self._failure_count += 1
                 if self._failure_count >= 1:
-                    # Trip circuit breaker on first connection failure
                     self._ollama_down = True
-                    logger.warning(f"[RAG] Ollama not reachable — disabling embeddings (use 'ollama serve' to enable). Error: {e}")
+                    logger.warning(f"[RAG] Ollama embeddings unreachable/too slow (GPU busy?) — "
+                                   f"disabling embeddings for this run ({type(e).__name__}).")
                     embeddings.append([0.0] * 768)
                     # Fill remaining with zero vectors immediately
                     remaining = len(input) - len(embeddings)

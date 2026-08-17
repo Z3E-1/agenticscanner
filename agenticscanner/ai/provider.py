@@ -6,6 +6,7 @@ Optimized for: GTX 1650 Ti 4GB VRAM, 16GB RAM.
 """
 import asyncio
 import logging
+import os
 import re
 import time
 from typing import Optional, Any
@@ -70,6 +71,18 @@ class AIProvider:
         """Initialize providers with smart priority."""
         primary = self.config.ai.primary_provider
         available = self.config.get_available_providers()
+
+        # #7: drop dead / rate-limited providers so the engine does NOT waste an API
+        # round-trip (and log spam) on them EVERY iteration. With a local primary, the
+        # dead cloud FC providers (e.g. a retired gemini model, groq TPM too small, an
+        # openrouter free model gone) only slowed each tool-call down before the local
+        # text-ReAct fallback ran. Set AI_DISABLED_PROVIDERS=groq,gemini,openrouter in .env.
+        disabled = {p.strip().lower() for p in os.getenv("AI_DISABLED_PROVIDERS", "").split(",") if p.strip()}
+        if disabled:
+            available = [p for p in available if p not in disabled]
+            logger.info(f"[AI] Disabled providers via AI_DISABLED_PROVIDERS: {sorted(disabled)}")
+            if primary in disabled:
+                logger.warning(f"[AI] primary '{primary}' is in AI_DISABLED_PROVIDERS — check your config")
 
         # Build priority: primary first, then Groq (high quality), then Ollama (reliable fallback)
         order = []
