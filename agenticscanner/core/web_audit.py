@@ -514,15 +514,17 @@ def _ver_tuple(v: str) -> tuple:
 # retire.js-style client-side library CVE table — flag a detected version BELOW the safe version.
 # name -> (compiled regex capturing the semver, safe_version_tuple, note). Ordered so jQuery-UI is
 # matched before the broader jQuery pattern.
+# NOTE: the gap class excludes " ' < > so a match cannot cross a quote / tag / attribute boundary
+# into a DIFFERENT library's version (that over-match reported current libs as outdated = FP).
 _JS_VULN = [
-    ("jQuery UI",  re.compile(r"jquery[.\-\s]*ui[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),      (1, 13, 2), "XSS in datepicker/dialog widgets"),
-    ("jQuery",     re.compile(r"jquery(?![.\-\s]*ui)[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),  (3, 5, 0),  "XSS CVE-2020-11022/11023 (and older)"),
-    ("AngularJS",  re.compile(r"angular(?:js)?[^\d\n]{0,20}(1\.\d+\.\d+)", re.I),          (1, 8, 3),  "sandbox escape / prototype XSS"),
-    ("Bootstrap",  re.compile(r"bootstrap[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),             (4, 3, 1),  "XSS via data-* CVE-2019-8331 (and 3.x)"),
-    ("Lodash",     re.compile(r"lodash[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),                (4, 17, 21), "prototype pollution CVE-2021-23337"),
-    ("Handlebars", re.compile(r"handlebars[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),            (4, 7, 7),  "prototype pollution / RCE CVE-2019-19919"),
-    ("Moment.js",  re.compile(r"moment(?:[.\-]with[.\-]locales)?[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I), (2, 29, 4), "ReDoS / path traversal CVE-2022-24785"),
-    ("DOMPurify",  re.compile(r"purify[^\d\n]{0,20}(\d+\.\d+\.\d+)", re.I),                (2, 4, 0),  "mutation-XSS bypass"),
+    ("jQuery UI",  re.compile(r"jquery[.\-]*ui[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I),      (1, 13, 2), "XSS in datepicker/dialog widgets"),
+    ("jQuery",     re.compile(r"jquery(?![.\-\s]*ui)[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I), (3, 5, 0),  "XSS CVE-2020-11022/11023 (and older)"),
+    ("AngularJS",  re.compile(r"angular(?:js)?[^\d\n\"'<>]{0,15}(1\.\d+\.\d+)", re.I),         (1, 8, 3),  "sandbox escape / prototype XSS"),
+    ("Bootstrap",  re.compile(r"bootstrap[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I),            (4, 3, 1),  "XSS via data-* CVE-2019-8331 (and 3.x)"),
+    ("Lodash",     re.compile(r"lodash[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I),               (4, 17, 21), "prototype pollution CVE-2021-23337"),
+    ("Handlebars", re.compile(r"handlebars[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I),           (4, 7, 7),  "prototype pollution / RCE CVE-2019-19919"),
+    ("Moment.js",  re.compile(r"moment(?:[.\-]with[.\-]locales)?[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I), (2, 29, 4), "ReDoS / path traversal CVE-2022-24785"),
+    ("DOMPurify",  re.compile(r"purify[^\d\n\"'<>]{0,15}(\d+\.\d+\.\d+)", re.I),               (2, 4, 0),  "mutation-XSS bypass"),
 ]
 
 # JWT detection + offline weakness analysis (deterministic — no auth context needed).
@@ -1170,27 +1172,38 @@ class ActiveAuditor:
         filter-bypass / logic-abuse surface). Guarded against the canary already being on the page."""
         if ip.kind not in ("query", "body"):
             return []
-        canary = "hpp" + self._canary() + "z"
-        if canary in (base.text or ""):
-            return []
         b = ip.base
-        if ip.kind == "query":
-            p = _url.urlparse(b.url)
-            pairs = _url.parse_qsl(p.query, keep_blank_values=True) + [(ip.name, canary)]
-            req = Request(method=b.method, url=p._replace(query=_url.urlencode(pairs)).geturl(),
-                          headers=dict(b.headers), body=b.body, content_type=b.content_type)
-        else:
-            if b.content_type != "form":
-                return []
-            pairs = _url.parse_qsl(b.body or "", keep_blank_values=True) + [(ip.name, canary)]
-            req = Request(method=b.method, url=b.url, headers=dict(b.headers),
-                          body=_url.urlencode(pairs), content_type="form")
-        r = await self.client.send(req)
+        if ip.kind == "body" and b.content_type != "form":
+            return []
+        canary = "hpp" + self._canary() + "z"
+        ctl = "hpc" + self._canary() + "z"
+        ctl_name = "z" + self._canary()
+        if canary in (base.text or "") or ctl in (base.text or ""):
+            return []
+
+        def _with(extra_name, extra_val):
+            if ip.kind == "query":
+                p = _url.urlparse(b.url)
+                pairs = _url.parse_qsl(p.query, keep_blank_values=True) + [(extra_name, extra_val)]
+                return Request(method=b.method, url=p._replace(query=_url.urlencode(pairs)).geturl(),
+                               headers=dict(b.headers), body=b.body, content_type=b.content_type)
+            pairs = _url.parse_qsl(b.body or "", keep_blank_values=True) + [(extra_name, extra_val)]
+            return Request(method=b.method, url=b.url, headers=dict(b.headers),
+                           body=_url.urlencode(pairs), content_type="form")
+
+        # CONTROL: append a DIFFERENTLY-NAMED param the app doesn't use. If it reflects, the page
+        # echoes the raw URI / all params (canonical link, debug/404 echo), so a reflected duplicate
+        # is NOT evidence of pollution — suppress to kill the echo-page false positive.
+        cresp = await self.client.send(_with(ctl_name, ctl))
+        if cresp.status and ctl in (cresp.text or ""):
+            return []
+        # real probe: DUPLICATE this param with the canary.
+        r = await self.client.send(_with(ip.name, canary))
         if r.status and canary in (r.text or ""):
             return [WebFinding("http_parameter_pollution", "medium", ip.base.url, ip.name,
-                    f"HTTP parameter pollution: a duplicate {ip.name}={canary} was reflected in the "
-                    "response — the server merged/selected the injected copy.", "duplicate-param",
-                    0.6, verified=True)]
+                    f"HTTP parameter pollution: a duplicate {ip.name}={canary} was reflected while a "
+                    "differently-named control param was not — the server merged/selected the injected "
+                    "copy.", "duplicate-param", 0.6, verified=True)]
         return []
 
     # -- XML injection ------------------------------------------------------
@@ -1208,11 +1221,17 @@ class ActiveAuditor:
                     "embedded in a server-side XML document.", "error-based", 0.8, verified=True)]
         tag = "axi" + self._canary()
         r2 = await self.client.send(ip.mutate(f"<{tag}>77</{tag}>"))
-        if r2.status and f"<{tag}>77</{tag}>" in (r2.text or ""):
+        r2ct = ""
+        for k, v in (r2.headers or {}).items():
+            if k.lower() == "content-type":
+                r2ct = (v or "").lower()
+        # Only meaningful in an XML response: in JSON/text/plain, '<' and '>' are ordinary chars
+        # (false positive), and unescaped markup reflection in an HTML page is XSS's job (handled by
+        # _xss with a proper context guard), not XML injection. So gate strictly on an XML content-type.
+        if r2.status and "xml" in r2ct and f"<{tag}>77</{tag}>" in (r2.text or ""):
             return [WebFinding("xml_injection", "medium", ip.base.url, ip.name,
-                    f"markup/XML injection: an injected <{tag}> element was reflected UNESCAPED — "
-                    "the value is not entity-encoded in an XML/HTML context.", "tag-reflection",
-                    0.6, verified=True)]
+                    f"XML injection: an injected <{tag}> element was reflected UNESCAPED in an XML "
+                    "response — the value is not entity-encoded.", "tag-reflection", 0.6, verified=True)]
         return []
 
     # -- email / SMTP header injection (OAST-blind) -------------------------
