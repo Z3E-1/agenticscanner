@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from typing import Optional
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -99,19 +99,28 @@ class ModernWebScanner:
 
     async def check_prototype_pollution(self, url: str) -> dict:
         """Client-side prototype pollution — a real DOM check (execution-confirmed, not heuristic).
-        Navigates with `__proto__[canary]` and `constructor.prototype[canary]` payloads in the query
-        string, then asks the BROWSER whether Object.prototype was actually polluted. Only a page
-        whose JS merges the query into an object unsafely will pollute it."""
+        Places __proto__ / constructor.prototype payloads in BOTH the query string AND the URL
+        fragment (SPAs are hash-routed: a query gadget reads location.search, a hash gadget reads
+        location.hash), then asks the BROWSER whether Object.prototype was actually polluted."""
         await self._ensure_browser()
         ctx = await self._browser.new_context()
         page = await ctx.new_page()
         canary = "ppz9x"
-        vectors = [f"__proto__[{canary}]={canary}v", f"constructor[prototype][{canary}]={canary}v"]
+        sp = urlsplit(url)
+        payloads = [f"__proto__[{canary}]={canary}v", f"constructor[prototype][{canary}]={canary}v"]
+        tests = []
+        # (a) query vectors — inserted BEFORE the fragment via urlsplit; blindly appending would land
+        # the payload in location.hash for a '#/route' SPA URL and never reach location.search.
+        for p in payloads:
+            q = (sp.query + "&" + p) if sp.query else p
+            tests.append(("query:" + p.split("[")[0], urlunsplit((sp.scheme, sp.netloc, sp.path, q, sp.fragment))))
+        # (b) fragment vectors — hash-reading deep-merge gadgets (a large real-world PP class).
+        for p in payloads:
+            frag = (sp.fragment + "&" + p) if sp.fragment else p
+            tests.append(("hash:" + p.split("[")[0], urlunsplit((sp.scheme, sp.netloc, sp.path, sp.query, frag))))
         hits = []
         try:
-            for vec in vectors:
-                sep = "&" if "?" in url else "?"
-                test = f"{url}{sep}{vec}"
+            for label, test in tests:
                 try:
                     await page.goto(test, wait_until="networkidle", timeout=self.timeout)
                     await page.wait_for_timeout(400)
@@ -122,7 +131,7 @@ class ModernWebScanner:
                     canary)
                 await page.evaluate("(c) => { try { delete Object.prototype[c]; } catch(e){} }", canary)
                 if polluted:
-                    hits.append({"vector": vec.split("[")[0], "url": test})
+                    hits.append({"vector": label, "url": test})
                     break
         finally:
             await ctx.close()
