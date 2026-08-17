@@ -76,13 +76,17 @@ BLOCK_PATTERNS = [
     r"access denied",
     r"403 forbidden",
     r"request blocked",
+    r"you (?:have been|are) blocked",
+    r"your (?:request|ip)(?:\saddress)? (?:has been|was|is) blocked",
+    r"attention required",              # Cloudflare block page
+    r"checking your browser",           # Cloudflare JS challenge
+    r"\bjust a moment\b",               # Cloudflare interstitial
+    r"cf-(?:ray|chl|challenge)",        # Cloudflare markers
     r"captcha",
-    r"challenge",
-    r"security check",
-    r"bot detection",
-    r"automated.*denied",
-    r"ip.*blocked",
-    r"firewall",
+    r"bots? (?:detected|detection)",
+    r"automated (?:traffic|requests?).{0,30}(?:denied|blocked)",
+    r"web application firewall",
+    r"blocked by .{0,20}(?:waf|firewall|security)",
 ]
 
 

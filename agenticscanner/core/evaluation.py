@@ -48,6 +48,15 @@ BENCHMARKS: list[dict] = [
         ],
     },
     {
+        "name": "testasp.vulnweb.com",
+        "target": "http://testasp.vulnweb.com",
+        "tech": ["asp", "iis", "mssql"],
+        "expected": [
+            {"category": "sqli", "where": "showforum.asp?id= , showthread.asp?id= (known real SQLi)"},
+            {"category": "xss",  "where": "search / comment fields"},
+        ],
+    },
+    {
         "name": "testphp.vulnweb.com (headers baseline)",
         "target": "http://testphp.vulnweb.com",
         "tech": ["php"],

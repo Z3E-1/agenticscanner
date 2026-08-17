@@ -358,12 +358,38 @@ class SSHExecutor:
                 # abort the command if it overruns the timeout.
                 channel = stdout.channel
                 if not channel.status_event.wait(timeout=timeout):
+                    # Timed out — but DRAIN whatever the command already produced instead of
+                    # throwing it away. sqlmap/nuclei/nikto emit the useful part (injection
+                    # table, findings) early; discarding it on timeout made a confirmed SQLi
+                    # look like a bare "timed out" (that was the bug). Return the partial output.
+                    partial_out = b""
+                    partial_err = b""
+                    try:
+                        channel.setblocking(False)
+                        while channel.recv_ready() and len(partial_out) < 300000:
+                            chunk = channel.recv(65536)
+                            if not chunk:
+                                break
+                            partial_out += chunk
+                        while channel.recv_stderr_ready() and len(partial_err) < 100000:
+                            chunk = channel.recv_stderr(65536)
+                            if not chunk:
+                                break
+                            partial_err += chunk
+                    except Exception:
+                        pass
                     try:
                         channel.close()
                     except Exception:
                         pass
-                    logger.warning(f"[SSH] Command timed out after {timeout}s: {command[:120]}")
-                    return ("", f"SSH command timed out after {timeout}s", -124)
+                    out = partial_out.decode("utf-8", errors="replace")
+                    err = partial_err.decode("utf-8", errors="replace")
+                    logger.warning(f"[SSH] Command timed out after {timeout}s "
+                                   f"(returning {len(out)} bytes partial): {command[:120]}")
+                    note = f"\n[SSH: command hit the {timeout}s time limit — output above is partial]"
+                    if out.strip():
+                        return (out + note, err, -124)
+                    return ("", (err + note).strip() or f"SSH command timed out after {timeout}s", -124)
 
                 exit_code = channel.recv_exit_status()
                 out = stdout.read().decode("utf-8", errors="replace")

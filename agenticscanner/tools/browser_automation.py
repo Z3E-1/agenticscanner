@@ -71,6 +71,10 @@ class ModernWebScanner:
             jwt_tokens = self._find_jwt_tokens(content, storage)
             api_endpoints = self._categorize_api_calls()
             frameworks = self._detect_frameworks(content)
+            try:
+                pp = (await self.check_prototype_pollution(url)).get("prototype_pollution", [])
+            except Exception:
+                pp = []
 
             return {
                 "url": url,
@@ -85,12 +89,44 @@ class ModernWebScanner:
                 "api_endpoints": api_endpoints,
                 "js_errors": self.js_errors[:10],
                 "frameworks": frameworks,
+                "prototype_pollution": pp,
                 "total_api_calls": len(self.api_calls),
             }
         except Exception as e:
             return {"url": url, "error": str(e)}
         finally:
             await context.close()
+
+    async def check_prototype_pollution(self, url: str) -> dict:
+        """Client-side prototype pollution — a real DOM check (execution-confirmed, not heuristic).
+        Navigates with `__proto__[canary]` and `constructor.prototype[canary]` payloads in the query
+        string, then asks the BROWSER whether Object.prototype was actually polluted. Only a page
+        whose JS merges the query into an object unsafely will pollute it."""
+        await self._ensure_browser()
+        ctx = await self._browser.new_context()
+        page = await ctx.new_page()
+        canary = "ppz9x"
+        vectors = [f"__proto__[{canary}]={canary}v", f"constructor[prototype][{canary}]={canary}v"]
+        hits = []
+        try:
+            for vec in vectors:
+                sep = "&" if "?" in url else "?"
+                test = f"{url}{sep}{vec}"
+                try:
+                    await page.goto(test, wait_until="networkidle", timeout=self.timeout)
+                    await page.wait_for_timeout(400)
+                except Exception:
+                    continue
+                polluted = await page.evaluate(
+                    "(c) => { try { return Object.prototype[c] === c + 'v'; } catch(e){ return false; } }",
+                    canary)
+                await page.evaluate("(c) => { try { delete Object.prototype[c]; } catch(e){} }", canary)
+                if polluted:
+                    hits.append({"vector": vec.split("[")[0], "url": test})
+                    break
+        finally:
+            await ctx.close()
+        return {"prototype_pollution": hits}
 
     async def crawl_spa(self, base_url: str, max_pages: int = 15) -> dict:
         """Crawl a SPA by clicking links and buttons, capturing all routes."""
