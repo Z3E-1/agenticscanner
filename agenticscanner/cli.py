@@ -1123,8 +1123,11 @@ def rag_fetch(
         except Exception as e:
             console.print(f"[red]{s}: bad archive: {e}[/red]")
             continue
-        console.print(f"[cyan]{s}: ingesting {len(mds)} markdown files (embedding on CPU — be patient)...[/cyan]")
+        import time as _time
+        console.print(f"[cyan]{s}: ingesting {len(mds)} markdown files (embedding on CPU is slow — a "
+                      f"large corpus can take 20-40 min; progress + rate shown below)...[/cyan]")
         n = 0
+        t0 = _time.time()
         for i, m in enumerate(mds):
             try:
                 text = tf.extractfile(m).read().decode("utf-8", "replace")
@@ -1132,9 +1135,13 @@ def rag_fetch(
                 continue
             n += rag.ingest_document(text, source=f"{repo}/{m.name}",
                                      title=m.name.split("/")[-1], collection="methodology")
-            if (i + 1) % 100 == 0:
-                console.print(f"  {i + 1}/{len(mds)} files -> {n} chunks so far")
-        console.print(f"[green]{s}: +{n} chunks from {len(mds)} files[/green]")
+            if (i + 1) % 15 == 0 or (i + 1) == len(mds):
+                el = _time.time() - t0
+                rate = (i + 1) / el if el > 0 else 0
+                eta = (len(mds) - (i + 1)) / rate if rate > 0 else 0
+                console.print(f"  {i + 1}/{len(mds)} files | {n} chunks | {rate:.1f} files/s | "
+                              f"~{eta / 60:.0f} min left", highlight=False)
+        console.print(f"[green]{s}: +{n} chunks from {len(mds)} files in {(_time.time() - t0) / 60:.1f} min[/green]")
         total += n
     cnt = rag._collections["methodology"].count() if "methodology" in rag._collections else 0
     console.print(f"[bold green]Done. Ingested {total} chunks. 'methodology' now holds {cnt} documents.[/bold green]")
