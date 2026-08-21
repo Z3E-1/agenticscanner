@@ -129,7 +129,8 @@ class CVELookup:
 
     async def _rate_limit(self):
         """Respect NVD rate limits."""
-        delay = self.RATE_LIMIT_WITH_KEY if self.api_key else self.RATE_LIMIT_DELAY
+        delay = self.RATE_LIMIT_WITH_KEY if (self.api_key and not getattr(self, "_key_bad", False)) \
+            else self.RATE_LIMIT_DELAY
         elapsed = time.time() - self._last_request_time
         if elapsed < delay:
             await asyncio.sleep(delay - elapsed)
@@ -139,29 +140,41 @@ class CVELookup:
         """Fetch from NVD API with rate limiting."""
         await self._rate_limit()
 
-        headers = {}
-        if self.api_key:
-            headers["apiKey"] = self.api_key
+        use_key = bool(self.api_key) and not getattr(self, "_key_bad", False)
+        headers = {"apiKey": self.api_key} if use_key else {}
 
-        try:
+        async def _get(hdrs):
             if HAS_HTTPX:
                 async with httpx.AsyncClient(timeout=30.0) as client:
-                    resp = await client.get(self.NVD_API_BASE, params=params, headers=headers)
-                    if resp.status_code == 200:
-                        return resp.json()
-                    elif resp.status_code == 403:
-                        logger.warning("[CVE] NVD API rate limited")
-                    else:
-                        logger.warning(f"[CVE] NVD API error: {resp.status_code}")
-            elif HAS_AIOHTTP:
+                    r = await client.get(self.NVD_API_BASE, params=params, headers=hdrs)
+                    return r.status_code, (r.json() if r.status_code == 200 else None)
+            if HAS_AIOHTTP:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(self.NVD_API_BASE, params=params, headers=headers, timeout=30) as resp:
-                        if resp.status == 200:
-                            return await resp.json()
-                        elif resp.status == 403:
-                            logger.warning("[CVE] NVD API rate limited")
-                        else:
-                            logger.warning(f"[CVE] NVD API error: {resp.status}")
+                    async with session.get(self.NVD_API_BASE, params=params, headers=hdrs, timeout=30) as r:
+                        return r.status, (await r.json() if r.status == 200 else None)
+            return 0, None
+
+        try:
+            code, data = await _get(headers)
+            if code == 200:
+                return data
+            # A keyed request that failed almost always means an INVALID/EXPIRED NVD_API_KEY (NVD
+            # returns 404 for a bad key). Retry WITHOUT the key — keyless access works fine (just a
+            # slower rate limit) — and disable the key for the rest of the run so it isn't retried.
+            if use_key:
+                if not getattr(self, "_key_bad", False):
+                    logger.warning("[CVE] NVD_API_KEY rejected (HTTP %s) — it is invalid/expired; "
+                                   "falling back to keyless NVD access. Replace NVD_API_KEY in .env.", code)
+                    self._key_bad = True
+                await self._rate_limit()
+                code2, data2 = await _get({})
+                if code2 == 200:
+                    return data2
+                logger.warning(f"[CVE] NVD API error (keyless): {code2}")
+            elif code == 403:
+                logger.warning("[CVE] NVD API rate limited")
+            else:
+                logger.warning(f"[CVE] NVD API error: {code}")
         except Exception as e:
             logger.error(f"[CVE] NVD API request failed: {e}")
 
@@ -265,11 +278,10 @@ class CVELookup:
             "resultsPerPage": 20,
         }
 
-        # Calculate date range
-        pub_start = (datetime.now() - timedelta(days=365 * self.max_age_years)).strftime("%Y-%m-%dT00:00:00.000")
-        pub_end = datetime.now().strftime("%Y-%m-%dT23:59:59.999")
-        params["pubStartDate"] = pub_start
-        params["pubEndDate"] = pub_end
+        # NO pubStartDate/pubEndDate: NVD API 2.0 REJECTS any publish-date range > 120 days with a
+        # 404 (the old 2-year window silently broke every lookup). For a CPE/keyword match we want
+        # ALL matching CVEs — a 2019 CVE for the detected version is still valid — sorted by CVSS
+        # below and capped to the top 10, so a recency filter is both wrong and self-defeating here.
 
         # Try CPE-based search first (more accurate)
         cpe_prefix = TECH_CPE_MAP.get(tech_lower)
