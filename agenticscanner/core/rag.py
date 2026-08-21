@@ -334,7 +334,15 @@ class RAGSystem:
         
         if collection not in self._collections:
             return []
-        
+
+        # Querying an EMPTY collection throws a chroma "hnsw segment reader: Nothing found on disk"
+        # error — skip it quietly (common early in a scan before cve/exploits/tools are seeded).
+        try:
+            if self._collections[collection].count() == 0:
+                return []
+        except Exception:
+            pass
+
         try:
             results = self._collections[collection].query(
                 query_texts=[question],
@@ -364,67 +372,152 @@ class RAGSystem:
                 results[name] = docs
         return results
 
-    def get_context_for_target(self, target: str, technologies: list[str]) -> str:
-        """Generate RAG context for the AI agent based on target and tech stack.
-        
-        This is the main method called during scan to enrich AI's knowledge.
-        """
+    # vuln category (often a terse acronym) -> a descriptive query that embeds well against the corpus
+    _CAT_QUERY = {
+        "sqli": "SQL injection exploitation dump database union blind",
+        "xss": "cross-site scripting XSS payload context breakout exploitation",
+        "ssrf": "server-side request forgery SSRF cloud metadata internal exploitation",
+        "xxe": "XML external entity XXE injection file read out-of-band exploitation",
+        "ssti": "server-side template injection SSTI Jinja FreeMarker RCE exploitation",
+        "rce": "remote code execution reverse shell command injection exploitation",
+        "command_injection": "OS command injection reverse shell separators exploitation",
+        "lfi": "local file inclusion path traversal log poisoning php filter exploitation",
+        "path_traversal": "directory path traversal file read exploitation",
+        "idor": "insecure direct object reference broken access control exploitation",
+        "auth": "authentication bypass password reset session exploitation",
+        "jwt": "JWT attack alg none weak HMAC secret jku kid forgery",
+        "deserialization": "insecure deserialization gadget chain ysoserial phpggc ViewState RCE",
+        "host_header_injection": "host header injection password reset web cache poisoning",
+        "web_cache_poisoning": "web cache poisoning unkeyed header reflection exploitation",
+        "http_parameter_pollution": "HTTP parameter pollution filter bypass",
+        "xml_injection": "XML injection markup exploitation",
+        "crlf": "CRLF HTTP response header injection exploitation",
+        "open_redirect": "open redirect bypass exploitation",
+        "ldap_injection": "LDAP injection filter exploitation",
+        "xpath_injection": "XPath injection exploitation",
+        "ssi": "server-side includes SSI injection exploitation",
+        "mail_header_injection": "email SMTP header injection exploitation",
+        "vulnerable_library": "vulnerable JavaScript library known CVE exploitation",
+    }
+
+    # phase -> a methodology query that matches what the agent should be doing in that phase
+    _PHASE_QUERY = {
+        "recon": "reconnaissance enumeration methodology open ports services",
+        "discovery": "content discovery hidden endpoints attack surface enumeration",
+        "exploitation": "exploitation technique payload proof of impact",
+        "post_exploit": "privilege escalation post exploitation pivoting active directory lateral movement",
+        "post-exploit": "privilege escalation post exploitation pivoting active directory lateral movement",
+        "reporting": "",
+    }
+
+    def retrieve(self, *, phase: str = "", findings=None, technologies=None, action: str = "",
+                 last_error: str = "", target: str = "", extra: str = "",
+                 budget_chars: int = 1600) -> str:
+        """The unified, MULTI-SCENARIO retrieval used during a scan. It assembles prioritized queries
+        from every signal available — the confirmed findings (what to exploit next), the current
+        phase (recon/exploit/post-exploit methodology), the detected tech stack (CVEs + techniques),
+        the tool being used (tips / output interpretation), an error/WAF condition (bypass/evasion),
+        past scans, plus any free-text `extra` — runs them across all collections, de-duplicates,
+        ranks by relevance (embedding distance) boosted by scenario priority, and returns a block
+        capped at `budget_chars` so it NEVER floods the prompt regardless of corpus size."""
         if not self._initialized:
             self.initialize()
         if not self._initialized:
             return ""
-        
-        context_parts = []
-        
-        # 1. Search for CVEs related to detected technologies
-        for tech in technologies[:5]:  # Limit to top 5 techs
-            cve_results = self.query(
-                f"vulnerability exploit {tech}",
-                collection="cve",
-                n_results=3,
-            )
-            if cve_results:
-                context_parts.append(f"Known vulnerabilities for {tech}:")
-                for r in cve_results:
-                    if r["distance"] < 1.5:  # Only relevant results
-                        context_parts.append(f"  - {r['text'][:200]}")
-        
-        # 2. Search for relevant exploit techniques
-        for tech in technologies[:3]:
-            exploit_results = self.query(
-                f"exploit technique {tech}",
-                collection="exploits",
-                n_results=3,
-            )
-            if exploit_results:
-                for r in exploit_results:
-                    if r["distance"] < 1.5:
-                        context_parts.append(f"  Technique: {r['text'][:200]}")
-        
-        # 3. Past scan results for similar targets
-        scan_results = self.query(
-            f"scan findings {target}",
-            collection="scan_results",
-            n_results=3,
-        )
-        if scan_results:
-            context_parts.append("Similar past findings:")
-            for r in scan_results:
-                if r["distance"] < 1.5:
-                    context_parts.append(f"  - {r['text'][:150]}")
+        findings = findings or []
+        technologies = technologies or []
+        plans = []  # (query, collection, priority_weight)
 
-        # 4. Ingested methodology / writeups relevant to the detected stack (rag-ingest corpus)
-        meth = self.query((" ".join(technologies[:4]) + " web exploitation methodology").strip(),
-                          collection="methodology", n_results=4)
-        picked = [r for r in (meth or []) if r["distance"] < 1.5][:3]
-        if picked:
-            context_parts.append("Methodology / writeups:")
-            for r in picked:
-                context_parts.append(f"  - {r['text'][:220]}")
+        # 1) finding-driven (highest value): each distinct confirmed vuln class -> how to exploit it
+        seen_cat = set()
+        for f in list(findings)[-8:]:
+            cat = (getattr(f, "category", None) or (f.get("category", "") if isinstance(f, dict) else "")).lower()
+            if cat and cat not in seen_cat:
+                seen_cat.add(cat)
+                q = self._CAT_QUERY.get(cat, f"{cat} exploitation technique bypass")
+                plans.append((q, "methodology", 3.0))
+                plans.append((q, "exploits", 2.5))
+        # 2) phase-driven methodology
+        pq = self._PHASE_QUERY.get((phase or "").lower(), "")
+        if pq:
+            plans.append((pq, "methodology", 2.0))
+        # 3) tech-stack-driven CVEs + techniques
+        for t in technologies[:5]:
+            plans.append((f"vulnerability exploit {t}", "cve", 2.0))
+            plans.append((f"attack technique {t}", "methodology", 1.0))
+        # 4) tool/action-driven: how to use it / interpret its output
+        if action:
+            plans.append((f"{action} usage tips flags output interpretation", "tools", 1.5))
+            plans.append((f"{action} technique", "methodology", 1.0))
+        # 5) error / WAF / stuck-driven: bypass + evasion knowledge
+        le = (last_error or "").lower()
+        if any(k in le for k in ("waf", "block", "403", "forbidden", "filter", "denied", "captcha", "rate limit")):
+            plans.append(("WAF filter bypass evasion encoding obfuscation payload", "methodology", 2.5))
+        # 6) free-text extra (caller-supplied focus)
+        if extra:
+            plans.append((extra, "methodology", 2.0))
+            plans.append((extra, "exploits", 1.5))
+        # 7) past scans for this target
+        if target:
+            plans.append((f"scan findings {target}", "scan_results", 1.0))
 
-        if context_parts:
-            return "RAG KNOWLEDGE:\n" + "\n".join(context_parts)
-        return ""
+        hits, seen_txt = [], set()
+        for q, coll, w in plans:
+            for r in self.query(q, collection=coll, n_results=3):
+                if r["distance"] > 1.5:
+                    continue
+                key = r["text"][:90]
+                if key in seen_txt:
+                    continue
+                seen_txt.add(key)
+                # relevance = distance minus a priority boost (lower is better)
+                hits.append((r["distance"] - 0.18 * w, coll, r["text"]))
+        hits.sort(key=lambda x: x[0])
+
+        out, used = [], 0
+        for _score, coll, txt in hits:
+            snip = " ".join((txt or "").split())[:280]
+            if used + len(snip) > budget_chars:
+                break
+            out.append(f"  [{coll}] {snip}")
+            used += len(snip)
+        return ("RAG KNOWLEDGE (retrieved for this scan context):\n" + "\n".join(out)) if out else ""
+
+    def retrieve_for(self, topic: str, n: int = 4, budget_chars: int = 1000,
+                     collections=("methodology", "exploits")) -> str:
+        """Targeted single-topic retrieval (for the exploit-writer, the supervisor, a specific
+        question). Returns the most relevant snippets across the given collections, deduped + capped."""
+        if not self._initialized:
+            self.initialize()
+        if not self._initialized or not topic:
+            return ""
+        # expand a leading vuln-category acronym (e.g. "ssti ...") so it embeds against the corpus
+        first = topic.split()[0].lower() if topic.split() else ""
+        if first in self._CAT_QUERY:
+            topic = self._CAT_QUERY[first] + " " + topic
+        hits, seen = [], set()
+        for coll in collections:
+            for r in self.query(topic, collection=coll, n_results=n):
+                if r["distance"] > 1.6:
+                    continue
+                k = r["text"][:90]
+                if k in seen:
+                    continue
+                seen.add(k)
+                hits.append((r["distance"], r["text"]))
+        hits.sort(key=lambda x: x[0])
+        out, used = [], 0
+        for _d, txt in hits:
+            s = " ".join((txt or "").split())[:320]
+            if used + len(s) > budget_chars:
+                break
+            out.append(f"- {s}")
+            used += len(s)
+        return "\n".join(out)
+
+    def get_context_for_target(self, target: str, technologies: list[str]) -> str:
+        """Backward-compatible wrapper — delegates to the unified multi-scenario retrieve()."""
+        return self.retrieve(technologies=technologies, target=target)
 
     def learn_from_scan(self, target: str, findings: list[dict], 
                         technologies: list[str], successful_tools: list[str]):
