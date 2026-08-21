@@ -1395,13 +1395,24 @@ class ActiveAuditor:
                     0.5, verified=False)]
         return []
 
-    async def correlate_oast(self, wait_s: float = 4.0) -> list[WebFinding]:
-        """Check the OAST server once for all injected tokens (Collaborator pattern)."""
+    async def correlate_oast(self, wait_s: float = 4.0, budget_s: float = 12.0) -> list[WebFinding]:
+        """Check the OAST server for all injected tokens (Collaborator pattern). Each check may be a
+        network/SSH round-trip to the collaborator, so with many pending tokens and a slow OOB this
+        loop can stall — bound it with a wall-clock budget so a slow collaborator degrades OAST
+        coverage gracefully instead of hanging the whole scan (the deterministic findings are already
+        computed by the time we get here)."""
         if not self._oast_pending or not self.oob or not hasattr(self.oob, "check"):
             return []
+        import time as _time
         await asyncio.sleep(wait_s)
         hits = []
+        deadline = _time.monotonic() + budget_s
         for token, finding in self._oast_pending:
+            if _time.monotonic() > deadline:
+                logger.warning("[web_audit] OAST correlation hit its %ss budget with %d tokens left "
+                               "unchecked (slow collaborator) — returning what we have.", budget_s,
+                               len(self._oast_pending) - len(hits))
+                break
             try:
                 if self.oob.check(token):
                     hits.append(finding)
