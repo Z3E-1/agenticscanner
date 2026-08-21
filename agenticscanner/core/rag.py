@@ -6,6 +6,7 @@ Stores CVE data, exploit techniques, scan results for intelligent retrieval.
 import json
 import logging
 import os
+import re
 import hashlib
 from datetime import datetime
 from pathlib import Path
@@ -118,6 +119,11 @@ class RAGSystem:
                 name="tool_knowledge",
                 embedding_function=self._embed_fn,
                 metadata={"description": "Tool usage patterns and tips"},
+            )
+            self._collections["methodology"] = self._client.get_or_create_collection(
+                name="methodology",
+                embedding_function=self._embed_fn,
+                metadata={"description": "Ingested pentest methodology / writeups / advisories"},
             )
             
             self._initialized = True
@@ -235,6 +241,81 @@ class RAGSystem:
             }],
         )
 
+    # ── external knowledge ingestion (grow the KB beyond the hardcoded seed) ─────────────────
+    @staticmethod
+    def _chunk_text(text: str, size: int = 900, overlap: int = 120) -> list[str]:
+        text = re.sub(r"\s+", " ", text or "").strip()
+        out, i = [], 0
+        while i < len(text):
+            out.append(text[i:i + size])
+            i += max(1, size - overlap)
+        return [c for c in out if len(c) > 40]
+
+    @staticmethod
+    def _html_to_text(raw: str) -> str:
+        import html as _h
+        raw = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw or "")
+        raw = re.sub(r"(?s)<[^>]+>", " ", raw)
+        return _h.unescape(raw)
+
+    def ingest_document(self, text: str, source: str = "manual", title: str = "",
+                        collection: str = "methodology", metadata: dict = None) -> int:
+        """Chunk + embed arbitrary knowledge (pentest methodology, PortSwigger/OSCP notes, advisories,
+        exploit writeups) into RAG so the agent retrieves it during scans. Returns #chunks stored.
+        This is the path to GROW the knowledge base beyond the small hardcoded seed."""
+        if not self._initialized:
+            self.initialize()
+        if not self._initialized:
+            return 0
+        coll = self._collections.get(collection)
+        if coll is None:
+            coll = self._client.get_or_create_collection(
+                name=collection, embedding_function=self._embed_fn,
+                metadata={"description": "ingested knowledge"})
+            self._collections[collection] = coll
+        chunks = self._chunk_text(text)
+        if not chunks:
+            return 0
+        base = hashlib.md5((source + "|" + title).encode("utf-8", "replace")).hexdigest()[:10]
+        ids = [f"doc_{base}_{i}" for i in range(len(chunks))]
+        metas = [{"source": source[:200], "title": title[:120], "chunk": i, **(metadata or {})}
+                 for i in range(len(chunks))]
+        # upsert in modest batches so a huge document doesn't blow the embedder call
+        for s in range(0, len(chunks), 64):
+            coll.upsert(ids=ids[s:s + 64], documents=chunks[s:s + 64], metadatas=metas[s:s + 64])
+        logger.info(f"[RAG] ingested {len(chunks)} chunks from {source[:80]} into '{collection}'")
+        return len(chunks)
+
+    def ingest_path(self, path: str, collection: str = "methodology") -> int:
+        """Ingest a file, or every .md/.txt/.html/.json under a directory, into RAG."""
+        p = Path(path)
+        if p.is_dir():
+            total = 0
+            for f in sorted(p.rglob("*")):
+                if f.is_file() and f.suffix.lower() in (".md", ".txt", ".html", ".htm", ".json", ".rst"):
+                    total += self.ingest_path(str(f), collection)
+            return total
+        try:
+            raw = p.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            logger.warning(f"[RAG] cannot read {path}: {e}")
+            return 0
+        if p.suffix.lower() in (".html", ".htm"):
+            raw = self._html_to_text(raw)
+        return self.ingest_document(raw, source=str(p), title=p.stem, collection=collection)
+
+    def ingest_url(self, url: str, collection: str = "methodology") -> int:
+        """Fetch a URL, strip HTML, and ingest its text into RAG."""
+        try:
+            import httpx
+            r = httpx.get(url, timeout=25, follow_redirects=True,
+                          headers={"User-Agent": "Mozilla/5.0 (AgenticScanner RAG ingest)"})
+            raw = r.text
+        except Exception as e:
+            logger.warning(f"[RAG] ingest_url failed for {url}: {e}")
+            return 0
+        return self.ingest_document(self._html_to_text(raw), source=url, title=url, collection=collection)
+
     def query(self, question: str, collection: str = "cve", n_results: int = 5) -> list[dict]:
         """Query a collection for relevant knowledge.
         
@@ -331,7 +412,16 @@ class RAGSystem:
             for r in scan_results:
                 if r["distance"] < 1.5:
                     context_parts.append(f"  - {r['text'][:150]}")
-        
+
+        # 4. Ingested methodology / writeups relevant to the detected stack (rag-ingest corpus)
+        meth = self.query((" ".join(technologies[:4]) + " web exploitation methodology").strip(),
+                          collection="methodology", n_results=4)
+        picked = [r for r in (meth or []) if r["distance"] < 1.5][:3]
+        if picked:
+            context_parts.append("Methodology / writeups:")
+            for r in picked:
+                context_parts.append(f"  - {r['text'][:220]}")
+
         if context_parts:
             return "RAG KNOWLEDGE:\n" + "\n".join(context_parts)
         return ""
