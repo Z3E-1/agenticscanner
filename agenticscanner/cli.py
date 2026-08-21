@@ -1067,12 +1067,12 @@ def rag_ingest(
     console.print(f"[bold green]Ingested {total} chunks. Collection '{collection}' now holds {cnt} documents.[/bold green]")
 
 
-# Curated, high-value security knowledge corpora (public GitHub repos of markdown).
+# Curated, high-value security knowledge corpora (public GitHub repos of markdown) — owner/repo.
 _RAG_SOURCES = {
-    "hacktricks": "https://github.com/HackTricks-wiki/hacktricks.git",
-    "payloads": "https://github.com/swisskyrepo/PayloadsAllTheThings.git",
-    "owasp-cheatsheets": "https://github.com/OWASP/CheatSheetSeries.git",
-    "owasp-wstg": "https://github.com/OWASP/wstg.git",
+    "hacktricks": "HackTricks-wiki/hacktricks",
+    "payloads": "swisskyrepo/PayloadsAllTheThings",
+    "owasp-cheatsheets": "OWASP/CheatSheetSeries",
+    "owasp-wstg": "OWASP/wstg",
 }
 
 
@@ -1080,15 +1080,16 @@ _RAG_SOURCES = {
 def rag_fetch(
     sources: list[str] = typer.Argument(None, help=f"Corpora to fetch: {' '.join(_RAG_SOURCES)} (default: all)"),
     max_files: int = typer.Option(1500, "--max-files", help="Max markdown files per source (CPU embedding is slow)"),
-    cache_dir: str = typer.Option("./rag_corpus", "--cache", help="Where to git-clone the repos"),
 ):
     """Download curated security knowledge (HackTricks, PayloadsAllTheThings, OWASP CheatSheets/WSTG)
-    and ingest it into RAG — 'download, load, run' in one command. The agent then retrieves this
-    methodology during scans. NOTE: embedding runs on CPU, so a large corpus takes a while; use
-    --max-files to bound it, or pass a single source (e.g. `rag-fetch hacktricks`).
+    and ingest its markdown into RAG — 'download, load, run' in one command. Uses the GitHub tarball
+    (NOT git clone) so Windows-invalid filenames in these repos can't break the checkout; only .md
+    files are read (in memory) and embedded. NOTE: embedding is CPU-bound — bound it with --max-files
+    or fetch one source (e.g. `rag-fetch hacktricks --max-files 500`).
     """
-    import subprocess
-    from pathlib import Path as _P
+    import io
+    import tarfile
+    import httpx
     from agenticscanner.core.rag import RAGSystem
     picks = sources or list(_RAG_SOURCES.keys())
     rag = RAGSystem()
@@ -1096,27 +1097,41 @@ def rag_fetch(
     if not getattr(rag, "_initialized", False):
         console.print("[red]RAG unavailable — install chromadb + sentence-transformers (or set RAG_EMBEDDER=cpu).[/red]")
         raise typer.Exit(1)
-    cache = _P(cache_dir)
-    cache.mkdir(parents=True, exist_ok=True)
     total = 0
     for s in picks:
         repo = _RAG_SOURCES.get(s)
         if not repo:
             console.print(f"[yellow]unknown source '{s}' — known: {', '.join(_RAG_SOURCES)}[/yellow]")
             continue
-        dest = cache / s
-        if not dest.exists():
-            console.print(f"[cyan]git clone --depth 1 {s} ...[/cyan]")
-            r = subprocess.run(["git", "clone", "--depth", "1", repo, str(dest)],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
-                console.print(f"[red]clone failed for {s}: {(r.stderr or '')[-200:]}[/red]")
-                continue
-        mds = sorted(dest.rglob("*.md"))[:max_files]
+        data = None
+        for branch in ("master", "main"):
+            try:
+                console.print(f"[cyan]{s}: downloading {branch} tarball...[/cyan]")
+                r = httpx.get(f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{branch}",
+                              timeout=300.0, follow_redirects=True)
+                if r.status_code == 200:
+                    data = r.content
+                    break
+            except Exception as e:
+                console.print(f"[yellow]  {branch} download failed: {type(e).__name__}[/yellow]")
+        if not data:
+            console.print(f"[red]{s}: could not download tarball[/red]")
+            continue
+        try:
+            tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+            mds = [m for m in tf.getmembers() if m.isfile() and m.name.lower().endswith(".md")][:max_files]
+        except Exception as e:
+            console.print(f"[red]{s}: bad archive: {e}[/red]")
+            continue
         console.print(f"[cyan]{s}: ingesting {len(mds)} markdown files (embedding on CPU — be patient)...[/cyan]")
         n = 0
-        for i, f in enumerate(mds):
-            n += rag.ingest_path(str(f), collection="methodology")
+        for i, m in enumerate(mds):
+            try:
+                text = tf.extractfile(m).read().decode("utf-8", "replace")
+            except Exception:
+                continue
+            n += rag.ingest_document(text, source=f"{repo}/{m.name}",
+                                     title=m.name.split("/")[-1], collection="methodology")
             if (i + 1) % 100 == 0:
                 console.print(f"  {i + 1}/{len(mds)} files -> {n} chunks so far")
         console.print(f"[green]{s}: +{n} chunks from {len(mds)} files[/green]")
