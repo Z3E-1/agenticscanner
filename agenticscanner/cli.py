@@ -1037,6 +1037,36 @@ def bounty(
 # SCOPE - Scope resolution
 # ═══════════════════════════════════════════════════════════════
 
+@app.command(name="rag-ingest")
+def rag_ingest(
+    sources: list[str] = typer.Argument(..., help="Files, directories, or URLs to ingest into RAG"),
+    collection: str = typer.Option("methodology", "--collection", "-c", help="RAG collection to store into"),
+):
+    """Ingest external knowledge into the RAG knowledge base so the agent retrieves it during scans.
+
+    Feed it pentest methodology, PortSwigger/OSCP notes, advisories or exploit writeups — files,
+    whole directories (.md/.txt/.html/.json), or URLs. This grows the KB beyond the hardcoded seed.
+
+    Examples:\n
+      agenticscanner rag-ingest ./docs/methodology/\n
+      agenticscanner rag-ingest notes.md https://portswigger.net/web-security/ssrf
+    """
+    from agenticscanner.core.rag import RAGSystem
+    rag = RAGSystem()
+    rag.initialize()
+    if not getattr(rag, "_initialized", False):
+        console.print("[red]RAG unavailable — install chromadb + sentence-transformers (or set RAG_EMBEDDER=cpu).[/red]")
+        raise typer.Exit(1)
+    total = 0
+    for src in sources:
+        n = rag.ingest_url(src, collection=collection) if src.startswith(("http://", "https://")) \
+            else rag.ingest_path(src, collection=collection)
+        console.print(f"  [green]+{n}[/green] chunks from [cyan]{src}[/cyan]")
+        total += n
+    cnt = rag._collections[collection].count() if collection in rag._collections else 0
+    console.print(f"[bold green]Ingested {total} chunks. Collection '{collection}' now holds {cnt} documents.[/bold green]")
+
+
 @app.command()
 def scope(
     targets: list[str] = typer.Argument(..., help="Targets to resolve (wildcards, domains, files)"),
