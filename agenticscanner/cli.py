@@ -42,6 +42,14 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(errors="replace")
     except Exception:
         pass
+# Load .env for EVERY CLI command up front. Without this, commands that don't import the
+# engine/config (rag-fetch, rag-ingest) ignored .env settings like RAG_EMBEDDER=cpu — so
+# rag-fetch wasted minutes probing an unreachable Ollama embedder before falling back to CPU.
+try:
+    from dotenv import load_dotenv as _load_dotenv
+    _load_dotenv()
+except Exception:
+    pass
 # #17: silence chromadb/posthog telemetry so it does not throw an atexit traceback on shutdown.
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 os.environ.setdefault("CHROMA_TELEMETRY_IMPL", "none")
