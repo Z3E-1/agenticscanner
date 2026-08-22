@@ -85,21 +85,29 @@ class RAGSystem:
                 )
             
             # #16: pick the embedder. On a GPU-constrained box the Ollama embedder competes
-            # with the worker model and times out, so allow forcing the CPU embedder via
-            # RAG_EMBEDDER=sentence-transformers (or cpu/st); default tries Ollama then falls back.
+            # CONSISTENCY IS CRITICAL: query embeddings MUST use the same model as the stored doc
+            # embeddings, or retrieval returns cross-vector-space GARBAGE (observed: distance ~450
+            # and wrong docs when docs were mpnet but a query fell back to Ollama). So the DEFAULT
+            # is now the deterministic CPU sentence-transformers embedder (all-mpnet-base-v2): it is
+            # always installed, never depends on whether a given code path loaded .env, and doesn't
+            # fight the worker LLM for the 4GB GPU. Ollama is used ONLY when explicitly requested
+            # (RAG_EMBEDDER=ollama) and reachable.
             import os
             prefer = os.getenv("RAG_EMBEDDER", "").lower().strip()
-            if prefer in ("sentence-transformers", "sentence_transformers", "st", "cpu"):
-                st = SentenceTransformerEmbeddingFunction()
-                self._embed_fn = st if st.is_available() else OllamaEmbeddingFunction(
-                    model=self.embedding_model, base_url=self.ollama_base_url)
-                if st.is_available():
-                    logger.info("[RAG] Using sentence-transformers (CPU) per RAG_EMBEDDER")
-            else:
+            if prefer == "ollama":
                 self._embed_fn = OllamaEmbeddingFunction(
-                    model=self.embedding_model,
-                    base_url=self.ollama_base_url,
-                )
+                    model=self.embedding_model, base_url=self.ollama_base_url)
+            else:
+                st = SentenceTransformerEmbeddingFunction()
+                if st.is_available():
+                    self._embed_fn = st
+                    logger.info("[RAG] Using sentence-transformers (all-mpnet-base-v2, CPU) — "
+                                "deterministic embedder consistent across ingest + query")
+                else:
+                    logger.warning("[RAG] sentence-transformers unavailable — falling back to Ollama "
+                                   "embeddings; ensure the SAME embedder is used for ingest AND query")
+                    self._embed_fn = OllamaEmbeddingFunction(
+                        model=self.embedding_model, base_url=self.ollama_base_url)
 
             # Probe with a REALISTIC-length doc (not "test") so a setup that will time out on
             # real documents falls back to the CPU embedder NOW instead of failing every call
