@@ -13,3 +13,4 @@ dist/
 rag_db_test/
 memory/
 rag_db/
+rag_corpus/

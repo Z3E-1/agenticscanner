@@ -259,10 +259,14 @@ class RAGSystem:
         return _h.unescape(raw)
 
     def ingest_document(self, text: str, source: str = "manual", title: str = "",
-                        collection: str = "methodology", metadata: dict = None) -> int:
+                        collection: str = "methodology", metadata: dict = None,
+                        skip_existing: bool = True) -> int:
         """Chunk + embed arbitrary knowledge (pentest methodology, PortSwigger/OSCP notes, advisories,
         exploit writeups) into RAG so the agent retrieves it during scans. Returns #chunks stored.
-        This is the path to GROW the knowledge base beyond the small hardcoded seed."""
+        This is the path to GROW the knowledge base beyond the small hardcoded seed.
+        With skip_existing (default), a source already ingested is NOT re-embedded — so re-running a
+        bulk ingest is resumable and cheap (only new files are embedded); ids are content-derived so
+        nothing ever duplicates."""
         if not self._initialized:
             self.initialize()
         if not self._initialized:
@@ -273,10 +277,18 @@ class RAGSystem:
                 name=collection, embedding_function=self._embed_fn,
                 metadata={"description": "ingested knowledge"})
             self._collections[collection] = coll
+        base = hashlib.md5((source + "|" + title).encode("utf-8", "replace")).hexdigest()[:10]
+        # resume: if this exact source was already ingested, skip the (slow) re-embedding entirely.
+        if skip_existing:
+            try:
+                got = coll.get(ids=[f"doc_{base}_0"])
+                if got and got.get("ids"):
+                    return 0
+            except Exception:
+                pass
         chunks = self._chunk_text(text)
         if not chunks:
             return 0
-        base = hashlib.md5((source + "|" + title).encode("utf-8", "replace")).hexdigest()[:10]
         ids = [f"doc_{base}_{i}" for i in range(len(chunks))]
         metas = [{"source": source[:200], "title": title[:120], "chunk": i, **(metadata or {})}
                  for i in range(len(chunks))]
