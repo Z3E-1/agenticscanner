@@ -25,10 +25,16 @@ class RAGSystem:
 
     def __init__(
         self,
-        persist_dir: str = "./rag_db",
+        persist_dir: Optional[str] = None,
         embedding_model: str = "nomic-embed-text",
         ollama_base_url: str = "http://localhost:11434",
     ):
+        # Canonical, cwd-INDEPENDENT location. Anchored at the repo root (this rag.py is an
+        # editable install pointing at the main source tree), overridable via RAG_DB_PATH.
+        # Was "./rag_db" (relative to cwd) — which silently gave a DIFFERENT knowledge base
+        # depending on whether a scan launched from the main checkout or a git worktree.
+        if not persist_dir:
+            persist_dir = os.getenv("RAG_DB_PATH") or str(Path(__file__).resolve().parents[2] / "rag_db")
         self.persist_dir = Path(persist_dir)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
         self.embedding_model = embedding_model
@@ -52,11 +58,26 @@ class RAGSystem:
                     settings=Settings(anonymized_telemetry=False),
                 )
             except BaseException as db_err:
-                # ChromaDB Rust bindings can panic with corrupted SQLite DB
-                # (pyo3_runtime.PanicException inherits from BaseException)
-                logger.warning(f"[RAG] Database corrupted, recreating: {db_err}")
-                import shutil
-                shutil.rmtree(self.persist_dir, ignore_errors=True)
+                # ChromaDB Rust bindings can panic with a corrupted/locked SQLite DB
+                # (pyo3_runtime.PanicException inherits from BaseException). A transient open
+                # failure (partial write, an interrupted rag-fetch, a git/worktree op touching
+                # the store) must NEVER nuke the whole knowledge base — that silently wiped the
+                # entire ingested corpus. MOVE it aside (recoverable) instead of deleting, and
+                # log loudly so a re-ingest is obvious.
+                backup = self.persist_dir.with_name(
+                    self.persist_dir.name + ".corrupt-" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+                logger.error(f"[RAG] Could NOT open the knowledge base ({db_err}). Moving it aside to "
+                             f"'{backup}' and starting EMPTY — re-ingest your corpus (rag-fetch / rag-ingest). "
+                             f"Nothing was deleted; the old store is recoverable at that path.")
+                try:
+                    if self.persist_dir.exists():
+                        self.persist_dir.rename(backup)
+                except Exception as mv_err:
+                    # Leave the existing data intact rather than deleting it; let RAG degrade to
+                    # unavailable (the outer handler sets _initialized=False) — data safety wins.
+                    logger.error(f"[RAG] Could not move the corrupt store aside ({mv_err}); leaving it "
+                                 f"in place and disabling RAG so no data is lost.")
+                    raise
                 self.persist_dir.mkdir(parents=True, exist_ok=True)
                 self._client = chromadb.PersistentClient(
                     path=str(self.persist_dir),
