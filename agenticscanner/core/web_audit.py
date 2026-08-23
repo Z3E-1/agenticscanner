@@ -841,6 +841,18 @@ _XML_ERRORS = re.compile(r"not well-formed|XML parsing error|SAXParse|xmlParseEn
                          r"error on line \d+ at column|junk after document element", re.IGNORECASE)
 _SSRF_META = re.compile(r"ami-id|instance-id|iam/security-credentials|placement/availability|"
                         r"computeMetadata|\"project(?:Id)?\"|meta-data/hostname", re.IGNORECASE)
+# NoSQL (Mongo/Couch/Redis/etc.) parser/driver errors — distinct from _SQL_ERRORS so a Mongo app
+# isn't mislabelled as SQL injection.
+_NOSQL_ERRORS = re.compile(
+    r"MongoError|MongoServerError|BSONError|CastError|E11000|"
+    r"\$where|\$regex|\$gt\b|com\.mongodb|mongoose|"
+    r"CouchDB|couchbase|redis\.exceptions|WRONGTYPE|"
+    r"unexpected token.*JSON|SyntaxError:.*JSON\.parse|"
+    r"Cannot read propert(?:y|ies).* of (?:null|undefined)", re.IGNORECASE)
+# form-field names that indicate an anti-CSRF token is present on a POST form.
+_CSRF_TOKEN_FIELD = re.compile(
+    r"csrf|xsrf|_token\b|authenticity_token|__requestverificationtoken|nonce|anti.?forgery|"
+    r"csrfmiddlewaretoken|_csrf|form_key|synchronizer", re.IGNORECASE)
 # XXE in-band proof: a local file read via an external entity that surfaces in the response.
 _XXE_FILE_RE = re.compile(r"root:.*?:0:0:|daemon:.*?:/usr/sbin|\[fonts\]|\[extensions\]|"
                           r"for 16-bit app support|\[boot loader\]", re.IGNORECASE)
@@ -870,6 +882,7 @@ class ActiveAuditor:
         self._xxe_seen: set = set()       # XXE/host-header/cache are per-ENDPOINT — run once per URL
         self._hosthdr_seen: set = set()
         self._cache_seen: set = set()
+        self._csrf_seen: set = set()      # CSRF is per-FORM — evaluate a POST form once
 
     def _canary(self) -> str:
         self._n += 1
@@ -1420,13 +1433,80 @@ class ActiveAuditor:
                 pass
         return hits
 
+    # -- NoSQL injection: error → boolean differential -----------------------
+    async def _nosql(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
+        """NoSQL (Mongo/Couch/…) injection via value mutation: a NoSQL parser error, or a
+        boolean differential between an always-true and always-false operator injection."""
+        if ip.kind not in self.HEAVY_KINDS or not base.status:
+            return []
+        base_has_err = bool(_NOSQL_ERRORS.search(base.text))
+        base_sig = _volatile_stripped_len(base.text)
+        # error-based: characters that break a NoSQL query/JSON operator context.
+        for ch in ("'", '"', "\\", "{", "[", "');", '"}]'):
+            r = await self.client.send(ip.mutate(ip.original + ch))
+            if r.status and not base_has_err and _NOSQL_ERRORS.search(r.text) and not _SQL_ERRORS.search(r.text):
+                m = _NOSQL_ERRORS.search(r.text)
+                return [WebFinding("nosql_injection", "high", ip.base.url, ip.name,
+                        f"error-based: appending {ch!r} produced a NoSQL/driver error: "
+                        f"'{m.group(0)[:90]}'.", "nosql-error", 0.85, verified=True)]
+        # boolean-based: string-context operator injection (works even with no error surfaced).
+        if base_sig > 200:
+            for t_suf, f_suf in (("' || '1'=='1", "' || '1'=='2"),
+                                 ('" || "1"=="1', '" || "1"=="2'),
+                                 ("'||'1'=='1'||'", "'||'1'=='2'||'")):
+                rt = await self.client.send(ip.mutate(ip.original + t_suf))
+                rf = await self.client.send(ip.mutate(ip.original + f_suf))
+                if not (rt.status and rf.status) or rt.status in _BLOCK_STATUS:
+                    continue
+                st, sf = _volatile_stripped_len(rt.text), _volatile_stripped_len(rf.text)
+                if (rt.status == base.status and _close(st, base_sig)
+                        and not _close(st, sf) and abs(st - sf) > max(48, 0.03 * max(st, sf, 1))):
+                    return [WebFinding("nosql_injection", "high", ip.base.url, ip.name,
+                            f"boolean-diff: TRUE({t_suf})~baseline(sig={st}~{base_sig}) but "
+                            f"FALSE({f_suf}) differs (sig={sf}) — NoSQL operator injection.",
+                            "nosql-boolean", 0.8, verified=True)]
+        return []
+
+    # -- CSRF: state-changing POST form with no anti-CSRF token --------------
+    async def _csrf(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
+        """A state-changing POST form that carries NO anti-CSRF token is CSRF-prone. Evaluated once
+        per form; reported tentative (verified=False) unless the app also sets a session cookie
+        without SameSite protection (which makes cross-site submission actually work)."""
+        b = ip.base
+        if b.method != "POST" or b.content_type != "form" or not b.body:
+            return []
+        key = (b.url, b.method)
+        if key in self._csrf_seen:
+            return []
+        self._csrf_seen.add(key)
+        # does ANY field on this form look like an anti-CSRF token?
+        fields = [k for k, _ in _url.parse_qsl(b.body, keep_blank_values=True)]
+        if any(_CSRF_TOKEN_FIELD.search(f or "") for f in fields):
+            return []
+        # a custom-header requirement (X-Requested-With / X-CSRF-*) also mitigates simple CSRF.
+        if any(h.lower() in ("x-requested-with", "x-csrf-token", "x-xsrf-token") for h in (b.headers or {})):
+            return []
+        # SameSite hardening on the session cookie downgrades the risk from real to tentative.
+        setck = (base.headers.get("Set-Cookie", "") if base.headers else "")
+        cookie_was_set = bool(getattr(base, "chain_set_cookie", False)) or bool(setck)
+        samesite_hardened = re.search(r"samesite\s*=\s*(strict|lax)", setck or "", re.I)
+        if cookie_was_set and not samesite_hardened:
+            return [WebFinding("csrf", "medium", b.url, ",".join(fields[:6]),
+                    "state-changing POST form has no anti-CSRF token and the session cookie is set "
+                    "without SameSite=Strict/Lax — cross-site forged submission is likely.",
+                    "missing-csrf-token", 0.7, verified=False)]
+        return [WebFinding("csrf", "low", b.url, ",".join(fields[:6]),
+                "state-changing POST form has no visible anti-CSRF token field (confirm the session "
+                "cookie's SameSite and any header/origin checks before exploiting).",
+                "missing-csrf-token", 0.5, verified=False)]
+
     async def audit_point(self, ip: InsertionPoint) -> list[WebFinding]:
         base = await self.client.send(ip.base)
         found: list[WebFinding] = []
-        for check in (self._sqli, self._xss, self._lfi, self._ssti, self._cmdi,
+        for check in (self._sqli, self._nosql, self._xss, self._lfi, self._ssti, self._cmdi,
                       self._code_injection, self._open_redirect, self._crlf, self._ssrf_inband,
                       self._ssi, self._ldap_xpath, self._hpp, self._xml_injection, self._mail_header,
-                      self._xxe, self._host_header, self._cache_poison, self._oast):
+                      self._xxe, self._host_header, self._cache_poison, self._csrf, self._oast):
             try:
                 found += await check(ip, base)
             except Exception as e:
