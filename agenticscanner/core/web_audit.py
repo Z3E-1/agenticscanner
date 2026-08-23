@@ -1577,18 +1577,55 @@ class ActiveAuditor:
         return out
 
 
+# ── authenticated crawl ──────────────────────────────────────────────────────
+async def _establish_login(client: "HttpClient", login: dict) -> bool:
+    """Log in before crawling so the audit reaches the POST-LOGIN attack surface. GETs the login
+    page to pick up a CSRF/anti-forgery token, POSTs the credentials, and relies on the shared
+    httpx cookie jar to carry the session into every subsequent crawl/audit request."""
+    lurl = login.get("url") or login.get("login_url")
+    if not lurl:
+        return False
+    user = str(login.get("username", login.get("user", "")))
+    pw = str(login.get("password", login.get("pass", "")))
+    uf = str(login.get("user_field", "username")) or "username"
+    pf = str(login.get("pass_field", "password")) or "password"
+    body_extra = ""
+    try:
+        g = await client.send(Request(method="GET", url=lurl))
+        m = re.search(r'name=["\'](csrf[^"\']*|_token|authenticity_token|__RequestVerificationToken|'
+                      r'csrfmiddlewaretoken)["\'][^>]*value=["\']([^"\']+)', g.text or "", re.I)
+        if m:
+            body_extra = "&" + _url.quote(m.group(1)) + "=" + _url.quote(m.group(2))
+    except Exception:
+        pass
+    body = f"{_url.quote(uf)}={_url.quote(user)}&{_url.quote(pf)}={_url.quote(pw)}" + body_extra
+    r = await client.send(Request(method="POST", url=lurl, content_type="form", body=body,
+                                  headers={"Content-Type": "application/x-www-form-urlencoded"}))
+    ok = bool(getattr(r, "chain_set_cookie", False)) or (r.status in (200, 302, 303))
+    logger.info(f"[web_audit] login POST to {lurl} -> status={r.status} session={'yes' if ok else 'no'}")
+    return ok
+
+
 # ── orchestrator (Layer 3) ──────────────────────────────────────────────────
 async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 25,
                         max_points: int = 60, time_checks: bool = True,
-                        headers: Optional[dict] = None, client: "HttpClient" = None) -> dict:
+                        headers: Optional[dict] = None, client: "HttpClient" = None,
+                        login: Optional[dict] = None) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
-    Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created."""
+    Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
+    Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
+    crawl reaches the post-login attack surface."""
     own_client = client is None
     if own_client:
         client = HttpClient(proxy=proxy, default_headers=headers)
         await client.__aenter__()
     findings: list[WebFinding] = []
     try:
+        if login and login.get("url", login.get("login_url")):
+            try:
+                await _establish_login(client, login)
+            except Exception as e:
+                logger.debug(f"[web_audit] login failed: {e}")
         sm = await Crawler(client, max_pages=max_pages).crawl(seed)
         pa = PassiveAuditor()
         for req in sm.requests:
