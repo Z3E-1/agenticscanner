@@ -695,6 +695,29 @@ class PassiveAuditor:
             for h, msg in _EXTRA_HEADERS.items():
                 if h not in low_headers:
                     add("headers", "info", msg, "passive", 0.7)
+        # --- CSP CONTENT analysis (when a policy IS present) — weak directives blunt XSS defence ---
+        csp = low_headers.get("content-security-policy", "")
+        if not csp and "html" in ctype:
+            mcsp = re.search(r'<meta[^>]+http-equiv=["\']content-security-policy["\'][^>]*'
+                             r'content=["\']([^"\']+)', body, re.I)
+            csp = mcsp.group(1) if mcsp else ""
+        if csp:
+            cl = csp.lower()
+            weak = []
+            if "unsafe-inline" in cl and ("script-src" in cl or "default-src" in cl):
+                weak.append("script-src allows 'unsafe-inline'")
+            if "unsafe-eval" in cl:
+                weak.append("'unsafe-eval' permitted")
+            if re.search(r"(?:script-src|default-src)[^;]*(?:\s|:)\*(?![\w.-])", cl):
+                weak.append("wildcard * in script/default-src")
+            if "object-src" not in cl and "default-src" not in cl:
+                weak.append("no object-src/default-src fallback")
+            if re.search(r"script-src[^;]*\bhttp:", cl):
+                weak.append("script-src allows cleartext http:")
+            if weak:
+                sev = "medium" if any(("unsafe-inline" in w or "wildcard" in w) for w in weak) else "low"
+                add("csp", sev, "Weak Content-Security-Policy: " + "; ".join(weak)
+                    + " — reduces XSS mitigation.", "passive", 0.7)
         # --- insecure / lax forms (HTML docs) ---
         if "html" in ctype:
             for fm in re.finditer(r'<form\b[^>]*>', body, re.I):
