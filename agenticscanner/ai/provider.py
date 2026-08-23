@@ -180,14 +180,10 @@ class AIProvider:
             # Thinking models need extra tokens: reasoning eats into max_tokens budget
             is_thinking = "thinking" in ai.lmstudio_model.lower() or "reasoning" in ai.lmstudio_model.lower()
             effective_max_tokens = ai.lmstudio_max_tokens * 3 if is_thinking else ai.lmstudio_max_tokens
-            # gpt-oss / reasoning models on LM Studio honor a reasoning_effort budget in the request
-            # body. Pass it through so the operator can control how long the model "thinks" (default
-            # low = fast on a modest GPU; raise via LMSTUDIO_REASONING_EFFORT for deeper reasoning).
-            model_kwargs = {}
-            effort = (getattr(ai, "lmstudio_reasoning_effort", "") or "").strip().lower()
-            if effort in ("low", "medium", "high"):
-                model_kwargs["reasoning_effort"] = effort
-            return ChatOpenAI(
+            # gpt-oss / reasoning models on LM Studio honor a reasoning_effort budget. Pass it so the
+            # operator can control how long the model "thinks" (default low = fast on a modest GPU;
+            # raise via LMSTUDIO_REASONING_EFFORT for deeper reasoning).
+            base_kwargs = dict(
                 model=ai.lmstudio_model,
                 # LMStudio requires a non-empty api_key; value is irrelevant
                 api_key=SecretStr("lm-studio"),
@@ -196,8 +192,16 @@ class AIProvider:
                 max_tokens=effective_max_tokens,
                 timeout=300,
                 max_retries=1,
-                model_kwargs=model_kwargs,
             )
+            effort = (getattr(ai, "lmstudio_reasoning_effort", "") or "").strip().lower()
+            if effort in ("low", "medium", "high"):
+                # reasoning_effort is a first-class param on newer langchain_openai; fall back to
+                # the request body on older versions that don't accept the kwarg.
+                try:
+                    return ChatOpenAI(reasoning_effort=effort, **base_kwargs)
+                except TypeError:
+                    return ChatOpenAI(model_kwargs={"reasoning_effort": effort}, **base_kwargs)
+            return ChatOpenAI(**base_kwargs)
 
         return None
 
