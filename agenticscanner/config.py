@@ -43,6 +43,10 @@ class AIConfig:
     lmstudio_model: str = os.getenv("LMSTUDIO_MODEL", "local-model")
     lmstudio_max_tokens: int = int(os.getenv("LMSTUDIO_MAX_TOKENS", "8192"))
     lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "32768"))
+    # gpt-oss / reasoning models honor an explicit thinking budget. "low" keeps each turn fast
+    # on a modest GPU (medium/high produce long reasoning traces that hit the 300s timeout).
+    # Raise to "medium"/"high" when you want deeper reasoning and can afford the latency.
+    lmstudio_reasoning_effort: str = os.getenv("LMSTUDIO_REASONING_EFFORT", "low")
 
 
 @dataclass

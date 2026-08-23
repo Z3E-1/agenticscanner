@@ -65,6 +65,9 @@ class AIProvider:
         self._total_calls = 0
         self._total_errors = 0
         self._total_cached = 0
+        # last reasoning/chain-of-thought captured from a reasoning model (gpt-oss etc.), so the
+        # engine/CLI can SHOW the model's thinking instead of discarding it.
+        self._last_reasoning = ""
         self._initialize_providers()
 
     def _initialize_providers(self):
@@ -177,6 +180,13 @@ class AIProvider:
             # Thinking models need extra tokens: reasoning eats into max_tokens budget
             is_thinking = "thinking" in ai.lmstudio_model.lower() or "reasoning" in ai.lmstudio_model.lower()
             effective_max_tokens = ai.lmstudio_max_tokens * 3 if is_thinking else ai.lmstudio_max_tokens
+            # gpt-oss / reasoning models on LM Studio honor a reasoning_effort budget in the request
+            # body. Pass it through so the operator can control how long the model "thinks" (default
+            # low = fast on a modest GPU; raise via LMSTUDIO_REASONING_EFFORT for deeper reasoning).
+            model_kwargs = {}
+            effort = (getattr(ai, "lmstudio_reasoning_effort", "") or "").strip().lower()
+            if effort in ("low", "medium", "high"):
+                model_kwargs["reasoning_effort"] = effort
             return ChatOpenAI(
                 model=ai.lmstudio_model,
                 # LMStudio requires a non-empty api_key; value is irrelevant
@@ -186,6 +196,7 @@ class AIProvider:
                 max_tokens=effective_max_tokens,
                 timeout=300,
                 max_retries=1,
+                model_kwargs=model_kwargs,
             )
 
         return None
@@ -277,6 +288,13 @@ class AIProvider:
                 self._rate_limiter.record_call(pname)
                 self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
                 result = response.content if isinstance(response.content, str) else str(response.content)
+
+                # Capture the model's chain-of-thought (reasoning models: gpt-oss, qwen3-thinking)
+                # ALWAYS — not only on empty content — so the engine/CLI can SHOW the thinking.
+                _reasoning = getattr(response, "reasoning_content", None)
+                if not _reasoning:
+                    _reasoning = (getattr(response, "additional_kwargs", {}) or {}).get("reasoning_content", "")
+                self._last_reasoning = (_reasoning or "").strip()
 
                 # Qwen3 Thinking fallback: if content is empty, extract from reasoning_content
                 if not result or not result.strip():
