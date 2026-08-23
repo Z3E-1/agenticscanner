@@ -64,7 +64,16 @@ class BurpScanner:
                 timeout=self.timeout,
             )
             if resp.status_code in (200, 201):
-                return resp.json() if resp.content else {"status": "ok"}
+                body = resp.json() if resp.content else {}
+                if not isinstance(body, dict):
+                    body = {"result": body}
+                # Burp's REST API returns the new scan's id in the Location header (the body is
+                # empty on 201) — surface it as task_id, otherwise get_issues_summary("0") fetches
+                # the wrong/empty scan and no issues ever come back.
+                loc = resp.headers.get("Location", "")
+                if loc and "task_id" not in body:
+                    body["task_id"] = loc.rstrip("/").split("/")[-1]
+                return body or {"status": "ok"}
             return {"error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
         except requests.ConnectionError:
             return {"error": f"Cannot connect to Burp at {self.base_url}"}
