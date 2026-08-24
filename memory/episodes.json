@@ -1231,5 +1231,241 @@
     ],
     "false_positives": [],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-08-17T18:40:48.477537",
+    "target_domain": "1.115",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'usr' - /login.php"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page",
+      "sqlmap_post",
+      "add_note"
+    ],
+    "failed_tools": [
+      "sqlmap_post",
+      "login"
+    ],
+    "attack_patterns": [
+      "Security Headers",
+      "SQL Injection",
+      "AUTH"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-21T21:26:55.534804",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tbUsername' - /login.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /ReadNews.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /login.aspx"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'tbUsername' - /login.aspx"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'tbUsername' - /Signup.aspx"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'tbComment' - /Comments.aspx"
+      },
+      {
+        "severity": "high",
+        "category": "deserialization",
+        "title": "DESERIALIZATION in '?' - /"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'id' - Comments.aspx"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_url",
+      "sqlmap_dump",
+      "sqlmap_post",
+      "xss_test"
+    ],
+    "failed_tools": [],
+    "attack_patterns": [
+      "Security Headers",
+      "AUTH",
+      "SQL Injection",
+      "HTTP_PARAMETER_POLLUTION",
+      "DESERIALIZATION"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-21T22:04:52.600211",
+    "target_domain": "1.115",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'usr' - /login.php"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page",
+      "sqlmap_dump",
+      "sqlmap_post"
+    ],
+    "failed_tools": [
+      "login",
+      "sqlmap_post"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "AUTH",
+      "Security Headers"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-08-23T19:45:28.507230",
+    "target_domain": "pentest-ground.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'password_new' - /vulnerabilities/csrf/"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'password_conf' - /vulnerabilities/csrf/"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'Change' - /vulnerabilities/csrf/"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'default' - /vulnerabilities/xss_d/"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'seclev_submit' - /security.php"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'user_token' - /login.php"
+      },
+      {
+        "severity": "high",
+        "category": "ssi",
+        "title": "SSI in 'name' - /vulnerabilities/xss_r/"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in 'include' - /vulnerabilities/csp/"
+      },
+      {
+        "severity": "medium",
+        "category": "info_disclosure",
+        "title": "INFO_DISCLOSURE in '?' - /instructions.php"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'name' - /vulnerabilities/xss_r/"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'include' - /vulnerabilities/csp/"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'id' - "
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_dump",
+      "sqlmap_url",
+      "add_note",
+      "sqli_probe"
+    ],
+    "failed_tools": [
+      "sqlmap_dump",
+      "sqlmap_url"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "Cross-Site Scripting",
+      "SSI",
+      "HTTP_PARAMETER_POLLUTION",
+      "Security Headers",
+      "INFO_DISCLOSURE"
+    ],
+    "false_positives": [],
+    "notes": ""
   }
 ]
