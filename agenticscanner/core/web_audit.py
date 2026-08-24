@@ -368,6 +368,26 @@ class Crawler:
             sm.responses[req.key()] = resp
             seen_reqkeys.add(req.key())
             ctype = resp.headers.get("content-type", "")
+            # JSON API endpoint: if the response is a JSON OBJECT, synthesize a JSON-BODY request so
+            # the auditor exercises its JSON insertion points. Previously the HTML crawler never built
+            # a json request, so the enumerate/apply json-body code was dead (Gemini's finding). Only
+            # scalar top-level fields become insertion points.
+            if resp.status and "json" in ctype and resp.text:
+                try:
+                    obj = json.loads(resp.text)
+                    if isinstance(obj, dict):
+                        scalars = {k: v for k, v in obj.items()
+                                   if isinstance(v, (str, int, float, bool))
+                                   and k.lower() not in SKIP_FIELDS}
+                        if scalars:
+                            jreq = Request(method="POST", url=norm, content_type="json",
+                                           body=json.dumps(scalars),
+                                           headers={"Content-Type": "application/json"})
+                            if jreq.key() not in seen_reqkeys:
+                                seen_reqkeys.add(jreq.key())
+                                sm.requests.append(jreq)
+                except Exception:
+                    pass
             if resp.status and ("html" in ctype or "xml" in ctype or "json" in ctype or not ctype):
                 links, forms = parse_links_and_forms(norm, resp.text)
                 # Also harvest bare URLs from the body: RSS/XML/JSON put endpoints in TEXT nodes
@@ -1633,11 +1653,14 @@ async def _establish_login(client: "HttpClient", login: dict) -> bool:
 async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 25,
                         max_points: int = 60, time_checks: bool = True,
                         headers: Optional[dict] = None, client: "HttpClient" = None,
-                        login: Optional[dict] = None) -> dict:
+                        login: Optional[dict] = None,
+                        extra_requests: Optional[list] = None) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
     Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
     Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
-    crawl reaches the post-login attack surface."""
+    crawl reaches the post-login attack surface.
+    Pass `extra_requests` = [{method,url,body,content_type,headers}] (e.g. OpenAPI/Swagger endpoints
+    from api_discover) to actively test API/JSON endpoints the HTML crawl can't reach."""
     own_client = client is None
     if own_client:
         client = HttpClient(proxy=proxy, default_headers=headers)
@@ -1650,6 +1673,17 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             except Exception as e:
                 logger.debug(f"[web_audit] login failed: {e}")
         sm = await Crawler(client, max_pages=max_pages).crawl(seed)
+        # caller-injected requests (e.g. API endpoints from api_discover / an OpenAPI spec) — added to
+        # the SiteMap so their insertion points (incl. JSON body fields) get actively tested.
+        for er in (extra_requests or []):
+            try:
+                rq = Request(method=(er.get("method") or "POST").upper(), url=er["url"],
+                             body=er.get("body", "") or "",
+                             content_type=er.get("content_type", "json"),
+                             headers=er.get("headers", {}) or {})
+                sm.requests.append(rq)
+            except Exception:
+                pass
         pa = PassiveAuditor()
         for req in sm.requests:
             resp = sm.responses.get(req.key())
