@@ -110,6 +110,28 @@ class AIProvider:
             except Exception as e:
                 logger.warning(f"[AI] Failed to init {name}: {e}")
 
+        # Dedicated exploit-writer provider: an uncensored/coder model (Dolphin etc.) served on the
+        # LM Studio endpoint via JIT. It is deliberately NOT added to _provider_order, so normal
+        # routing never uses it — only a caller asking for provider="exploit" (the exploit-writing
+        # step) hits it, keeping the aligned worker for the ReAct loop.
+        exmodel = (getattr(self.config.ai, "exploit_model", "") or "").strip()
+        if exmodel:
+            try:
+                try:
+                    from langchain_openai import ChatOpenAI
+                except ImportError:
+                    from langchain_community.chat_models import ChatOpenAI
+                exbase = (getattr(self.config.ai, "exploit_base_url", "") or "").strip() \
+                    or self.config.ai.lmstudio_base_url
+                self._providers["exploit"] = ChatOpenAI(
+                    model=exmodel, api_key=SecretStr("lm-studio"), base_url=exbase,
+                    temperature=0.15, max_tokens=self.config.ai.lmstudio_max_tokens,
+                    timeout=300, max_retries=1)
+                self._call_counts["exploit"] = 0
+                logger.info(f"[AI] exploit-writer '{exmodel}' ready at {exbase} (used only for PoC writing)")
+            except Exception as e:
+                logger.warning(f"[AI] Failed to init exploit-writer '{exmodel}': {e}")
+
     def _create_provider(self, name: str) -> Optional[BaseChatModel]:
         """Create LangChain LLM instance."""
         ai = self.config.ai
@@ -284,7 +306,7 @@ class AIProvider:
                         effective_prompt = "/no_think " + prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
-                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 300)
+                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 6000)
                 response = await asyncio.wait_for(
                     llm.ainvoke(messages), timeout=effective_timeout
                 )

@@ -47,6 +47,12 @@ class AIConfig:
     # on a modest GPU (medium/high produce long reasoning traces that hit the 300s timeout).
     # Raise to "medium"/"high" when you want deeper reasoning and can afford the latency.
     lmstudio_reasoning_effort: str = os.getenv("LMSTUDIO_REASONING_EFFORT", "low")
+    # Dedicated model for WRITING exploit PoCs only — an uncensored/coder model (e.g. Dolphin,
+    # qwen2.5-coder) that won't refuse authorized PoC generation the aligned worker (gpt-oss) rejects.
+    # Served on the SAME LM Studio endpoint via JIT (set the exact model name LM Studio exposes), or
+    # EXPLOIT_BASE_URL for a 2nd port. Empty => exploit writing falls back to the normal worker.
+    exploit_model: str = os.getenv("EXPLOIT_MODEL", "")
+    exploit_base_url: str = os.getenv("EXPLOIT_BASE_URL", "")
 
 
 @dataclass
