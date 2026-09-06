@@ -1654,13 +1654,17 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                         max_points: int = 60, time_checks: bool = True,
                         headers: Optional[dict] = None, client: "HttpClient" = None,
                         login: Optional[dict] = None,
-                        extra_requests: Optional[list] = None) -> dict:
+                        extra_requests: Optional[list] = None, crawl: bool = True) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
     Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
     Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
     crawl reaches the post-login attack surface.
     Pass `extra_requests` = [{method,url,body,content_type,headers}] (e.g. OpenAPI/Swagger endpoints
-    from api_discover) to actively test API/JSON endpoints the HTML crawl can't reach."""
+    from api_discover, or XHR/fetch endpoints + SPA routes discovered by the headless render-crawl)
+    to actively test API/JSON endpoints the HTML crawl can't reach.
+    Pass `crawl=False` to SKIP the HTML BFS crawl (fetch only the seed) and audit just the seed +
+    `extra_requests` — used for the targeted follow-up pass over render-crawl-discovered endpoints so
+    the whole site isn't re-crawled a second time."""
     own_client = client is None
     if own_client:
         client = HttpClient(proxy=proxy, default_headers=headers)
@@ -1672,9 +1676,12 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 await _establish_login(client, login)
             except Exception as e:
                 logger.debug(f"[web_audit] login failed: {e}")
-        sm = await Crawler(client, max_pages=max_pages).crawl(seed)
-        # caller-injected requests (e.g. API endpoints from api_discover / an OpenAPI spec) — added to
-        # the SiteMap so their insertion points (incl. JSON body fields) get actively tested.
+        # crawl=False → fetch only the seed (max_pages=1) so a targeted follow-up pass audits just the
+        # seed + extra_requests (render-crawl-discovered endpoints) without re-crawling the whole site.
+        sm = await Crawler(client, max_pages=(max_pages if crawl else 1)).crawl(seed)
+        # caller-injected requests (e.g. API endpoints from api_discover / an OpenAPI spec, or XHR/fetch
+        # endpoints + SPA routes from the headless render-crawl) — added to the SiteMap so their
+        # insertion points (incl. JSON body fields) get actively tested.
         for er in (extra_requests or []):
             try:
                 rq = Request(method=(er.get("method") or "POST").upper(), url=er["url"],
