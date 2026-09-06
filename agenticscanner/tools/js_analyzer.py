@@ -388,34 +388,81 @@ class JSAnalyzerTool(BaseTool):
                 })
         return found
 
+    def _collect_tainted_vars(self, js: str) -> dict:
+        """Intra-file, assignment-level taint. Seed variables whose initializer reads a DOM source,
+        then propagate taint transitively through `x = <expr referencing a tainted var>` to a
+        fixpoint. Returns {var_name: origin_source_string}. Not a full AST engine, but REAL def-use
+        data-flow — a substantial upgrade over 'a source appears within 200 chars of a sink'."""
+        src_re = re.compile("|".join(DOM_SOURCES))
+        # LHS = RHS (optional var/let/const decl), RHS captured up to a statement boundary.
+        assign_re = re.compile(r"(?:\b(?:var|let|const)\s+)?([A-Za-z_$][\w$]*)\s*=\s*([^;\n]{1,300})")
+        assigns = [(m.group(1), m.group(2)) for m in assign_re.finditer(js)
+                   if m.group(1) not in ("if", "for", "while", "switch", "return", "else")]
+        tainted: dict = {}
+        for name, rhs in assigns:                        # seed: variable initialized from a source
+            if name not in tainted and src_re.search(rhs):
+                tainted[name] = src_re.search(rhs).group(0)
+        for _ in range(6):                               # propagate to a fixpoint (bounded)
+            grew = False
+            for name, rhs in assigns:
+                if name in tainted:
+                    continue
+                for tv in list(tainted):
+                    if re.search(r"\b" + re.escape(tv) + r"\b", rhs):
+                        tainted[name] = tainted[tv]
+                        grew = True
+                        break
+            if not grew:
+                break
+        return tainted
+
     def _find_dom_xss(self, js: str) -> list[dict]:
-        """Find DOM XSS sinks and potential source-to-sink flows."""
+        """Find DOM XSS sinks and REAL source->sink flows via assignment-level taint tracking (was a
+        ±200-char proximity heuristic). `high_risk` now means a source or a tainted variable actually
+        reaches the sink's argument, not merely appears near it."""
         findings = []
+        tainted = self._collect_tainted_vars(js)
+        src_re = re.compile("|".join(DOM_SOURCES))
+        # every var in `tainted` is confirmed source-derived (seeded from a DOM source), so match all
+        # of them in sink arguments — including 1-char names, which dominate minified bundles.
+        tnames = sorted(tainted, key=len, reverse=True)   # longest-first so alternation prefers full names
+        tvar_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in tnames) + r")\b") if tnames else None
 
         for pattern in DOM_SINKS:
-            matches = re.finditer(pattern, js)
-            for match in matches:
-                # Get surrounding context
+            for match in re.finditer(pattern, js):
                 start = max(0, match.start() - 50)
                 end = min(len(js), match.end() + 50)
                 context = js[start:end].replace("\n", " ")
-
-                # Check if any source is nearby
-                source_nearby = False
-                search_range = js[max(0, match.start() - 200):min(len(js), match.end() + 200)]
-                for source_pattern in DOM_SOURCES:
-                    if re.search(source_pattern, search_range):
-                        source_nearby = True
-                        break
-
+                # the sink's argument / assigned value: text right after the sink up to a boundary.
+                arg = js[match.end():min(len(js), match.end() + 200)].split(";")[0].split("\n")[0]
+                ds = src_re.search(arg)                         # a source flows DIRECTLY into the sink
+                tv = tvar_re.search(arg) if tvar_re else None   # a TAINTED variable flows into the sink
+                tainted_flow = bool(ds or tv)
+                if ds:
+                    flow = f"{ds.group(0)} -> {match.group().strip()}"
+                elif tv:
+                    flow = f"{tainted.get(tv.group(1), 'source')} -> {tv.group(1)} -> {match.group().strip()}"
+                else:
+                    flow = ""
+                near = bool(src_re.search(js[max(0, match.start() - 200):min(len(js), match.end() + 200)]))
                 findings.append({
                     "sink": match.group()[:80],
                     "context": context[:150],
-                    "source_nearby": source_nearby,
-                    "high_risk": source_nearby,
+                    "source_nearby": near,          # weak proximity signal (kept for visibility)
+                    "tainted": tainted_flow,        # a real data-flow reaches the sink
+                    "flow": flow[:160],
+                    "high_risk": tainted_flow,      # high-risk = confirmed flow, not mere proximity
                 })
-
-        return findings[:50]  # Limit output
+        # real flows first, then dedup
+        seen = set()
+        out = []
+        for f in sorted(findings, key=lambda x: (not x["tainted"],)):
+            k = (f["sink"], f["flow"], f["context"][:40])
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(f)
+        return out[:50]
 
     def _extract_dependencies(self, js: str) -> list[dict]:
         """Extract library versions from JavaScript bundle."""
