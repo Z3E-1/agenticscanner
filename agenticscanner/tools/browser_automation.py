@@ -75,6 +75,10 @@ class ModernWebScanner:
                 pp = (await self.check_prototype_pollution(url)).get("prototype_pollution", [])
             except Exception:
                 pp = []
+            try:
+                _dc = await self.check_dom_clobbering(url)
+            except Exception:
+                _dc = {"dom_clobbering": [], "clobber_surface": 0}
 
             return {
                 "url": url,
@@ -90,6 +94,8 @@ class ModernWebScanner:
                 "js_errors": self.js_errors[:10],
                 "frameworks": frameworks,
                 "prototype_pollution": pp,
+                "dom_clobbering": _dc.get("dom_clobbering", []),
+                "clobber_surface": _dc.get("clobber_surface", 0),
                 "total_api_calls": len(self.api_calls),
             }
         except Exception as e:
@@ -136,6 +142,72 @@ class ModernWebScanner:
         finally:
             await ctx.close()
         return {"prototype_pollution": hits}
+
+    async def check_dom_clobbering(self, url: str) -> dict:
+        """DOM clobbering detection (execution-grounded, a real detector — not a payload template).
+        Loads the page in a real browser and, in the LIVE DOM: (1) confirms named elements are exposed
+        on the global namespace (injects a probe element and reads window[probe] -> Element), and
+        (2) flags id/name elements whose identifier the page's OWN scripts read as an UNDECLARED global
+        (no var/let/const and no `window.x =` writer) AND use near a sink (.innerHTML/.src/.href/eval/
+        insertAdjacentHTML/setAttribute) — a genuine clobbering GADGET (exploitable once an HTML/markup
+        injection point exists). Returns {dom_clobbering:[{name,element,evidence,url}], clobber_surface}."""
+        _JS = r"""() => {
+  const out = {surface: 0, hits: [], probe: false};
+  try {
+    const p = document.createElement('a'); p.id = 'clbrprobezz'; p.setAttribute('name', 'clbrprobezz');
+    document.body.appendChild(p);
+    const w = window['clbrprobezz'];
+    out.probe = (w instanceof Element) || (w && typeof w.length === 'number' && w.length > 0);
+    p.remove();
+  } catch (e) {}
+  let code = '';
+  try { for (const s of document.scripts) { code += '\n' + (s.textContent || ''); } } catch (e) {}
+  const sinks = /(\.innerHTML|\.outerHTML|\.src\b|\.href\b|\.action\b|document\.write|eval\(|insertAdjacentHTML|setAttribute)/;
+  const named = new Set();
+  try {
+    document.querySelectorAll('[id],[name]').forEach(el => {
+      const n = el.id || el.getAttribute('name');
+      if (n && /^[A-Za-z_$][\w$]*$/.test(n) && n.length >= 2) named.add(n);
+    });
+  } catch (e) {}
+  out.surface = named.size;
+  named.forEach(n => {
+    try {
+      const readG = new RegExp('(window\\.' + n + '\\b|document\\.' + n + '\\b|\\b' + n + '\\.(href|src|value|action|innerHTML))');
+      const decl = new RegExp('((var|let|const)\\s+' + n + '\\b|window\\.' + n + '\\s*=|\\b' + n + '\\s*=[^=])');
+      if (readG.test(code) && !decl.test(code)) {
+        const m = code.match(readG);
+        if (m) {
+          const i = code.indexOf(m[0]);
+          const win = code.slice(Math.max(0, i - 50), i + 120);
+          if (sinks.test(win)) {
+            const el = document.getElementById(n);
+            out.hits.push({name: n, element: el ? el.tagName : 'named', evidence: win.replace(/\s+/g, ' ').slice(0, 140)});
+          }
+        }
+      }
+    } catch (e) {}
+  });
+  return out;
+}"""
+        await self._ensure_browser()
+        ctx = await self._browser.new_context()
+        page = await ctx.new_page()
+        try:
+            await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+            await page.wait_for_timeout(500)
+            res = await page.evaluate(_JS)
+        except Exception:
+            res = {"surface": 0, "hits": [], "probe": False}
+        finally:
+            await ctx.close()
+        res = res if isinstance(res, dict) else {}
+        hits = res.get("hits", []) or []
+        for h in hits:
+            if isinstance(h, dict):
+                h["url"] = url
+        return {"dom_clobbering": hits, "clobber_surface": res.get("surface", 0),
+                "clobber_probe": res.get("probe", False)}
 
     async def crawl_spa(self, base_url: str, max_pages: int = 15) -> dict:
         """Crawl a SPA by clicking links and buttons, capturing all routes."""
