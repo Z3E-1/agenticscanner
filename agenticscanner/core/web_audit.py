@@ -995,6 +995,17 @@ _XXE_FILE_RE = re.compile(r"root:.*?:0:0:|daemon:.*?:/usr/sbin|\[fonts\]|\[exten
 # the cache key — reflecting one into a cached response is web cache poisoning.
 _CACHE_HEADERS = ("X-Forwarded-Host", "X-Forwarded-Scheme", "X-Forwarded-Proto", "X-Host",
                   "X-Forwarded-Server", "X-Original-URL", "X-Rewrite-URL", "X-Forwarded-Prefix")
+# object-id-looking parameter names — BOLA/IDOR candidates (adjacent id enumeration).
+_ID_PARAM = re.compile(r"(?:^|_)(id|uid|guid|uuid|pid|oid|sid|rid|aid|no|num|ref|key|"
+                       r"account|acct|order|user|customer|client|invoice|doc|file|record|"
+                       r"item|product|profile|group|team|org|company|ticket|message|msg|"
+                       r"post|comment|node|object)s?(?:_?id)?$", re.IGNORECASE)
+# numeric params that are NOT object ids (pagination / sizing / dates) — excluded to cut BOLA FPs.
+_NON_ID_NUMERIC = frozenset((
+    "page", "offset", "limit", "size", "count", "per_page", "perpage", "page_size", "pagesize",
+    "start", "skip", "top", "rows", "from", "to", "max", "min", "year", "month", "day", "qty",
+    "quantity", "amount", "price", "version", "v", "ver", "width", "height", "w", "h", "zoom",
+    "lat", "lng", "lon", "timestamp", "ts", "time", "step", "index", "idx", "pageno", "pagenum"))
 
 
 class ActiveAuditor:
@@ -1719,6 +1730,49 @@ class ActiveAuditor:
                         "reflected-privileged-field", 0.7, verified=False)]
         return []
 
+    async def _bola(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
+        """BOLA/IDOR (OWASP API1) candidate: an object-id parameter whose ADJACENT values return a
+        DIFFERENT but similarly-shaped 200 object — i.e. objects are walkable by changing the id.
+        Numeric ids only (low FP), pagination/sizing params excluded, login/deny walls skipped.
+        Tentative (verified=False): confirming a real authorization bypass needs a second identity."""
+        if ip.kind not in ("path", "query"):
+            return []
+        name = (ip.name or "").lower()
+        if name in _NON_ID_NUMERIC:
+            return []
+        val = (ip.original or "").strip()
+        if not (val.isdigit() and (ip.kind == "path" or _ID_PARAM.search(name))):
+            return []
+        if not base.status or base.status >= 400:
+            return []
+        bsig = _volatile_stripped_len(base.text)
+        if bsig < 120:                       # too small to be a meaningful object
+            return []
+        n = int(val)
+        neighbors = [str(n + 1)] + ([str(n - 1)] if n >= 2 else [str(n + 2)])
+        for nb in neighbors:
+            r = await self.client.send(ip.mutate(nb))
+            if not r.status or r.status >= 400:
+                continue
+            rtext = r.text or ""
+            if (re.search(r"sign\s?in|log\s?in|please log|authentication required|not authoriz",
+                          rtext, re.IGNORECASE) and "logout" not in (base.text or "").lower()):
+                continue                     # adjacent id hit a login/deny wall — access denied, not BOLA
+            nsig = _volatile_stripped_len(rtext)
+            if nsig < 120:
+                continue
+            # If ONLY numbers differ (the page just echoes the id / has counters) it is NOT a distinct
+            # object — require a real content difference beyond digits, of SIMILAR shape (len within 40%).
+            if re.sub(r"\d+", "", rtext) == re.sub(r"\d+", "", base.text or ""):
+                continue
+            if abs(nsig - bsig) <= max(200, int(0.4 * bsig)):
+                return [WebFinding("idor", "medium", ip.base.url, ip.name,
+                        f"object-id enumeration: changing {ip.name}={val!r} to {nb!r} returned a "
+                        f"DIFFERENT but similarly-shaped 200 object (sig {bsig}->{nsig}) — potential "
+                        f"IDOR/BOLA; confirm cross-account access with a second identity.",
+                        "id-enumeration", 0.55, verified=False)]
+        return []
+
     async def audit_point(self, ip: InsertionPoint) -> list[WebFinding]:
         base = await self.client.send(ip.base)
         found: list[WebFinding] = []
@@ -1726,7 +1780,7 @@ class ActiveAuditor:
                       self._code_injection, self._open_redirect, self._crlf, self._ssrf_inband,
                       self._ssi, self._ldap_xpath, self._hpp, self._xml_injection, self._mail_header,
                       self._xxe, self._host_header, self._cache_poison, self._csrf, self._mass_assign,
-                      self._oast):
+                      self._bola, self._oast):
             try:
                 found += await check(ip, base)
             except Exception as e:
