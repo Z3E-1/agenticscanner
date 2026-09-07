@@ -459,7 +459,12 @@ class Crawler:
 # DBMS error signatures (a normal response leaking these is itself an info-disclosure /
 # potential-SQLi finding — no payload sent).
 _SQL_ERRORS = re.compile(
-    r"SQL syntax.*MySQL|Warning.*mysqli?|MySQLSyntaxErrorException|valid MySQL result|"
+    # MySQL / MariaDB — incl. modern PHP 8 mysqli exceptions (mysqli throws by default since 8.1) and
+    # MariaDB (the default MySQL fork on most Linux) whose error names the server 'MariaDB', not
+    # 'MySQL' — the old `SQL syntax.*MySQL` missed both, so DVWA-class apps evaded error-based SQLi.
+    r"SQL syntax.*(?:MySQL|MariaDB)|You have an error in your SQL syntax|mysqli_sql_exception|"
+    r"check the manual that corresponds to your (?:MySQL|MariaDB)|Warning.*mysqli?|"
+    r"MySQLSyntaxErrorException|valid MySQL result|"
     r"PostgreSQL.*ERROR|pg_query\(\)|PG::SyntaxError|"
     r"ORA-\d{5}|Oracle error|quoted string not properly terminated|"
     r"Microsoft OLE DB Provider|Unclosed quotation mark|Incorrect syntax near|"
