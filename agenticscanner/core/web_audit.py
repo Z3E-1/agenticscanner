@@ -1103,25 +1103,39 @@ class ActiveAuditor:
         if ip.kind not in self.HEAVY_KINDS + ("header",):
             return []
         mark = self._canary()
-        payload = f'{mark}<svg/onload=1>"\'>'
-        r = await self.client.send(ip.mutate(payload))
-        body = r.text or ""
-        if mark not in body:
-            return []
-        # did the markup survive unescaped?
-        raw = f"{mark}<svg/onload=1>"
-        if raw in body and "&lt;svg" not in body[max(0, body.find(mark) - 5):body.find(mark) + 60]:
-            ctx = self._xss_context(body, mark)
-            if ctx in ("html-text", "javascript", "attribute"):
-                return [WebFinding("xss", "high", ip.base.url, ip.name,
-                        f"reflected UNENCODED in {ctx} context (canary {mark}, markup survived). "
-                        f"Confirm DOM execution with a browser.",
-                        f"reflected-{ctx}", 0.8, verified=(ctx == "html-text"))]
+        # QUOTE-FREE probes. The old payload ended with `"'>`; on a param that is ALSO SQLi-vulnerable
+        # the single quote (') triggers a 500 SQL error, the canary never reflects, and reflected XSS
+        # is silently MISSED (confirmed live on testasp Search.asp/tfSearch: current->500/no-reflect,
+        # quote-free->200/reflected+unescaped). p1 packs svg AND img so a filter on one tag doesn't
+        # hide the other; p2 breaks out of an attribute value using a DOUBLE quote only (SQL string
+        # literals are single-quoted, so `"` does not trigger the SQL error that `'` does).
+        probes = (f"{mark}<svg/onload=1><img src=x onerror=1>", f'{mark}"><svg/onload=1>')
+        for payload in probes:
+            r = await self.client.send(ip.mutate(payload))
+            body = r.text or ""
+            if mark not in body:
+                continue
+            # The canary can reflect MULTIPLE times — URL-encoded in nav hrefs (safe: %253Csvg) AND raw
+            # in the page body (the actual XSS). body.find() would stop at the first (encoded) hit and
+            # miss the raw one, so scan EVERY occurrence and flag if the markup survives UNESCAPED at any.
+            start = 0
+            while True:
+                i = body.find(mark, start)
+                if i < 0:
+                    break
+                start = i + 1
+                near = body[i:i + 90]
+                if ("<svg" in near or "<img" in near) and "&lt;" not in near:
+                    ctx = self._xss_context(body, i)
+                    if ctx in ("html-text", "javascript", "attribute"):
+                        return [WebFinding("xss", "high", ip.base.url, ip.name,
+                                f"reflected UNENCODED in {ctx} context (canary {mark}, injected markup "
+                                f"survived). Confirm DOM execution with a browser.",
+                                f"reflected-{ctx}", 0.8, verified=(ctx == "html-text"))]
         return []
 
     @staticmethod
-    def _xss_context(body: str, mark: str) -> str:
-        i = body.find(mark)
+    def _xss_context(body: str, i: int) -> str:
         pre = body[max(0, i - 120):i].lower()
         if pre.rfind("<script") > pre.rfind("</script"):
             return "javascript"
