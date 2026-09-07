@@ -17,6 +17,15 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+
+def _finding_desc(f: dict) -> str:
+    """The finding's descriptive text. The production engine emits Finding.to_dict() with a
+    'description' key, but the exporter historically read 'detail' — so SARIF/CSV/Markdown description
+    fields came out EMPTY for every real scan. Some legacy tool dicts DO use 'detail'; prefer
+    'description', fall back to 'detail', then 'title'."""
+    return (f.get("description") or f.get("detail") or f.get("title") or "")
+
+
 # ---------------------------------------------------------------------------
 # SARIF 2.1.0  (Static Analysis Results Interchange Format)
 # Spec: https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
@@ -47,7 +56,7 @@ def _finding_to_sarif_rule(finding: dict, index: int) -> dict:
         "id": f"AS-{cat.upper()}-{index:04d}",
         "name": cat.replace("_", " ").title(),
         "shortDescription": {"text": finding.get("title", cat)},
-        "fullDescription": {"text": finding.get("detail", finding.get("title", ""))[:1000]},
+        "fullDescription": {"text": _finding_desc(finding)[:1000]},
         "defaultConfiguration": {
             "level": _SEVERITY_TO_SARIF_LEVEL.get(finding.get("severity", "info"), "note"),
         },
@@ -83,7 +92,7 @@ def _finding_to_sarif_result(finding: dict, rule_id: str, target: str) -> dict:
         "ruleId": rule_id,
         "level": _SEVERITY_TO_SARIF_LEVEL.get(finding.get("severity", "info"), "note"),
         "message": {
-            "text": finding.get("detail", finding.get("title", "Unknown finding")),
+            "text": _finding_desc(finding) or "Unknown finding",
         },
         "locations": [
             {
@@ -212,7 +221,7 @@ def export_csv(report: dict) -> str:
             "category": f.get("category", ""),
             "title": f.get("title", ""),
             "url": f.get("url", ""),
-            "detail": str(f.get("detail", ""))[:500],
+            "detail": str(_finding_desc(f))[:500],
             "cwe": f.get("cwe", ""),
             "cvss": f.get("cvss", ""),
             "owasp": f.get("owasp", ""),
@@ -329,7 +338,7 @@ def export_markdown(report: dict) -> str:
             
             lines.append("")
             
-            detail = f.get("detail", "")
+            detail = _finding_desc(f)
             if detail:
                 lines.extend([
                     "**Description:**",
@@ -467,7 +476,7 @@ def export_pdf(report: dict) -> bytes:
                 pdf.cell(0, 8, f"{i}. {safe_title}", new_x="LMARGIN", new_y="NEXT")
 
                 pdf.set_font("Helvetica", "", 9)
-                detail = str(f.get("detail", ""))[:800]
+                detail = str(_finding_desc(f))[:800]
                 safe_detail = detail.encode('latin-1', 'replace').decode('latin-1')
                 pdf.multi_cell(0, 4, safe_detail)
 
@@ -532,7 +541,7 @@ def _build_pdf_html(report: dict) -> str:
             <p style="margin: 4px 0; font-size: 12px; color: #555;">
                 CVSS: {f.get("cvss", "N/A")} | CWE: {f.get("cwe", "N/A")} | OWASP: {f.get("owasp", "N/A")}
             </p>
-            <p>{str(f.get("detail", ""))[:600]}</p>
+            <p>{str(_finding_desc(f))[:600]}</p>
         </div>"""
 
     ai_summary = report.get("ai_executive_summary", "")
