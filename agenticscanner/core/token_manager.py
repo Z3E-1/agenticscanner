@@ -68,6 +68,29 @@ class TokenManager:
             cut = int(cut * 0.9)
         return text[:cut] + suffix
 
+    def truncate_middle(self, text: str, max_tokens: Optional[int] = None,
+                        head_ratio: float = 0.45) -> str:
+        """Fit `text` within budget by eliding the MIDDLE — keep the HEAD (rules/context) AND the
+        TAIL (freshest history / answer scaffold). truncate_to_fit() cuts the END, which in the ReAct
+        prompt guillotined the THOUGHT/ACTION/ACTION_INPUT template and the most-recent observation;
+        this keeps both ends and drops the stale middle instead."""
+        limit = max_tokens or self.available
+        total = self.count_tokens(text)
+        if total <= limit:
+            return text
+        marker = "\n...[history elided to fit token budget]...\n"
+        keep = max(1, limit - self.count_tokens(marker))
+        head_tokens = max(1, int(keep * head_ratio))
+        tail_tokens = max(1, keep - head_tokens)
+        n = len(text)
+        hc = min(n, max(1, int(n * head_tokens / total)))
+        while hc > 1 and self.count_tokens(text[:hc]) > head_tokens:
+            hc = int(hc * 0.9)
+        tc = min(n - hc, max(1, int(n * tail_tokens / total)))
+        while tc > 1 and self.count_tokens(text[-tc:]) > tail_tokens:
+            tc = int(tc * 0.9)
+        return text[:hc] + marker + (text[-tc:] if tc > 0 else "")
+
     def budget_allocation(self, total_sections: int = 5) -> dict:
         """Allocate token budget across prompt sections.
         
