@@ -1018,6 +1018,7 @@ class ActiveAuditor:
         self._hosthdr_seen: set = set()
         self._cache_seen: set = set()
         self._csrf_seen: set = set()      # CSRF is per-FORM — evaluate a POST form once
+        self._massassign_seen: set = set()  # mass-assignment is per-JSON-request — evaluate once
 
     def _canary(self) -> str:
         self._n += 1
@@ -1673,13 +1674,59 @@ class ActiveAuditor:
                 "cookie's SameSite and any header/origin checks before exploiting).",
                 "missing-csrf-token", 0.5, verified=False)]
 
+    async def _mass_assign(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
+        """API mass assignment (OWASP API3): ADD privileged fields the client shouldn't control
+        (role/is_admin/isAdmin/…) to a JSON body. If the server accepts + reflects an injected
+        privilege field that was absent from the baseline, it likely bound it into the object. An
+        echo-API false positive is filtered by ALSO injecting a random control field: if that random
+        field is reflected too, the app just echoes the body, so nothing is flagged. Once per request."""
+        b = ip.base
+        if b.content_type != "json" or ip.kind != "body" or not b.body:
+            return []
+        rk = (b.method, b.url.split("#")[0])
+        if rk in self._massassign_seen:
+            return []
+        self._massassign_seen.add(rk)
+        try:
+            obj = json.loads(b.body)
+        except Exception:
+            return []
+        if not isinstance(obj, dict):
+            return []
+        priv = {"role": "admin", "is_admin": True, "isAdmin": True, "admin": True, "is_staff": True,
+                "is_superuser": True, "verified": True, "email_verified": True, "account_balance": 999999}
+        inj = {k: v for k, v in priv.items() if k not in obj}
+        if not inj:
+            return []
+        ctrl = "zz" + self._canary() + "zz"          # random field the app cannot know / bind
+        body2 = dict(obj)
+        body2.update(inj)
+        body2[ctrl] = "c" + self._canary()
+        resp = await self.client.send(Request(method=b.method, url=b.url, headers=dict(b.headers),
+                                              body=json.dumps(body2), content_type="json"))
+        if not resp.status:
+            return []
+        rt, bt = resp.text or "", base.text or ""
+        if f'"{ctrl}"' in rt:                          # echo-API — it reflects everything, not binding
+            return []
+        for k in inj:
+            needle = f'"{k}"'
+            if needle in rt and needle not in bt:
+                return [WebFinding("mass_assignment", "high", b.url, k,
+                        f"mass assignment: an extra field {k!r} injected into the JSON body was accepted "
+                        f"and reflected in the response while a random control field was NOT — the client "
+                        f"can set a property it should not control (privilege/attribute escalation).",
+                        "reflected-privileged-field", 0.7, verified=False)]
+        return []
+
     async def audit_point(self, ip: InsertionPoint) -> list[WebFinding]:
         base = await self.client.send(ip.base)
         found: list[WebFinding] = []
         for check in (self._sqli, self._nosql, self._xss, self._lfi, self._ssti, self._cmdi,
                       self._code_injection, self._open_redirect, self._crlf, self._ssrf_inband,
                       self._ssi, self._ldap_xpath, self._hpp, self._xml_injection, self._mail_header,
-                      self._xxe, self._host_header, self._cache_poison, self._csrf, self._oast):
+                      self._xxe, self._host_header, self._cache_poison, self._csrf, self._mass_assign,
+                      self._oast):
             try:
                 found += await check(ip, base)
             except Exception as e:
