@@ -134,7 +134,8 @@ class InsertionPoint:
         elif self.kind == "body" and r.content_type == "json":
             try:
                 obj = json.loads(r.body or "{}")
-                obj[self.name] = new_val
+                # self.name is a JSON path ('id' OR nested 'filter.user_id' / 'items[0].id').
+                _json_set(obj, self.name, new_val)
                 r.body = json.dumps(obj)
             except Exception:
                 pass
@@ -176,6 +177,57 @@ def _parse_cookie_header(h: str) -> dict:
     return out
 
 
+# JSON body insertion — recurse into nested objects/arrays so inner fields of modern REST/GraphQL
+# bodies (e.g. {"filter":{"user_id":10},"tags":["a"]}) become injectable, not just top-level keys.
+_JSON_PATH_TOKEN = re.compile(r"[^.\[\]]+|\[\d+\]")
+
+
+def _json_leaves(obj, prefix: str = "") -> list:
+    """Yield (json_path, scalar_value) for every scalar leaf in a nested JSON value.
+    Paths look like 'filter.user_id' or 'items[0].id'. Bools/None are skipped (not injectable)."""
+    out: list = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.extend(_json_leaves(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            out.extend(_json_leaves(v, f"{prefix}[{i}]"))
+    elif isinstance(obj, (str, int, float)) and not isinstance(obj, bool):
+        out.append((prefix, obj))
+    return out
+
+
+def _json_leaf_name(json_path: str) -> str:
+    """The trailing FIELD name of a json path (ignoring [index] tokens) — for SKIP_FIELDS checks."""
+    names = [t for t in _JSON_PATH_TOKEN.findall(json_path) if not t.startswith("[")]
+    return names[-1] if names else json_path
+
+
+def _json_set(root, path: str, value):
+    """Set `value` at a dotted/bracket JSON `path` within `root` (mutates in place). No-op if the
+    path does not resolve. Returns root."""
+    toks = _JSON_PATH_TOKEN.findall(path)
+    cur = root
+    for i, tok in enumerate(toks):
+        last = i == len(toks) - 1
+        if tok.startswith("[") and tok.endswith("]"):
+            j = int(tok[1:-1])
+            if not isinstance(cur, list) or j >= len(cur):
+                return root
+            if last:
+                cur[j] = value
+            else:
+                cur = cur[j]
+        else:
+            if not isinstance(cur, dict) or tok not in cur:
+                return root
+            if last:
+                cur[tok] = value
+            else:
+                cur = cur[tok]
+    return root
+
+
 # ── insertion-point enumeration ─────────────────────────────────────────────
 def enumerate_insertion_points(req: Request, include_headers: bool = True) -> list[InsertionPoint]:
     """Every injectable location in a request: query params, body fields, cookies,
@@ -190,17 +242,29 @@ def enumerate_insertion_points(req: Request, include_headers: bool = True) -> li
                 points.append(InsertionPoint("body", k, req, v))
     elif req.body and req.content_type == "json":
         try:
-            for k, v in json.loads(req.body).items():
-                if isinstance(v, (str, int, float)) and k.lower() not in SKIP_FIELDS:
-                    points.append(InsertionPoint("body", k, req, str(v)))
+            # recurse into nested objects/arrays: every scalar leaf (top-level AND deep) is injectable.
+            for jpath, v in _json_leaves(json.loads(req.body)):
+                if _json_leaf_name(jpath).lower() not in SKIP_FIELDS:
+                    points.append(InsertionPoint("body", jpath, req, str(v)))
         except Exception:
             pass
     for k, v in _parse_cookie_header(req.headers.get("Cookie", "")).items():
         points.append(InsertionPoint("cookie", k, req, v))
     # numeric / id-looking path segments are classic IDOR/SQLi spots
-    for seg in p.path.split("/"):
-        if seg and (seg.isdigit() or re.fullmatch(r"[0-9a-fA-F]{8,}", seg)):
+    segs = [s for s in p.path.split("/") if s]
+    for seg in segs:
+        if seg.isdigit() or re.fullmatch(r"[0-9a-fA-F]{8,}", seg):
             points.append(InsertionPoint("path", seg, req, seg))
+    # ALSO the TRAILING path segment when it's a text slug (a resource id) — /user/admin,
+    # /article/first-post — a slug-based IDOR/SQLi surface the digit/hex rule alone misses. Restricted
+    # to the last segment + non-asset to keep noise bounded (route prefixes/static files excluded).
+    if segs:
+        last = segs[-1]
+        if (not last.isdigit() and not re.fullmatch(r"[0-9a-fA-F]{8,}", last)
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]{1,39}", last)
+                and not re.search(r"\.(?:html?|php\d?|aspx?|jsp|do|js|css|png|jpe?g|gif|svg|ico|"
+                                  r"woff2?|ttf|map|json|xml|txt|pdf|zip|csv)$", last, re.I)):
+            points.append(InsertionPoint("path", last, req, last))
     if include_headers:
         for h in INJECTABLE_HEADERS:
             points.append(InsertionPoint("header", h, req, req.headers.get(h, "")))
