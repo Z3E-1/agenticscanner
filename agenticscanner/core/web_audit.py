@@ -342,6 +342,8 @@ class HttpClient:
             self.default_headers.update(default_headers)
         self._client = None
         self._sem = None
+        self._throttle_until = 0.0     # monotonic time until which all probes back off (429 adaptive)
+        self._retry_429 = 3            # retries per request when the target rate-limits (429)
 
     async def __aenter__(self):
         import asyncio
@@ -361,32 +363,55 @@ class HttpClient:
             await self._client.aclose()
 
     async def send(self, req: Request, follow_redirects: Optional[bool] = None) -> Response:
+        import asyncio as _aio
         import time as _t
         import httpx
         async with self._sem:
             headers = dict(self.default_headers)
             headers.update(req.headers or {})
-            t0 = _t.perf_counter()
             kw = {} if follow_redirects is None else {"follow_redirects": follow_redirects}
-            try:
-                resp = await self._client.request(
-                    req.method, req.url,
-                    headers=headers,
-                    content=(req.body.encode() if req.body else None),
-                    **kw,
-                )
-                text = resp.text
-                hist = list(resp.history)
-                first_status = hist[0].status_code if hist else resp.status_code
-                chain_set_cookie = any("set-cookie" in r.headers for r in hist + [resp])
-                return Response(status=resp.status_code, headers=dict(resp.headers),
-                                text=text, url=str(resp.url),
-                                elapsed_ms=(_t.perf_counter() - t0) * 1000,
-                                first_status=first_status, chain_set_cookie=chain_set_cookie)
-            except (httpx.HTTPError, OSError) as e:
-                return Response(status=0, url=req.url,
-                                elapsed_ms=(_t.perf_counter() - t0) * 1000,
-                                error=f"{type(e).__name__}: {e}")
+            attempts = 0
+            while True:
+                # Honor an active adaptive throttle: once the target starts rate-limiting, ALL in-flight
+                # probes slow down (not just the one that got 429'd).
+                _wait = self._throttle_until - _t.monotonic()
+                if _wait > 0:
+                    await _aio.sleep(min(_wait, 5.0))
+                t0 = _t.perf_counter()
+                try:
+                    resp = await self._client.request(
+                        req.method, req.url,
+                        headers=headers,
+                        content=(req.body.encode() if req.body else None),
+                        **kw,
+                    )
+                    # RATE-LIMIT backoff: a 429 is throttling, NOT a real result — comparing a 200 to a
+                    # 429 is what produced the brokencrystals phantom boolean-diff SQLi/NoSQLi. Retry
+                    # after a short (Retry-After-aware, capped) wait so the differential checks see the
+                    # TRUE response, and throttle every concurrent probe while the target is limiting.
+                    if resp.status_code == 429 and attempts < self._retry_429:
+                        attempts += 1
+                        _ra = resp.headers.get("retry-after", "")
+                        try:
+                            _delay = float(_ra) if _ra else 0.0
+                        except ValueError:
+                            _delay = 0.0
+                        _delay = min(max(_delay, 0.5 * (2 ** attempts)), 8.0)
+                        self._throttle_until = _t.monotonic() + _delay
+                        await _aio.sleep(_delay)
+                        continue
+                    text = resp.text
+                    hist = list(resp.history)
+                    first_status = hist[0].status_code if hist else resp.status_code
+                    chain_set_cookie = any("set-cookie" in r.headers for r in hist + [resp])
+                    return Response(status=resp.status_code, headers=dict(resp.headers),
+                                    text=text, url=str(resp.url),
+                                    elapsed_ms=(_t.perf_counter() - t0) * 1000,
+                                    first_status=first_status, chain_set_cookie=chain_set_cookie)
+                except (httpx.HTTPError, OSError) as e:
+                    return Response(status=0, url=req.url,
+                                    elapsed_ms=(_t.perf_counter() - t0) * 1000,
+                                    error=f"{type(e).__name__}: {e}")
 
 
 # ── crawler + site map ──────────────────────────────────────────────────────
@@ -1085,6 +1110,13 @@ class ActiveAuditor:
             def _bool_hit(rt, rf, t_suf, f_suf, tech):
                 if not (rt.status and rf.status):
                     return None
+                # BOTH probes must be genuine (non-blocked) responses. A 429/403/WAF page on EITHER
+                # side is rate-limiting/blocking NOISE, not SQL boolean logic — this is the true root
+                # of the brokencrystals phantom SQLi: rapid probes hit 429 and a 200-vs-429 size delta
+                # looked exactly like a boolean differential. Require the FALSE side (rf) to be a real
+                # response with the SAME status as baseline, not just the TRUE side.
+                if self._blocked(rt) or self._blocked(rf) or rf.status != base.status:
+                    return None
                 st, sf = _volatile_stripped_len(rt.text), _volatile_stripped_len(rf.text)
                 if (rt.status == base.status and _close(st, base_sig)
                         and not _close(st, sf) and abs(st - sf) > max(48, 0.03 * max(st, sf, 1))):
@@ -1093,29 +1125,47 @@ class ActiveAuditor:
                             f"FALSE({f_suf}) differs (sig={sf}). Injectable.",
                             tech, 0.85, verified=True)
                 return None
-            _pairs = ((" AND 1=1", " AND 1=2"),
-                      ("' AND '1'='1", "' AND '1'='2"),
-                      ("\" AND \"1\"=\"1", "\" AND \"1\"=\"2"))
+            # (true, false, CONFIRM-true, CONFIRM-false) — the confirm pair uses DIFFERENT constants.
+            # A genuine boolean SQLi satisfies true~baseline / false!=baseline for BOTH pairs; a
+            # content-driven false positive on a static-ish endpoint (the /manifest.json & /css phantom
+            # SQLi — where appended text changes the response size but does NOT follow SQL boolean logic)
+            # will NOT reproduce the pattern with 7=7 / 7=8, so it is discarded instead of reported.
+            _pairs = ((" AND 1=1", " AND 1=2", " AND 7=7", " AND 7=8"),
+                      ("' AND '1'='1", "' AND '1'='2", "' AND '7'='7", "' AND '7'='8"),
+                      ("\" AND \"1\"=\"1", "\" AND \"1\"=\"2", "\" AND \"7\"=\"7", "\" AND \"7\"=\"8"))
             bool_blocked = False
-            for t_suf, f_suf in _pairs:
-                rt = await self.client.send(ip.mutate(ip.original + t_suf))
-                rf = await self.client.send(ip.mutate(ip.original + f_suf))
-                if self._blocked(rt) or self._blocked(rf):
-                    bool_blocked = True
-                hit = _bool_hit(rt, rf, t_suf, f_suf, "boolean-based")
-                if hit:
-                    return [hit]
+
+            async def _try_bool(mut, tech):
+                nonlocal bool_blocked
+                for t_suf, f_suf, ct, cf in _pairs:
+                    rt = await self.client.send(ip.mutate(ip.original + mut(t_suf)))
+                    rf = await self.client.send(ip.mutate(ip.original + mut(f_suf)))
+                    if self._blocked(rt) or self._blocked(rf):
+                        bool_blocked = True
+                    hit = _bool_hit(rt, rf, mut(t_suf), mut(f_suf), tech)
+                    if not hit:
+                        continue
+                    # CONFIRM: the differently-numbered pair must show the SAME true~baseline/false!=base
+                    # pattern, else the first diff was content-driven (not SQL) → false positive.
+                    rct = await self.client.send(ip.mutate(ip.original + mut(ct)))
+                    rcf = await self.client.send(ip.mutate(ip.original + mut(cf)))
+                    if _bool_hit(rct, rcf, mut(ct), mut(cf), tech):
+                        return hit
+                    logger.debug(f"[web_audit] boolean SQLi on {ip.name} NOT confirmed by 7=7/7=8 pair "
+                                 f"— discarding as content-driven false positive")
+                return None
+
+            _res = await _try_bool(lambda s: s, "boolean-based")
+            if _res:
+                return [_res]
             # WAF-evasion fallback (additive — only when a raw boolean probe was BLOCKED, so it never
             # changes the verdict above): retry with SQL-comment / case mutations that dodge naive
-            # keyword+space WAF signatures while still reaching the DB parser.
+            # keyword+space WAF signatures while still reaching the DB parser. Same confirm requirement.
             if bool_blocked:
                 for enc_name, mut in _EVASIONS:
-                    for t_suf, f_suf in _pairs:
-                        rt = await self.client.send(ip.mutate(ip.original + mut(t_suf)))
-                        rf = await self.client.send(ip.mutate(ip.original + mut(f_suf)))
-                        hit = _bool_hit(rt, rf, mut(t_suf), mut(f_suf), f"boolean-based/{enc_name}")
-                        if hit:
-                            return [hit]
+                    _res = await _try_bool(mut, f"boolean-based/{enc_name}")
+                    if _res:
+                        return [_res]
         # login-bypass (OR-based): AND-boolean/quote-diff MISS auth forms because both a true and a
         # false test still FAIL the login and return the same page. An OR-injection that actually
         # AUTHENTICATES yields a redirect / new Set-Cookie / different page vs a deliberately-bad
@@ -1636,20 +1686,36 @@ class ActiveAuditor:
                         f"'{m.group(0)[:90]}'.", "nosql-error", 0.85, verified=True)]
         # boolean-based: string-context operator injection (works even with no error surfaced).
         if base_sig > 200:
-            for t_suf, f_suf in (("' || '1'=='1", "' || '1'=='2"),
-                                 ('" || "1"=="1', '" || "1"=="2'),
-                                 ("'||'1'=='1'||'", "'||'1'=='2'||'")):
+            def _nb_hit(rt, rf):
+                # both probes must be genuine — a 429/403/WAF page on EITHER side is block/rate-limit
+                # noise, not operator logic (the same root cause as the SQLi phantom on brokencrystals).
+                if not (rt.status and rf.status) or self._blocked(rt) or self._blocked(rf):
+                    return False
+                st, sf = _volatile_stripped_len(rt.text), _volatile_stripped_len(rf.text)
+                return (rt.status == base.status and rf.status == base.status and _close(st, base_sig)
+                        and not _close(st, sf) and abs(st - sf) > max(48, 0.03 * max(st, sf, 1)))
+            # (true, false, CONFIRM-true, CONFIRM-false) — a differently-VALUED confirm pair (7/8) must
+            # ALSO show the pattern, else the first diff is content-driven, not operator logic. This
+            # kills the same phantom-injection FP the SQLi check had (the /manifest.json boolean NoSQL).
+            for t_suf, f_suf, ct, cf in (
+                    ("' || '1'=='1", "' || '1'=='2", "' || '7'=='7", "' || '7'=='8"),
+                    ('" || "1"=="1', '" || "1"=="2', '" || "7"=="7', '" || "7"=="8'),
+                    ("'||'1'=='1'||'", "'||'1'=='2'||'", "'||'7'=='7'||'", "'||'7'=='8'||'")):
                 rt = await self.client.send(ip.mutate(ip.original + t_suf))
                 rf = await self.client.send(ip.mutate(ip.original + f_suf))
-                if not (rt.status and rf.status) or rt.status in _BLOCK_STATUS:
+                if not _nb_hit(rt, rf):
+                    continue
+                rct = await self.client.send(ip.mutate(ip.original + ct))
+                rcf = await self.client.send(ip.mutate(ip.original + cf))
+                if not _nb_hit(rct, rcf):
+                    logger.debug(f"[web_audit] boolean NoSQL on {ip.name} NOT confirmed by 7/8 pair "
+                                 f"— discarding as content-driven false positive")
                     continue
                 st, sf = _volatile_stripped_len(rt.text), _volatile_stripped_len(rf.text)
-                if (rt.status == base.status and _close(st, base_sig)
-                        and not _close(st, sf) and abs(st - sf) > max(48, 0.03 * max(st, sf, 1))):
-                    return [WebFinding("nosql_injection", "high", ip.base.url, ip.name,
-                            f"boolean-diff: TRUE({t_suf})~baseline(sig={st}~{base_sig}) but "
-                            f"FALSE({f_suf}) differs (sig={sf}) — NoSQL operator injection.",
-                            "nosql-boolean", 0.8, verified=True)]
+                return [WebFinding("nosql_injection", "high", ip.base.url, ip.name,
+                        f"boolean-diff: TRUE({t_suf})~baseline(sig={st}~{base_sig}) but "
+                        f"FALSE({f_suf}) differs (sig={sf}), confirmed with a 2nd operator pair — "
+                        f"NoSQL operator injection.", "nosql-boolean", 0.8, verified=True)]
         return []
 
     # -- CSRF: state-changing POST form with no anti-CSRF token --------------

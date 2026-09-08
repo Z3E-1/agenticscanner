@@ -1467,5 +1467,408 @@
     ],
     "false_positives": [],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-09-07T01:45:09.783716",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "lfi",
+        "title": "LFI in 'item' - /Templatize.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfSearch' - /Search.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfUName' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'id' - /showthread.asp"
+      },
+      {
+        "severity": "high",
+        "category": "ssi",
+        "title": "SSI in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /Login.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Register.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfRName,tfEmail,tfUPass' - /Register.asp"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLi in 'id' - showforum.asp"
+      }
+    ],
+    "successful_tools": [
+      "sqlmap_forms",
+      "multi_tool",
+      "sqlmap_url",
+      "sqlmap_dump",
+      "xss_test",
+      "lfi_test"
+    ],
+    "failed_tools": [
+      "sqlmap_url",
+      "xss_test",
+      "sqli_probe"
+    ],
+    "attack_patterns": [
+      "HTTP_PARAMETER_POLLUTION",
+      "SSI",
+      "SQL Injection",
+      "AUTH",
+      "CSRF",
+      "Local File Inclusion",
+      "Security Headers"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-09-07T14:07:49.717033",
+    "target_domain": "brokencrystals.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "csp",
+        "title": "CSP in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "info_disclosure",
+        "title": "INFO_DISCLOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "secret_exposure",
+        "title": "SECRET_EXPOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/jquery/jquery.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/bootstrap/js/bootstrap.bundle.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/counterup/counterup.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "clickjacking",
+        "title": "Clickjacking Vulnerable"
+      }
+    ],
+    "successful_tools": [
+      "api_discover",
+      "cors_test",
+      "web_audit",
+      "fetch_page",
+      "clickjacking_test",
+      "csrf_test"
+    ],
+    "failed_tools": [
+      "api_discover",
+      "gobuster_dir",
+      "sqlmap_url",
+      "sqli_probe",
+      "xss_test"
+    ],
+    "attack_patterns": [
+      "SECRET_EXPOSURE",
+      "CSP",
+      "Security Headers",
+      "VULNERABLE_LIBRARY",
+      "INFO_DISCLOSURE",
+      "CLICKJACKING"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-09-08T00:18:44.419530",
+    "target_domain": "brokencrystals.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'awsBucket' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'sql' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'googlemaps' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'config' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'short_name' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'name' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'start_url' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'theme_color' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'background_color' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'family' - /css"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'css' - /css"
+      },
+      {
+        "severity": "high",
+        "category": "nosql_injection",
+        "title": "NOSQL_INJECTION in 'short_name' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "nosql_injection",
+        "title": "NOSQL_INJECTION in 'start_url' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "nosql_injection",
+        "title": "NOSQL_INJECTION in 'display' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "nosql_injection",
+        "title": "NOSQL_INJECTION in 'theme_color' - /manifest.json"
+      },
+      {
+        "severity": "high",
+        "category": "nosql_injection",
+        "title": "NOSQL_INJECTION in 'background_color' - /manifest.json"
+      },
+      {
+        "severity": "medium",
+        "category": "csp",
+        "title": "CSP in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "info_disclosure",
+        "title": "INFO_DISCLOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "secret_exposure",
+        "title": "SECRET_EXPOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/jquery/jquery.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/bootstrap/js/bootstrap.bundle.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/counterup/counterup.min.js"
+      }
+    ],
+    "successful_tools": [
+      "fetch_page",
+      "sqlmap_dump",
+      "xss_test"
+    ],
+    "failed_tools": [
+      "sqlmap_url",
+      "sqli_probe"
+    ],
+    "attack_patterns": [
+      "NOSQL_INJECTION",
+      "SQL Injection",
+      "SECRET_EXPOSURE",
+      "INFO_DISCLOSURE",
+      "VULNERABLE_LIBRARY",
+      "Security Headers",
+      "CSP"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-09-08T03:21:38.892200",
+    "target_domain": "brokencrystals.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "csp",
+        "title": "CSP in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "info_disclosure",
+        "title": "INFO_DISCLOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "high",
+        "category": "secret_exposure",
+        "title": "SECRET_EXPOSURE in '?' - /api/config"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/jquery/jquery.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/bootstrap/js/bootstrap.bundle.min.js"
+      },
+      {
+        "severity": "medium",
+        "category": "vulnerable_library",
+        "title": "VULNERABLE_LIBRARY in '?' - /assets/vendor/counterup/counterup.min.js"
+      },
+      {
+        "severity": "critical",
+        "category": "xxe",
+        "title": "XXE in 'metadata' - /api/metadata"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in 'command' - /api/spawn"
+      }
+    ],
+    "successful_tools": [
+      "commix_test",
+      "lfi_test",
+      "ssrf_test",
+      "multi_tool",
+      "idor_test"
+    ],
+    "failed_tools": [
+      "curl_get",
+      "sqlmap_url",
+      "nikto_scan",
+      "sqli_probe"
+    ],
+    "attack_patterns": [
+      "CSP",
+      "SECRET_EXPOSURE",
+      "VULNERABLE_LIBRARY",
+      "Security Headers",
+      "XXE",
+      "INFO_DISCLOSURE",
+      "Cross-Site Scripting"
+    ],
+    "false_positives": [
+      "rce"
+    ],
+    "notes": ""
   }
 ]
