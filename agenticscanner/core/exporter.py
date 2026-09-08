@@ -502,13 +502,23 @@ def export_pdf(report: dict) -> bytes:
             pdf.cell(0, 10, "Compliance Mapping", new_x="LMARGIN", new_y="NEXT")
             pdf.set_font("Helvetica", "", 9)
             for std, items in compliance.items():
-                if items:
-                    pdf.set_font("Helvetica", "B", 10)
-                    pdf.cell(0, 7, std, new_x="LMARGIN", new_y="NEXT")
-                    pdf.set_font("Helvetica", "", 8)
-                    for item in items[:15]:
-                        safe_item = str(item).encode('latin-1', 'replace').decode('latin-1')
-                        pdf.cell(0, 4, f"  - {safe_item}", new_x="LMARGIN", new_y="NEXT")
+                if not items:
+                    continue
+                # compliance values may be a dict {control: status}, a list, or a scalar — normalize to
+                # display strings. Slicing a dict directly (items[:15]) raised KeyError(slice(None,15,None))
+                # and killed PDF export entirely (seen in the brokencrystals run).
+                if isinstance(items, dict):
+                    rows = [f"{k}: {v}" for k, v in items.items()]
+                elif isinstance(items, (list, tuple, set)):
+                    rows = [str(x) for x in items]
+                else:
+                    rows = [str(items)]
+                pdf.set_font("Helvetica", "B", 10)
+                pdf.cell(0, 7, str(std), new_x="LMARGIN", new_y="NEXT")
+                pdf.set_font("Helvetica", "", 8)
+                for item in rows[:15]:
+                    safe_item = str(item).encode('latin-1', 'replace').decode('latin-1')
+                    pdf.cell(0, 4, f"  - {safe_item}", new_x="LMARGIN", new_y="NEXT")
 
         pdf_bytes = pdf.output()
         logger.info("[Export] PDF generated via fpdf2")

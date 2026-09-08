@@ -68,6 +68,7 @@ class AIProvider:
         # last reasoning/chain-of-thought captured from a reasoning model (gpt-oss etc.), so the
         # engine/CLI can SHOW the model's thinking instead of discarding it.
         self._last_reasoning = ""
+        self._last_raw_response = ""   # full raw model output (never truncated) for verbose debugging
         self._initialize_providers()
 
     def _initialize_providers(self):
@@ -321,6 +322,19 @@ class AIProvider:
                 if not _reasoning:
                     _reasoning = (getattr(response, "additional_kwargs", {}) or {}).get("reasoning_content", "")
                 self._last_reasoning = (_reasoning or "").strip()
+                # Many local gpt-oss / DeepSeek / LM Studio builds do NOT split the reasoning into
+                # reasoning_content — they emit it INLINE as <think>…</think> (or a harmony analysis
+                # channel) inside content. Recover it so the CLI can still show the FULL thinking
+                # (this is why the live runs printed [THOUGHT] but almost never [THINKING]).
+                if not self._last_reasoning and result:
+                    _mt = re.search(r"<think>(.*?)</think>", result, re.DOTALL | re.IGNORECASE)
+                    if not _mt:
+                        _mt = re.search(r"<\|channel\|>analysis<\|message\|>(.*?)(?:<\|end\|>|<\|channel\|>final)",
+                                        result, re.DOTALL | re.IGNORECASE)
+                    if _mt:
+                        self._last_reasoning = _mt.group(1).strip()
+                # Keep the FULL raw model output (never truncated) so the engine can print it verbatim.
+                self._last_raw_response = result or ""
 
                 # Qwen3 Thinking fallback: if content is empty, extract from reasoning_content
                 if not result or not result.strip():
