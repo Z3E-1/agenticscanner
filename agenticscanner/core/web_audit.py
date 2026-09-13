@@ -1839,9 +1839,39 @@ class ActiveAuditor:
                         "id-enumeration", 0.55, verified=False)]
         return []
 
+    _STATIC_EXT = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+                   ".ico", ".woff", ".woff2", ".ttf", ".eot", ".webp", ".avif", ".mp4",
+                   ".webm", ".pdf", ".webmanifest", "manifest.json")
+
+    @staticmethod
+    def _is_static_asset(url: str, base_resp) -> bool:
+        """A static asset (css/js/image/font/manifest) has no server-side query logic; actively
+        fuzzing it — especially deep-parsing a .json file's fields — yields phantom boolean-diff
+        'SQLi' (manifest.json short_name/name, google-fonts /css?family=…). Detect by extension
+        or by a static baseline content-type."""
+        try:
+            path = _url.urlsplit(url).path.lower()
+        except Exception:
+            path = (url or "").lower()
+        if path.endswith(ActiveAuditor._STATIC_EXT):
+            return True
+        ct = ""
+        try:
+            ct = (base_resp.headers or {}).get("content-type", "").lower()
+        except Exception:
+            pass
+        return any(s in ct for s in ("text/css", "image/", "font/", "javascript",
+                                     "application/manifest", "application/font"))
+
     async def audit_point(self, ip: InsertionPoint) -> list[WebFinding]:
         base = await self.client.send(ip.base)
         found: list[WebFinding] = []
+        # FP-GUARD: never run injection checks on a static asset (css/js/image/font/manifest.json).
+        # Deep-fuzzing those produces phantom boolean-diff "SQLi" — the manifest.json field and
+        # google-fonts /css?family= false positives seen on the brokencrystals run.
+        if self._is_static_asset(ip.base.url, base):
+            logger.debug(f"[web_audit] FP-guard: skipping active injection on static asset {ip.base.url}")
+            return found
         for check in (self._sqli, self._nosql, self._xss, self._lfi, self._ssti, self._cmdi,
                       self._code_injection, self._open_redirect, self._crlf, self._ssrf_inband,
                       self._ssi, self._ldap_xpath, self._hpp, self._xml_injection, self._mail_header,
