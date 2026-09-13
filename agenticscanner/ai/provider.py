@@ -52,6 +52,32 @@ def _is_thinking_model(llm) -> bool:
     )
 
 
+def _content_to_text(content) -> str:
+    """Normalize a LangChain message ``content`` to plain text.
+
+    Newer providers (e.g. Gemini 3.x) return ``content`` as a LIST of content
+    parts (``[{"type": "text", "text": "..."}, ...]``) instead of a plain string.
+    ``str(content)`` on that list yields a Python-repr string that breaks the
+    THOUGHT/ACTION regex, and ``.strip()`` on it raises AttributeError — both
+    silently discard the model's answer (and any tool calls). Flatten either
+    shape to text.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for p in content:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict):
+                t = p.get("text")
+                if t is None:
+                    t = p.get("content", "")
+                parts.append(t if isinstance(t, str) else str(t))
+        return "".join(parts)
+    return "" if content is None else str(content)
+
+
 class AIProvider:
     """Unified AI provider v6 — Ollama-first with smart fallback."""
 
@@ -174,7 +200,7 @@ class AIProvider:
             try:
                 from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
                 llm = HuggingFaceEndpoint(
-                    model="mistralai/Mistral-7B-Instruct-v0.3",
+                    model=os.getenv("HUGGINGFACE_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"),
                     huggingfacehub_api_token=ai.huggingface_api_key,
                     temperature=0.1, max_new_tokens=2048,
                 )
@@ -189,7 +215,7 @@ class AIProvider:
             except ImportError:
                 from langchain_community.chat_models import ChatOpenAI
             return ChatOpenAI(
-                model="meta-llama/llama-3.3-70b-instruct:free",
+                model=os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"),
                 api_key=SecretStr(ai.openrouter_api_key),
                 base_url="https://openrouter.ai/api/v1",
                 temperature=0.1, max_tokens=8192,
@@ -314,7 +340,7 @@ class AIProvider:
 
                 self._rate_limiter.record_call(pname)
                 self._call_counts[pname] = self._call_counts.get(pname, 0) + 1
-                result = response.content if isinstance(response.content, str) else str(response.content)
+                result = _content_to_text(response.content)
 
                 # Capture the model's chain-of-thought (reasoning models: gpt-oss, qwen3-thinking)
                 # ALWAYS — not only on empty content — so the engine/CLI can SHOW the thinking.
@@ -443,7 +469,7 @@ class AIProvider:
                 if hasattr(response, "tool_calls") and response.tool_calls:
                     for tc in response.tool_calls:
                         tool_calls.append({"name": tc.get("name", ""), "args": tc.get("args", {})})
-                content = response.content or ""
+                content = _content_to_text(response.content)
                 # Fallback: extract content from reasoning_content if both empty
                 if not content.strip() and not tool_calls:
                     reasoning = getattr(response, "reasoning_content", None)

@@ -63,7 +63,11 @@ class OOBServer:
         self._interactions: list[OOBInteraction] = []
         self._initialized = False
         self._mode = "none"  # interactsh, burp, canary
-        self._interactsh_session_file = "/tmp/interactsh_output.txt"
+        # Per-instance unique /tmp files so concurrent scans on the shared Kali VM don't
+        # cross-contaminate each other's OOB interaction logs (false correlations / data mixing).
+        _tag = __import__("uuid").uuid4().hex[:8]
+        self._interactsh_session_file = f"/tmp/interactsh_output_{_tag}.txt"
+        self._interactsh_startup_file = f"/tmp/interactsh_startup_{_tag}.txt"
 
     def initialize(self) -> bool:
         """Start OOB server. Try interactsh first, then fallback."""
@@ -85,13 +89,13 @@ class OOBServer:
                     self._ssh.execute(
                         f"pkill -f interactsh-client 2>/dev/null; "
                         f"nohup {interactsh_bin} -json -o {self._interactsh_session_file} "
-                        f"> /tmp/interactsh_startup.txt 2>&1 &",
+                        f"> {self._interactsh_startup_file} 2>&1 &",
                         timeout=5
                     )
                     # Wait for startup
                     time.sleep(3)
                     startup_out, _, _ = self._ssh.execute(
-                        f"head -5 /tmp/interactsh_startup.txt 2>/dev/null",
+                        f"head -5 {self._interactsh_startup_file} 2>/dev/null",
                         timeout=5
                     )
                     # Extract the interaction URL from startup output
@@ -299,7 +303,7 @@ class OOBServer:
             try:
                 self._ssh.execute("pkill -f interactsh-client 2>/dev/null", timeout=5)
                 self._ssh.execute(
-                    f"rm -f {self._interactsh_session_file} /tmp/interactsh_startup.txt",
+                    f"rm -f {self._interactsh_session_file} {self._interactsh_startup_file}",
                     timeout=5
                 )
             except Exception:
