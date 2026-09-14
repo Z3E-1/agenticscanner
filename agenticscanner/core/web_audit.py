@@ -271,6 +271,77 @@ def enumerate_insertion_points(req: Request, include_headers: bool = True) -> li
     return points
 
 
+# ── hidden-parameter mining (Arjun-style) ───────────────────────────────────
+_PARAM_WORDLIST = (
+    "id page pid uid user userid username name file filename path dir folder doc document "
+    "url uri link redirect redirect_url return returnurl return_url next continue dest destination "
+    "callback cb jsonp data q query search keyword s term category cat type kind sort order "
+    "action act cmd command exec func function method op operation mode view show display "
+    "debug test admin is_admin isadmin role perm access token auth key apikey api_key secret "
+    "email mail to from lang locale language country ref referer referrer source src target "
+    "format output ext image img photo avatar upload template tpl theme skin style include inc "
+    "load require module plugin item product order_id account amount price qty quantity status "
+    "state active enabled flag value val param field code hash sig signature nonce offset limit "
+    "start count num number index report export print preview draft step level width height size"
+).split()
+
+
+async def mine_hidden_params(client, base_req: "Request", baseline: "Response",
+                             max_candidates: int = 96, batch: int = 16) -> list:
+    """Arjun-style hidden GET parameter discovery. Adds batches of candidate param NAMES (each set to a
+    unique canary) and keeps those whose canary REFLECTS in the response, or that consistently shift
+    the response size vs a stable baseline — bisecting each reactive batch down to the exact param(s).
+    Reflection-first, so it never floods the audit with phantom params. Returns discovered names."""
+    if base_req.method != "GET":
+        return []
+    p = _url.urlparse(base_req.url)
+    existing = {k for k, _ in _url.parse_qsl(p.query, keep_blank_values=True)}
+    cands = [c for c in dict.fromkeys(_PARAM_WORDLIST) if c not in existing][:max_candidates]
+    if not cands:
+        return []
+    canary = "zqmine" + format(abs(hash(base_req.url)) & 0xFFFFFF, "06x")
+    base_len = baseline.length if baseline else 0
+    try:                                        # baseline stability (dynamic pages jitter)
+        b2 = await client.send(Request(method="GET", url=base_req.url, headers=dict(base_req.headers)))
+        jitter = abs((b2.length if b2 else base_len) - base_len)
+    except Exception:
+        jitter = 0
+    size_threshold = max(80, jitter * 3, int(0.03 * base_len))
+    discovered: list = []
+
+    def _url_with(names):
+        pairs = _url.parse_qsl(p.query, keep_blank_values=True) + [(n, canary) for n in names]
+        return p._replace(query=_url.urlencode(pairs)).geturl()
+
+    async def _reactive(names) -> bool:
+        try:
+            r = await client.send(Request(method="GET", url=_url_with(names),
+                                          headers=dict(base_req.headers)))
+        except Exception:
+            return False
+        if not r or not r.status:
+            return False
+        if canary in (r.text or ""):
+            return True                          # reflected -> definitely a live parameter
+        return bool(base_len) and abs(r.length - base_len) > size_threshold
+
+    async def _bisect(names):
+        if not names or not await _reactive(names):
+            return
+        if len(names) == 1:
+            discovered.append(names[0])
+            return
+        mid = len(names) // 2
+        await _bisect(names[:mid])
+        await _bisect(names[mid:])
+
+    for i in range(0, len(cands), batch):
+        if len(discovered) >= 12:                # cap per endpoint
+            break
+        await _bisect(cands[i:i + batch])
+    return discovered
+
+
 # ── HTML parsing (links + forms) ────────────────────────────────────────────
 class _LinkFormParser(HTMLParser):
     def __init__(self):
@@ -1982,6 +2053,34 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 sm.requests.append(rq)
             except Exception:
                 pass
+        # HIDDEN-PARAMETER MINING (Arjun-style): discover unlinked GET params on param-less pages and
+        # add them as new requests so their insertion points get actively tested. Env-gated + budgeted.
+        try:
+            import os as _osm
+            import time as _tmine
+            if _osm.getenv("WEB_AUDIT_PARAM_MINING", "true").lower() in ("true", "1", "yes"):
+                _deadline = _tmine.time() + int(_osm.getenv("PARAM_MINING_BUDGET_S", "45"))
+                _seen_keys = {r.key() for r in sm.requests}
+                _cands = [r for r in list(sm.requests)
+                          if r.method == "GET" and "?" not in (r.url or "")][:6]
+                for _mr in _cands:
+                    if _tmine.time() > _deadline:
+                        break
+                    _names = await mine_hidden_params(client, _mr, sm.responses.get(_mr.key()))
+                    for _n in _names:
+                        _pp = _url.urlparse(_mr.url)
+                        _pairs = _url.parse_qsl(_pp.query, keep_blank_values=True) + [(_n, "1")]
+                        _nr = Request(method="GET",
+                                      url=_pp._replace(query=_url.urlencode(_pairs)).geturl(),
+                                      headers=dict(_mr.headers))
+                        if _nr.key() not in _seen_keys:
+                            sm.requests.append(_nr)
+                            _seen_keys.add(_nr.key())
+                    if _names:
+                        logger.info(f"[web_audit] param-mining found {len(_names)} hidden param(s) on "
+                                    f"{_mr.url}: {_names}")
+        except Exception as _pme:
+            logger.debug(f"[web_audit] param-mining skipped: {_pme}")
         pa = PassiveAuditor()
         for req in sm.requests:
             resp = sm.responses.get(req.key())
