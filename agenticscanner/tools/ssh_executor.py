@@ -234,6 +234,11 @@ class SSHExecutor:
 
     def connect(self) -> bool:
         """Establish SSH connection to Kali VM."""
+        # Fast-fail: a startup probe found the Kali VM unreachable this run, so every connect attempt
+        # would just burn the full `timeout` (seconds x retries) and stall the scan. Once disabled,
+        # all SSH tools return immediately and the engine proceeds on its local capabilities.
+        if getattr(self, "_disabled", False):
+            return False
         if not self.is_configured:
             logger.warning("[SSH] Not configured - set KALI_SSH_HOST in .env")
             return False
