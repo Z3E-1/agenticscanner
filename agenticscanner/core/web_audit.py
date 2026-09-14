@@ -488,7 +488,14 @@ class Crawler:
                         sm.requests.append(fr)
                 seed_scheme = _url.urlparse(seed).scheme or "http"
                 for link in links:
-                    lp = _url.urlparse(link)
+                    try:
+                        lp = _url.urlparse(link)
+                    except ValueError:
+                        # A harvested "link" (regex-scraped from inline JS/JSON/text) can carry an
+                        # unbalanced '['/']' that makes urlsplit read a malformed IPv6 host and raise
+                        # ValueError("Invalid IPv6 URL"). Skip THIS one link — a single bad URL must
+                        # never abort the whole crawl (that produced a 0-findings run on testasp).
+                        continue
                     if lp.netloc and lp.netloc != seed_host:
                         # Cross-host: re-point APP endpoints (has a query, or an app-page
                         # extension) to the SCANNED host — the injectable pages show up in the
@@ -535,7 +542,11 @@ class Crawler:
             u = (u or "").strip().split("#")[0]
             if not u or u in seen:
                 continue
-            if self.same_host_only and _url.urlparse(u).netloc and _url.urlparse(u).netloc != sp.netloc:
+            try:
+                if self.same_host_only and _url.urlparse(u).netloc and _url.urlparse(u).netloc != sp.netloc:
+                    continue
+            except ValueError:
+                # malformed robots/sitemap URL (unbalanced []) — skip, don't abort seed harvesting
                 continue
             seen.add(u)
             keep.append(u)
