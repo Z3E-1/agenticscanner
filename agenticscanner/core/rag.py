@@ -12,6 +12,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+# On TLS-intercepted / offline networks, sentence-transformers + huggingface_hub otherwise BLOCK
+# scan startup for minutes, retrying HEAD requests to huggingface.co with exponential backoff
+# (observed: 'SSL: CERTIFICATE_VERIFY_FAILED self-signed certificate in chain' + connection resets).
+# Default to offline (cache-only) so the embedder loads instantly from the local cache or fails
+# fast — RAG then degrades gracefully instead of hanging every scan. Opt back in with SCANNER_HF_ONLINE=1.
+if os.getenv("SCANNER_HF_ONLINE", "").lower() not in ("1", "true", "yes"):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 logger = logging.getLogger(__name__)
 
 # #17: quiet chromadb/posthog telemetry (set before chromadb is imported in initialize())
