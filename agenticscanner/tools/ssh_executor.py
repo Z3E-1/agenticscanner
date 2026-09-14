@@ -266,6 +266,7 @@ class SSHExecutor:
 
             self._client.connect(**connect_kwargs)
             self._connected = True
+            self._connect_fails = 0
             self._start_keepalive()
             logger.info(f"[SSH] Connected to {self.config.host}:{self.config.port} as {self.config.username}")
             return True
@@ -278,6 +279,16 @@ class SSHExecutor:
             return False
         except Exception as e:
             logger.error(f"[SSH] Connection failed: {e}")
+            # SELF-DISABLE: after a couple of connect TIMEOUTS the host is down/hung; stop trying so
+            # every tool doesn't each burn the full connect timeout (which stalled whole scans for
+            # minutes). A one-off blip won't trip it; a dead/suspended VM will. Reset on any success.
+            _msg = str(e).lower()
+            if any(s in _msg for s in ("tim", "unreachable", "no route", "refused", "reset")):
+                self._connect_fails = getattr(self, "_connect_fails", 0) + 1
+                if self._connect_fails >= 2:
+                    self._disabled = True
+                    logger.warning("[SSH] repeated connect failures — disabling SSH for this run "
+                                   "(host unreachable/hung); tools proceed on local capabilities.")
             return False
 
     def disconnect(self):
