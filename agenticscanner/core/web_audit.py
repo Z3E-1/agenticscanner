@@ -1146,6 +1146,45 @@ class ActiveAuditor:
         """A response that looks WAF/block-page rejected (status or body signature)."""
         return (not getattr(r, "status", 0)) or (r.status in _BLOCK_STATUS) or bool(_WAF_SIG.search(r.text or ""))
 
+    def _raw_query_req(self, ip: "InsertionPoint", raw_value: str) -> "Request":
+        """A GET Request with ip.name = raw_value spliced RAW into the query (no re-encoding), so a
+        PRE-ENCODED WAF-evasion payload (%2527, &#x27;) reaches the server intact — InsertionPoint.mutate
+        would otherwise urlencode it again and defeat the evasion."""
+        p = _url.urlparse(ip.base.url)
+        parts, replaced = [], False
+        for k, v in _url.parse_qsl(p.query, keep_blank_values=True):
+            if k == ip.name:
+                parts.append(f"{k}={raw_value}")
+                replaced = True
+            else:
+                parts.append(f"{k}={_url.quote(v, safe='')}")
+        if not replaced:
+            parts.append(f"{ip.name}={raw_value}")
+        return Request(method=ip.base.method, url=p._replace(query="&".join(parts)).geturl(),
+                       headers=dict(ip.base.headers), body=ip.base.body, content_type=ip.base.content_type)
+
+    async def _send_evasive(self, ip: "InsertionPoint", suffix: str):
+        """Send `original+suffix`; if the response looks WAF-BLOCKED, RETRY with encoded/obfuscated
+        variants of the payload (real WAF evasion — %2527 / &#x27; / mixed-case / comment forms) and
+        return the first NON-blocked response so the vuln check can still fire. Query payloads are
+        spliced RAW so pre-encoded variants survive; other kinds fall back to mutate. Returns the
+        blocked response only if every variant is blocked too."""
+        r = await self.client.send(ip.mutate(suffix, mode="append"))
+        if not self._blocked(r):
+            return r
+        try:
+            from agenticscanner.core.payload_mutations import mutations_with_names
+        except Exception:
+            return r
+        for _name, mvar in mutations_with_names(ip.original + suffix):
+            req = self._raw_query_req(ip, mvar) if ip.kind == "query" else ip.mutate(mvar, mode="replace")
+            r2 = await self.client.send(req)
+            if not self._blocked(r2):
+                logger.info(f"[web_audit] WAF-evasion: '{_name}' encoding bypassed the block on "
+                            f"{ip.name!r} @ {ip.base.url}")
+                return r2
+        return r
+
     def _is_auth_point(self, ip: InsertionPoint) -> bool:
         """Only probe OR-based login bypass on a plausible AUTH form: a body field whose name looks
         like a credential, OR any sibling body field that is a password field. This keeps search /
@@ -1164,11 +1203,13 @@ class ActiveAuditor:
     async def _sqli(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
         base_has_err = bool(_SQL_ERRORS.search(base.text))
         base_sig = _volatile_stripped_len(base.text)
-        # error-based — reuse the single-quote probe for the quote-differential below.
-        r_quote = await self.client.send(ip.mutate(ip.original + "'"))
+        # error-based — reuse the single-quote probe for the quote-differential below. WAF-evasive:
+        # a blocked quote is retried with %27/%2527/&#x27;/… so a WAF that filters a bare quote is
+        # bypassed instead of hiding the injection.
+        r_quote = await self._send_evasive(ip, "'")
         for r, ch in [(r_quote, "'")] + [(None, c) for c in ("\"", "')", "\\")]:
             if r is None:
-                r = await self.client.send(ip.mutate(ip.original + ch))
+                r = await self._send_evasive(ip, ch)
             if r.status and _SQL_ERRORS.search(r.text) and not base_has_err:
                 m = _SQL_ERRORS.search(r.text)
                 return [WebFinding("sqli", "high", ip.base.url, ip.name,
