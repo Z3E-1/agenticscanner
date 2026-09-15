@@ -2589,6 +2589,36 @@ ITER: {self.iteration}/{self.max_iterations}
         done_tools_failed = {a["tool"] for a in self.kb.failed_actions}
         all_done = done_tools | done_tools_failed
 
+        # HIGHEST PRIORITY — CONFIRMED vulns awaiting IMPACT PROOF drive the next action. web_audit
+        # seeds CONFIRMED findings into the KB before the loop; without this they only appear under
+        # "DONE / do-not-repeat", so the model reads them as closed and wanders into redundant recon
+        # (the fetch_page loop). Surface the unexploited ones as a concrete exploitation queue so the
+        # model escalates them (dump/read/eval/chain) BEFORE crawling more. General across targets.
+        _EXPLOIT_NEXT = {
+            "sqli": "sqlmap_dump to extract DB names/tables/rows (prove impact — don't just re-detect)",
+            "lfi": "lfi_test, then read /etc/passwd or windows/win.ini to PROVE the file read",
+            "path_traversal": "lfi_test to traverse to /etc/passwd and PROVE the read",
+            "ssrf": "ssrf_test against an internal/OAST URL and print the fetched internal response",
+            "ssti": "ssti_test with an arithmetic marker ({{7*7}}->49) to PROVE server-side evaluation",
+            "cmdi": "run a benign command (id/whoami) through the param to PROVE RCE",
+            "rce": "run id/whoami to PROVE code execution",
+            "xxe": "xxe_test to read a local file and PROVE exfiltration",
+            "auth_bypass": "use the CAPTURED session to reach the AUTHENTICATED surface and hunt there",
+        }
+        _unexploited = []
+        for f in self.kb.findings:
+            if not getattr(f, "exploitable", False):
+                continue
+            if "[PROVEN" in (getattr(f, "evidence", "") or "").upper():
+                continue                        # already impact-proven — skip
+            nxt = _EXPLOIT_NEXT.get(f.category)
+            if nxt:
+                _unexploited.append(f"    * [{f.severity}] {f.title} -> {nxt}")
+        if _unexploited:
+            suggestions.append(
+                "CONFIRMED vulns awaiting IMPACT PROOF — exploit these BEFORE any more recon/"
+                "fetch_page/gobuster:\n" + "\n".join(_unexploited[:6]))
+
         # v7: Profile-specific hints
         if self._scan_profile == "quick":
             suggestions.append("PROFILE=quick: Focus on nuclei_scan, security_headers, whatweb ONLY. Finish fast.")
