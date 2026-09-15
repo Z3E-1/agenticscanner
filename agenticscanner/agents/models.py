@@ -8,7 +8,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Optional
 
-from agenticscanner.core.vuln_db import VULN_DB
+from agenticscanner.intel.vuln_db import VULN_DB
 
 
 # ═══════════════════════════════════════════════════════════════

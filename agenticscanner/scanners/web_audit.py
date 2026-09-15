@@ -1173,7 +1173,7 @@ class ActiveAuditor:
         if not self._blocked(r):
             return r
         try:
-            from agenticscanner.core.payload_mutations import mutations_with_names
+            from agenticscanner.scanners.payload_mutations import mutations_with_names
         except Exception:
             return r
         for _name, mvar in mutations_with_names(ip.original + suffix):

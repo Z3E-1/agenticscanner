@@ -171,7 +171,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # C10: Scope Manager
         self._scope = None
         try:
-            from agenticscanner.core.scope import ScopeManager
+            from agenticscanner.infra.scope import ScopeManager
             self._scope = ScopeManager()
             # Auto-add target to scope
             parsed = urlparse(target)
@@ -183,7 +183,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # P3: WAF
         self._waf = None
         try:
-            from agenticscanner.core.waf import WAFDetector
+            from agenticscanner.scanners.waf import WAFDetector
             self._waf = WAFDetector()
         except ImportError:
             pass
@@ -202,7 +202,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # P5: Token Manager
         self._token_mgr = None
         try:
-            from agenticscanner.core.token_manager import TokenManager
+            from agenticscanner.infra.token_manager import TokenManager
             self._token_mgr = TokenManager(provider="ollama")
         except ImportError:
             pass
@@ -210,7 +210,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # M8: Notification system
         self._notifier = None
         try:
-            from agenticscanner.core.notifications import NotificationManager
+            from agenticscanner.reporting.notifications import NotificationManager
             self._notifier = NotificationManager()
         except ImportError:
             pass
@@ -219,7 +219,7 @@ class AgenticPentestEngine(ExploitationMixin):
         self._rag = None
         if enable_rag:
             try:
-                from agenticscanner.core.rag import RAGSystem
+                from agenticscanner.intel.rag import RAGSystem
                 self._rag = RAGSystem()
                 self._rag.initialize()
                 if self._rag._initialized and self._rag._collections.get("cve") and self._rag._collections["cve"].count() == 0:
@@ -231,7 +231,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # P8: Session
         self._session_mgr = None
         try:
-            from agenticscanner.core.memory import SessionManager
+            from agenticscanner.intel.memory import SessionManager
             self._session_mgr = SessionManager()
         except ImportError:
             pass
@@ -239,7 +239,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # P9: Episodic Memory
         self._memory = None
         try:
-            from agenticscanner.core.memory import EpisodicMemory
+            from agenticscanner.intel.memory import EpisodicMemory
             self._memory = EpisodicMemory()
         except ImportError:
             pass
@@ -922,7 +922,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # TECH_ATTACK_MAP: technology-specific attack priorities.
         if self.kb.technologies:
             try:
-                from agenticscanner.core.adaptive_scanner import TECH_ATTACK_MAP
+                from agenticscanner.scanners.adaptive_scanner import TECH_ATTACK_MAP
                 blob = " ".join(self.kb.technologies).lower()
                 hits = {t: a for t, a in TECH_ATTACK_MAP.items() if t in blob}
                 if hits:
@@ -934,7 +934,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # WAF_EVASION harvest: when a WAF is detected, tell the worker the exact evasion technique.
         if self._waf and getattr(self._waf.status, "detected", False):
             try:
-                from agenticscanner.core.adaptive_scanner import WAF_EVASION
+                from agenticscanner.scanners.adaptive_scanner import WAF_EVASION
                 waf = (getattr(self._waf.status, "waf_name", "") or "").lower()
                 for name, c in WAF_EVASION.items():
                     if name in waf:
@@ -952,7 +952,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # surfaced once there is something to exploit so the worker exploits CORRECTLY.
         if self.kb.parameters_found or self._current_phase in (ScanPhase.EXPLOITATION, ScanPhase.POST_EXPLOIT):
             try:
-                from agenticscanner.core.knowledge_base import get_playbook, CORE
+                from agenticscanner.intel.knowledge_base import get_playbook, CORE
                 cats = list(dict.fromkeys([f.category.lower() for f in self.kb.findings if f.category] + CORE))
                 pb = get_playbook(cats, limit=8)
                 if pb:
@@ -2746,7 +2746,7 @@ ITER: {self.iteration}/{self.max_iterations}
         if not self._session_mgr:
             return
         try:
-            from agenticscanner.core.memory import ScanSession
+            from agenticscanner.intel.memory import ScanSession
             session = ScanSession(
                 session_id=self.session_id, target=self.target,
                 started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
@@ -3955,7 +3955,7 @@ CRITICAL RULES — follow exactly:
 
         # v7.2: Delta reporting — compare with previous scans
         try:
-            from agenticscanner.core.delta_report import generate_delta
+            from agenticscanner.reporting.delta_report import generate_delta
             delta = generate_delta(report, self.output_dir, json_file)
             if delta.get("has_previous"):
                 report["delta"] = delta
@@ -3994,7 +3994,7 @@ CRITICAL RULES — follow exactly:
         # Update session (P8) — final save with complete data
         if self._session_mgr:
             try:
-                from agenticscanner.core.memory import ScanSession
+                from agenticscanner.intel.memory import ScanSession
                 s = ScanSession(
                     session_id=self.session_id, target=self.target,
                     started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",

@@ -110,7 +110,7 @@ class AppConfig:
         """Initialize SecretManager for credential masking and secure storage."""
         self._secret_manager = None
         try:
-            from agenticscanner.core.secret_manager import SecretManager
+            from agenticscanner.infra.secret_manager import SecretManager
             self._secret_manager = SecretManager()
             logger.debug("[Config] SecretManager initialized")
         except ImportError:

@@ -22,10 +22,10 @@ import logging
 
 # v6 modules
 try:
-    from agenticscanner.core.context_compressor import ContextCompressor
-    from agenticscanner.core.exploit_chain import ExploitChain
-    from agenticscanner.core.bounty_report import BountyReportGenerator
-    from agenticscanner.core.deduplicator import FindingDeduplicator
+    from agenticscanner.infra.context_compressor import ContextCompressor
+    from agenticscanner.scanners.exploit_chain import ExploitChain
+    from agenticscanner.reporting.bounty_report import BountyReportGenerator
+    from agenticscanner.infra.deduplicator import FindingDeduplicator
 except ImportError as _ie:
     ContextCompressor = None
     ExploitChain = None
@@ -34,11 +34,11 @@ except ImportError as _ie:
 
 # v7 modules: OOB detection, finding verification, browser automation, CVE lookup
 try:
-    from agenticscanner.core.oob_server import OOBServer
+    from agenticscanner.infra.oob_server import OOBServer
 except ImportError:
     OOBServer = None
 try:
-    from agenticscanner.core.verifier import FindingVerifier
+    from agenticscanner.scanners.verifier import FindingVerifier
 except ImportError:
     FindingVerifier = None
 try:
@@ -54,11 +54,11 @@ try:
 except ImportError:
     AuthAttackTool = None
 try:
-    from agenticscanner.core.cve_lookup import CVELookup
+    from agenticscanner.intel.cve_lookup import CVELookup
 except ImportError:
     CVELookup = None
 try:
-    from agenticscanner.core.exporter import export_report
+    from agenticscanner.reporting.exporter import export_report
 except ImportError:
     export_report = None
 import os
@@ -73,8 +73,8 @@ from dataclasses import dataclass, field
 from agenticscanner.ai.provider import AIProvider, ai_provider
 from agenticscanner.tools.ssh_executor import ssh_executor, SSHConfig
 from agenticscanner.config import config
-from agenticscanner.core.vuln_db import VULN_DB, enrich_finding, get_compliance_summary, VulnInfo
-from agenticscanner.core.scan_control import ScanControl, start_stdin_listener
+from agenticscanner.intel.vuln_db import VULN_DB, enrich_finding, get_compliance_summary, VulnInfo
+from agenticscanner.infra.scan_control import ScanControl, start_stdin_listener
 
 # Import shared models (extracted from this file for maintainability)
 from agenticscanner.agents.models import (

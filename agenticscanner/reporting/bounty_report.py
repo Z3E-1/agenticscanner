@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from agenticscanner.core.vuln_db import VULN_DB, enrich_finding
+from agenticscanner.intel.vuln_db import VULN_DB, enrich_finding
 
 logger = logging.getLogger(__name__)
 
