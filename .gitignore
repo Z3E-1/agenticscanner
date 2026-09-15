@@ -14,3 +14,6 @@ rag_db_test/
 memory/
 rag_db/
 rag_corpus/
+sessions/
+reports_validation/
+live_scan_analysis.md
