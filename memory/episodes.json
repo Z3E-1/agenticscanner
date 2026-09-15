@@ -1870,5 +1870,194 @@
       "rce"
     ],
     "notes": ""
+  },
+  {
+    "timestamp": "2026-09-14T16:41:53.472296",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [],
+    "successful_tools": [
+      "nmap_scan",
+      "nikto_scan"
+    ],
+    "failed_tools": [
+      "gobuster_dir"
+    ],
+    "attack_patterns": [],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-09-14T17:25:13.556219",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "lfi",
+        "title": "LFI in 'item' - /Templatize.asp"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLI in 'tfUName' - /Login.asp"
+      },
+      {
+        "severity": "critical",
+        "category": "sqli",
+        "title": "SQLI in 'tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "ssi",
+        "title": "SSI in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /Login.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Register.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "idor",
+        "title": "IDOR in 'id' - /showforum.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfRName,tfEmail,tfUPass' - /Register.asp"
+      }
+    ],
+    "successful_tools": [
+      "nmap_scan"
+    ],
+    "failed_tools": [
+      "auth_login"
+    ],
+    "attack_patterns": [
+      "SQL Injection",
+      "SSI",
+      "AUTH",
+      "HTTP_PARAMETER_POLLUTION",
+      "CSRF",
+      "Security Headers",
+      "Local File Inclusion",
+      "IDOR"
+    ],
+    "false_positives": [],
+    "notes": ""
+  },
+  {
+    "timestamp": "2026-09-14T23:14:32.772268",
+    "target_domain": "vulnweb.com",
+    "technologies": [],
+    "findings_summary": [
+      {
+        "severity": "low",
+        "category": "headers",
+        "title": "HEADERS in '?' - /"
+      },
+      {
+        "severity": "high",
+        "category": "lfi",
+        "title": "LFI in 'item' - /Templatize.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfSearch' - /Search.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfUName' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "sqli",
+        "title": "SQLI in 'tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "ssi",
+        "title": "SSI in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "auth",
+        "title": "AUTH in '?' - /Login.asp"
+      },
+      {
+        "severity": "high",
+        "category": "xss",
+        "title": "XSS in 'tfSearch' - /Search.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Login.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "http_parameter_pollution",
+        "title": "HTTP_PARAMETER_POLLUTION in 'RetURL' - /Register.asp"
+      },
+      {
+        "severity": "medium",
+        "category": "idor",
+        "title": "IDOR in 'id' - /showforum.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfUPass' - /Login.asp"
+      },
+      {
+        "severity": "low",
+        "category": "csrf",
+        "title": "CSRF in 'tfUName,tfRName,tfEmail,tfUPass' - /Register.asp"
+      },
+      {
+        "severity": "critical",
+        "category": "auth_bypass",
+        "title": "Authenticated access obtained via SQLi auth-bypass"
+      }
+    ],
+    "successful_tools": [],
+    "failed_tools": [],
+    "attack_patterns": [
+      "CSRF",
+      "AUTH_BYPASS",
+      "SSI",
+      "Security Headers",
+      "Local File Inclusion",
+      "HTTP_PARAMETER_POLLUTION",
+      "AUTH",
+      "IDOR",
+      "Cross-Site Scripting",
+      "SQL Injection"
+    ],
+    "false_positives": [],
+    "notes": ""
   }
 ]
