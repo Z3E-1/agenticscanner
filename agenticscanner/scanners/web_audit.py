@@ -1058,8 +1058,12 @@ _XML_ERRORS = re.compile(r"not well-formed|XML parsing error|SAXParse|xmlParseEn
                          r"lxml\.etree\.XMLSyntaxError|System\.Xml\.XmlException|premature end of data|"
                          r"Opening and ending tag mismatch|expected '>'|"
                          r"error on line \d+ at column|junk after document element", re.IGNORECASE)
+# Only tokens that appear in an ACTUAL metadata RESPONSE BODY — never in the request URL we inject.
+# (Dropped 'computeMetadata' and 'meta-data/hostname': those are payload-URL path fragments, so a plain
+# reflection of our injected URL matched them and produced phantom SSRF on every mined param.)
 _SSRF_META = re.compile(r"ami-id|instance-id|iam/security-credentials|placement/availability|"
-                        r"computeMetadata|\"project(?:Id)?\"|meta-data/hostname", re.IGNORECASE)
+                        r"\"project(?:Id)?\"|security-credentials|accessKeyId|SecretAccessKey",
+                        re.IGNORECASE)
 # NoSQL (Mongo/Couch/Redis/etc.) parser/driver errors — distinct from _SQL_ERRORS so a Mongo app
 # isn't mislabelled as SQL injection.
 _NOSQL_ERRORS = re.compile(
@@ -1215,6 +1219,29 @@ class ActiveAuditor:
                 return [WebFinding("sqli", "high", ip.base.url, ip.name,
                         f"error-based: appending {ch!r} produced a DB error: '{m.group(0)[:90]}'.",
                         "error-based", 0.9, verified=True)]
+        # status-transition — a lone quote that flips a 2xx baseline to a 5xx server error, reverted
+        # by a balanced '', is a broken SQL query surfacing as HTTP 500. MANY real stacks (IIS/ASP
+        # custom errors, hardened apps) return a GENERIC 500 with NO SQL text and NO usable size-diff,
+        # so both the error-string and size paths miss it — this status flip is the reliable general
+        # signal. (This is exactly why showforum.asp?id / showthread.asp?id — 200 then 500 on a quote —
+        # were reported only as IDOR: the size-diff never fired on the erroring page.)
+        if (ip.kind in self.HEAVY_KINDS and base.status and 200 <= base.status < 400
+                and r_quote.status and 500 <= r_quote.status < 600 and not base_has_err):
+            # A lone quote broke a 2xx page into a 5xx. Confirm it's SQL (not an app that 5xx's on any
+            # junk) with a restore that returns to baseline. Two contexts: '' balances a STRING param
+            # (x='1''' ok); " AND 1=1" balances a NUMERIC param (id=1' breaks, id=1 AND 1=1 runs and
+            # returns the SAME row → injectable). Numeric restore also checks the body ~ baseline so a
+            # generic 200 error page can't pass. Covers showforum/showthread id that '' alone missed.
+            for restore, need_sig in (("''", False), (" AND 1=1", True)):
+                rb = await self.client.send(ip.mutate(ip.original + restore))
+                if not (rb.status and 200 <= rb.status < 400):
+                    continue
+                if need_sig and not _close(_volatile_stripped_len(rb.text), base_sig, tol=0.2, floor=200):
+                    continue
+                return [WebFinding("sqli", "high", ip.base.url, ip.name,
+                        f"quote breaks the query (HTTP {base.status}->{r_quote.status}); '{restore.strip()}' "
+                        f"restores it (HTTP {rb.status}) — SQL injection confirmed (status-differential).",
+                        "quote-diff", 0.9, verified=True)]
         # quote-differential — an odd quote breaks the query (response changes a lot) and a
         # balanced pair restores it. Reliable even when NO error string is shown (testaspnet:
         # id=2' returns a blank page, id=2'' returns the article again).
@@ -1502,7 +1529,15 @@ class ActiveAuditor:
         for tgt in ("http://169.254.169.254/latest/meta-data/",
                     "http://metadata.google.internal/computeMetadata/v1/instance/"):
             r = await self.client.send(ip.mutate(tgt))
-            if r.status and _SSRF_META.search(r.text or ""):
+            body = r.text or ""
+            # The injected URL (e.g. ".../computeMetadata/...") is itself matched by _SSRF_META,
+            # so a plain reflection of our payload would fire falsely. Remove every form of the
+            # request URL from the haystack before matching — only genuinely fetched metadata
+            # (real ami-id/instance-id values, not our own string) then survives.
+            hay = body.replace(tgt, "")
+            for enc in (_url.quote(tgt, safe=""), _url.quote(tgt), _url.quote_plus(tgt)):
+                hay = hay.replace(enc, "")
+            if r.status and _SSRF_META.search(hay):
                 return [WebFinding("ssrf", "high", ip.base.url, ip.name,
                         f"SSRF: fetching {tgt} returned internal cloud-metadata content.",
                         "in-band", 0.85, verified=True)]
@@ -1512,13 +1547,18 @@ class ActiveAuditor:
     async def _ssi(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
         if ip.kind not in self.HEAVY_KINDS:
             return []
-        mark = "9ssi137mark"
-        r = await self.client.send(ip.mutate(f'<!--#exec cmd="echo {mark}"-->'))
+        # Reflection-proof oracle: a COMPUTED value the literal payload NEVER contains. A plain
+        # reflection — or template comment-stripping — echoes the operands back but can never produce
+        # their SUM; only genuine server-side #exec of `expr` does. (The old echo-mark oracle fired on
+        # ANY endpoint that merely reflects input, e.g. testasp's mined params — 16 phantom SSI.)
+        a, b = 916337, 82609
+        expected = str(a + b)                          # 998946 — unforgeable by reflection
+        r = await self.client.send(ip.mutate(f'<!--#exec cmd="expr {a} + {b}"-->'))
         body = r.text or ""
-        # executed → the marker appears WITHOUT the raw directive (which would mean reflection)
-        if mark in body and "<!--#exec" not in body:
+        if expected in body and str(a) not in body and str(b) not in body:
             return [WebFinding("ssi", "high", ip.base.url, ip.name,
-                    "SSI injection: an #exec directive was evaluated server-side.", "ssi-exec", 0.85, verified=True)]
+                    f"SSI injection: an #exec directive was evaluated server-side "
+                    f"(expr {a}+{b} returned {expected}).", "ssi-exec", 0.9, verified=True)]
         return []
 
     # -- LDAP / XPath injection (error-based) --------------------------------

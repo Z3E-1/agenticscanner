@@ -437,7 +437,8 @@ class ToolExecutor:
         ipv6_flag = ""
         if args.get("ipv6") or ":" in target:
             ipv6_flag = " -6"
-        out, err, code = self._ssh(f"nmap{ipv6_flag} {nmap_args} {self._sanitize_shell_arg(target)}", timeout=600)
+        out, err, code = self._ssh(f"nmap{ipv6_flag} {nmap_args} {self._sanitize_shell_arg(target)}",
+                                   timeout=int(os.getenv("KALI_HEAVY_TOOL_TIMEOUT_S", "300")))
         return code == 0 or bool(out), self._truncate(out or err)
 
     def _tool_whatweb(self, args: dict) -> tuple[bool, str]:
@@ -579,7 +580,8 @@ class ToolExecutor:
         wl = re.sub(r'[^a-zA-Z0-9/_\-.]', '', wl)
         ext = re.sub(r'[^a-zA-Z0-9,]', '', ext)
         out, err, code = self._ssh(
-            f"gobuster dir -u {self._sanitize_shell_arg(target)} -w {self._sanitize_shell_arg(wl)} -x {ext} -t 30 -q --no-error 2>/dev/null", timeout=600)
+            f"gobuster dir -u {self._sanitize_shell_arg(target)} -w {self._sanitize_shell_arg(wl)} -x {ext} -t 30 -q --no-error 2>/dev/null",
+            timeout=int(os.getenv("KALI_HEAVY_TOOL_TIMEOUT_S", "300")))
         return True, out or err or "No results"
 
     def _tool_dirsearch(self, args: dict) -> tuple[bool, str]:
@@ -592,7 +594,7 @@ class ToolExecutor:
         out, err, code = self._ssh(
             f"dirsearch -u {t} -e {ext} -t 30 --format plain -q 2>/dev/null || "
             f"python3 /opt/dirsearch/dirsearch.py -u {t} -e {ext} -t 30 -q 2>/dev/null",
-            timeout=600)
+            timeout=int(os.getenv("KALI_HEAVY_TOOL_TIMEOUT_S", "300")))
         return True, out or err or "dirsearch not available"
 
     def _tool_subfinder(self, args: dict) -> tuple[bool, str]:
@@ -606,10 +608,12 @@ class ToolExecutor:
         target = self._validate_target(args.get("target") or args.get("url") or args.get("domain") or "")
         if not target:
             return False, "ERROR: Invalid target"
-        # Run nikto with comprehensive options for bug bounty
+        # Run nikto with comprehensive options for bug bounty. maxtime bounded so one nikto run can't
+        # eat a big slice of a paced scan (it took ~9.5min at the old 600s SSH ceiling); env-overridable.
+        _nk = int(os.getenv("KALI_HEAVY_TOOL_TIMEOUT_S", "300"))
         out, err, code = self._ssh(
-            f"nikto -h {self._sanitize_shell_arg(target)} -C all -Tuning 123456789abcde -maxtime 300s 2>&1",
-            timeout=360)
+            f"nikto -h {self._sanitize_shell_arg(target)} -C all -Tuning 123456789abcde -maxtime {_nk}s 2>&1",
+            timeout=_nk + 60)
         result = out or err
         if not result or len(result.strip()) < 20:
             result = err or "Nikto produced no output"
