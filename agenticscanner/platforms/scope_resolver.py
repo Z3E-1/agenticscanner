@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Callable, Union
 
-from agenticscanner.core.scope import ScopeManager, ScopeTarget, BountyScope
+from agenticscanner.infra.scope import ScopeManager, ScopeTarget, BountyScope
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +202,7 @@ class BountyScopeResolver:
         self.on_status(f"Scope saved to {scope_file}")
 
         # 4. Run through BountyPipeline
-        from agenticscanner.core.pipeline import BountyPipeline
+        from agenticscanner.infra.pipeline import BountyPipeline
 
         # Prepare targets with out-of-scope exclusions
         targets_for_pipeline = []

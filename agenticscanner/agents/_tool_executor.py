@@ -27,13 +27,13 @@ class ToolExecutor:
         self._http2_supported: Optional[bool] = None  # Cached HTTP/2 support detection
         # Circuit breaker for SSH/tool execution resilience
         try:
-            from agenticscanner.core.robustness import CircuitBreakerRegistry
+            from agenticscanner.infra.robustness import CircuitBreakerRegistry
             self._cb_registry = CircuitBreakerRegistry()
         except ImportError:
             self._cb_registry = None
         # Rate limiter for tool/scan execution throttling
         try:
-            from agenticscanner.core.rate_limiter import RateLimiter
+            from agenticscanner.infra.rate_limiter import RateLimiter
             self._rate_limiter = RateLimiter(global_rps=10.0, max_concurrent=5)
             logger.info("[ToolExecutor] Rate limiter active")
         except ImportError:
@@ -989,7 +989,7 @@ class ToolExecutor:
         FlareSolverr (FLARESOLVERR_URL). AUTHORIZED targets only; no-op unless configured."""
         import os as _os
         try:
-            from agenticscanner.core.captcha_solver import detect_captcha, CaptchaSolver, FlareSolverr
+            from agenticscanner.infra.captcha_solver import detect_captcha, CaptchaSolver, FlareSolverr
         except Exception as e:
             return False, f"ERROR: captcha module unavailable: {e}"
         url = self._validate_url(args.get("url", ""))
@@ -1058,7 +1058,7 @@ class ToolExecutor:
         flow into the KB via _auto_detect_findings (the [WEBAUDIT_JSON] block below)."""
         import os as _os
         try:
-            from agenticscanner.core.web_audit import run_web_audit_sync
+            from agenticscanner.scanners.web_audit import run_web_audit_sync
         except Exception as e:
             return False, f"ERROR: web_audit module unavailable: {e}"
         url = self._validate_url(args.get("url", ""))

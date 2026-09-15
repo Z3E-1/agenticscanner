@@ -138,19 +138,19 @@ def _startup_health_check(verbose: bool = False):
 
     # Module availability check
     _modules = {
-        "Context Compressor": "agenticscanner.core.context_compressor.ContextCompressor",
-        "Exploit Chain": "agenticscanner.core.exploit_chain.ExploitChain",
-        "Bounty Report": "agenticscanner.core.bounty_report.BountyReportGenerator",
-        "Deduplicator": "agenticscanner.core.deduplicator.FindingDeduplicator",
-        "OOB Server": "agenticscanner.core.oob_server.OOBServer",
-        "Finding Verifier": "agenticscanner.core.verifier.FindingVerifier",
-        "CVE Lookup": "agenticscanner.core.cve_lookup.CVELookup",
+        "Context Compressor": "agenticscanner.infra.context_compressor.ContextCompressor",
+        "Exploit Chain": "agenticscanner.scanners.exploit_chain.ExploitChain",
+        "Bounty Report": "agenticscanner.reporting.bounty_report.BountyReportGenerator",
+        "Deduplicator": "agenticscanner.infra.deduplicator.FindingDeduplicator",
+        "OOB Server": "agenticscanner.infra.oob_server.OOBServer",
+        "Finding Verifier": "agenticscanner.scanners.verifier.FindingVerifier",
+        "CVE Lookup": "agenticscanner.intel.cve_lookup.CVELookup",
         "Browser Automation": "agenticscanner.tools.browser_automation.ModernWebScanner",
         "API Security": "agenticscanner.tools.api_security_tool.APISecurityTool",
         "Auth Attack": "agenticscanner.tools.auth_attack_tool.AuthAttackTool",
-        "RAG System": "agenticscanner.core.rag.RAGSystem",
-        "Secret Manager": "agenticscanner.core.secret_manager.SecretManager",
-        "Exporter": "agenticscanner.core.exporter.export_report",
+        "RAG System": "agenticscanner.intel.rag.RAGSystem",
+        "Secret Manager": "agenticscanner.infra.secret_manager.SecretManager",
+        "Exporter": "agenticscanner.reporting.exporter.export_report",
     }
 
     available = []
@@ -243,7 +243,7 @@ def hunt(
         raise typer.Exit(1)
 
     # Run pipeline
-    from agenticscanner.core.pipeline import BountyPipeline
+    from agenticscanner.infra.pipeline import BountyPipeline
 
     def status_cb(msg):
         console.print(f"  {msg}")
@@ -532,7 +532,7 @@ def resume(
     console.print(BANNER)
 
     try:
-        from agenticscanner.core.memory import SessionManager
+        from agenticscanner.intel.memory import SessionManager
         mgr = SessionManager()
         sessions = mgr.list_sessions()
         
@@ -597,7 +597,7 @@ def sessions(
     console.print(BANNER)
 
     try:
-        from agenticscanner.core.memory import SessionManager
+        from agenticscanner.intel.memory import SessionManager
         mgr = SessionManager()
         all_sessions = mgr.list_sessions(target=target if target else None)
         
@@ -1059,7 +1059,7 @@ def rag_ingest(
       agenticscanner rag-ingest ./docs/methodology/\n
       agenticscanner rag-ingest notes.md https://portswigger.net/web-security/ssrf
     """
-    from agenticscanner.core.rag import RAGSystem
+    from agenticscanner.intel.rag import RAGSystem
     rag = RAGSystem()
     rag.initialize()
     if not getattr(rag, "_initialized", False):
@@ -1104,7 +1104,7 @@ def rag_fetch(
     import tarfile
     import httpx
     from pathlib import Path
-    from agenticscanner.core.rag import RAGSystem
+    from agenticscanner.intel.rag import RAGSystem
     cache_dir = Path("./rag_corpus")
     cache_dir.mkdir(parents=True, exist_ok=True)
     picks = sources or list(_RAG_SOURCES.keys())
@@ -1190,7 +1190,7 @@ def scope(
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
-    from agenticscanner.core.scope import ScopeManager
+    from agenticscanner.infra.scope import ScopeManager
 
     _ensure_ssh()
 
@@ -1366,7 +1366,7 @@ def rag_seed(
     console.print("[cyan]Seeding RAG knowledge base...[/cyan]")
 
     try:
-        from agenticscanner.core.rag import RAGSystem
+        from agenticscanner.intel.rag import RAGSystem
         rag = RAGSystem()
         rag.initialize()
         if not rag._initialized:
@@ -1586,22 +1586,22 @@ def _show_status():
     # v7 features
     features = []
     try:
-        from agenticscanner.core.verifier import FindingVerifier
+        from agenticscanner.scanners.verifier import FindingVerifier
         features.append("[green]Finding Verification (FP<10%)[/green]")
     except ImportError:
         features.append("[dim]Finding Verification[/dim]")
     try:
-        from agenticscanner.core.oob_server import OOBServer
+        from agenticscanner.infra.oob_server import OOBServer
         features.append("[green]OOB Blind Detection (interactsh)[/green]")
     except ImportError:
         features.append("[dim]OOB Blind Detection[/dim]")
     try:
-        from agenticscanner.core.cve_lookup import CVELookup
+        from agenticscanner.intel.cve_lookup import CVELookup
         features.append("[green]CVE Intelligence (NVD 2.0)[/green]")
     except ImportError:
         features.append("[dim]CVE Intelligence[/dim]")
     try:
-        from agenticscanner.core.waf import WAFDetector
+        from agenticscanner.scanners.waf import WAFDetector
         features.append("[green]WAF Detection + Evasion[/green]")
     except ImportError:
         features.append("[dim]WAF Detection[/dim]")
@@ -1611,22 +1611,22 @@ def _show_status():
     except ImportError:
         features.append("[dim]Browser Automation[/dim]")
     try:
-        from agenticscanner.core.rag import RAGSystem
+        from agenticscanner.intel.rag import RAGSystem
         features.append("[green]RAG Knowledge[/green]")
     except ImportError:
         features.append("[dim]RAG Knowledge[/dim]")
     try:
-        from agenticscanner.core.memory import SessionManager, EpisodicMemory
+        from agenticscanner.intel.memory import SessionManager, EpisodicMemory
         features.append("[green]Session Resume + Episodic Memory[/green]")
     except ImportError:
         features.append("[dim]Session Resume[/dim]")
     try:
-        from agenticscanner.core.token_manager import TokenManager
+        from agenticscanner.infra.token_manager import TokenManager
         features.append("[green]Token Manager[/green]")
     except ImportError:
         features.append("[dim]Token Manager[/dim]")
     try:
-        from agenticscanner.core.exporter import export_report
+        from agenticscanner.reporting.exporter import export_report
         features.append("[green]Export: SARIF + CSV + Markdown[/green]")
     except ImportError:
         features.append("[dim]Export Formats[/dim]")

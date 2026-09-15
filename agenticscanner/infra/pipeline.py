@@ -19,7 +19,7 @@ from typing import Optional, Callable
 
 from agenticscanner.ai.provider import AIProvider, ai_provider
 from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
-from agenticscanner.core.scope import ScopeManager, ScopeTarget, BountyScope
+from agenticscanner.infra.scope import ScopeManager, ScopeTarget, BountyScope
 from agenticscanner.tools.ssh_executor import ssh_executor, SSHConfig
 from agenticscanner.config import config
 
