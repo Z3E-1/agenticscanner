@@ -24,17 +24,19 @@ logger = logging.getLogger(__name__)
 # ═══════════════════════════════════════════════════════════════
 
 TASK_ROUTES = {
-    "pentest_reasoning": ["groq", "lmstudio", "ollama"],
-    "report_writing":    ["groq", "lmstudio", "ollama"],
-    "code_analysis":     ["groq", "lmstudio", "ollama"],
-    "quick_decision":    ["lmstudio", "ollama", "groq"],
-    "local_private":     ["lmstudio", "ollama"],
-    "summarize":         ["groq", "lmstudio", "ollama"],
+    # nvidia (build.nvidia.com) first: reliable hosted reasoning models with tool-calling, no local VRAM.
+    "pentest_reasoning": ["nvidia", "groq", "lmstudio", "ollama"],
+    "report_writing":    ["nvidia", "groq", "lmstudio", "ollama"],
+    "code_analysis":     ["nvidia", "groq", "lmstudio", "ollama"],
+    "quick_decision":    ["nvidia", "lmstudio", "ollama", "groq"],
+    "local_private":     ["lmstudio", "ollama"],          # privacy-only: never routes to a cloud provider
+    "summarize":         ["nvidia", "groq", "lmstudio", "ollama"],
 }
 
 PROVIDER_CAPS = {
     "gemini":      {"function_calling": True,  "max_tokens": 1_000_000, "speed": "medium", "quality": "high"},
     "groq":        {"function_calling": True,  "max_tokens": 128_000,   "speed": "fast",   "quality": "high"},
+    "nvidia":      {"function_calling": True,  "max_tokens": 128_000,   "speed": "fast",   "quality": "high"},
     "ollama":      {"function_calling": False, "max_tokens": 8_192,     "speed": "slow",   "quality": "medium"},
     "huggingface": {"function_calling": False, "max_tokens": 4_096,     "speed": "medium", "quality": "medium"},
     "openrouter":  {"function_calling": True,  "max_tokens": 128_000,   "speed": "medium", "quality": "high"},
@@ -118,8 +120,8 @@ class AIProvider:
         order = []
         if primary in available:
             order.append(primary)
-        # Ensure groq and ollama are high priority (groq=quality, ollama=reliability)
-        for p in ["groq", "ollama"]:
+        # Ensure nvidia/groq/ollama are high priority (nvidia+groq=hosted quality, ollama=local fallback)
+        for p in ["nvidia", "groq", "ollama"]:
             if p in available and p not in order:
                 order.append(p)
         for p in available:
@@ -251,6 +253,20 @@ class AIProvider:
                 except TypeError:
                     return ChatOpenAI(model_kwargs={"reasoning_effort": effort}, **base_kwargs)
             return ChatOpenAI(**base_kwargs)
+
+        elif name == "nvidia" and ai.nvidia_api_key:
+            # build.nvidia.com (NIM) exposes an OpenAI-compatible endpoint — reuse ChatOpenAI, no new dep.
+            try:
+                from langchain_openai import ChatOpenAI
+            except ImportError:
+                from langchain_community.chat_models import ChatOpenAI
+            return ChatOpenAI(
+                model=ai.nvidia_model,
+                api_key=SecretStr(ai.nvidia_api_key),
+                base_url=ai.nvidia_base_url,
+                temperature=0.1, max_tokens=8192,
+                timeout=60, max_retries=1,
+            )
 
         return None
 
