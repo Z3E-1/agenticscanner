@@ -45,6 +45,10 @@ class AIConfig:
     # are listed but NOT deployed for direct inference (404), and older ones EOL (410) — verify before use.
     nvidia_model: str = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
     nvidia_base_url: str = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+    # Deployed NVIDIA models are mostly reasoning-first: they emit a verbose <think> pass before the
+    # answer/tool-call (~40s/call → blows the FC timeout). Disable it so they respond directly (~5s,
+    # measured) with tool-calls intact. Set false only if a chosen model rejects the flag (HTTP 400).
+    nvidia_disable_thinking: bool = os.getenv("NVIDIA_DISABLE_THINKING", "true").lower() in ("true", "1", "yes")
 
     # LMStudio (local OpenAI-compatible server — https://lmstudio.ai)
     lmstudio_enabled: bool = os.getenv("LMSTUDIO_ENABLED", "false").lower() in ("true", "1", "yes")

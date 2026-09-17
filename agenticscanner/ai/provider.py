@@ -263,13 +263,24 @@ class AIProvider:
                 from langchain_openai import ChatOpenAI
             except ImportError:
                 from langchain_community.chat_models import ChatOpenAI
-            return ChatOpenAI(
+            nv_kwargs = dict(
                 model=ai.nvidia_model,
                 api_key=SecretStr(ai.nvidia_api_key),
                 base_url=ai.nvidia_base_url,
                 temperature=0.1, max_tokens=8192,
-                timeout=60, max_retries=1,
+                timeout=120, max_retries=1,
             )
+            # Deployed NVIDIA models are reasoning-first — they burn ~40s emitting a <think> pass before
+            # the tool-call, which overruns the FC timeout. chat_template_kwargs.enable_thinking=False
+            # makes them answer directly (~5s, measured) with tool-calls intact. langchain forwards it via
+            # `extra_body` (newer) or `model_kwargs["extra_body"]` (older).
+            if getattr(ai, "nvidia_disable_thinking", True):
+                extra = {"chat_template_kwargs": {"enable_thinking": False}}
+                try:
+                    return ChatOpenAI(extra_body=extra, **nv_kwargs)
+                except TypeError:
+                    return ChatOpenAI(model_kwargs={"extra_body": extra}, **nv_kwargs)
+            return ChatOpenAI(**nv_kwargs)
 
         return None
 
@@ -481,7 +492,7 @@ class AIProvider:
                 if system_prompt:
                     messages.append(SystemMessage(content=system_prompt))
                 messages.append(HumanMessage(content=prompt))
-                fc_timeout = 180 if pname in ("lmstudio", "ollama") else 60
+                fc_timeout = 180 if pname in ("lmstudio", "ollama", "nvidia") else 60
                 response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=fc_timeout)
                 self._rate_limiter.record_call(pname)
                 tool_calls = []
