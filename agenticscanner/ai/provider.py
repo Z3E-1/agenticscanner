@@ -45,13 +45,16 @@ PROVIDER_CAPS = {
 
 
 def _is_thinking_model(llm) -> bool:
-    """Detect Qwen3-thinking or similar thinking/reasoning models that use reasoning_content.
-    These models burn tokens on internal chain-of-thought and can't reliably produce
-    structured function calls via the OpenAI API."""
+    """Detect reasoning/'thinking' models that emit reasoning_content and burn tokens on internal
+    chain-of-thought — they can't reliably produce structured function calls via the OpenAI tools API,
+    so the engine routes them to the text-ReAct path (and extracts their reasoning_content) instead.
+    Covers Qwen/DeepSeek-R1 plus the reasoning-first families in the NVIDIA build.nvidia.com catalog
+    (nemotron-ultra/super, kimi) so picking one of those there still drives the loop correctly."""
     model_name = str(getattr(llm, "model_name", getattr(llm, "model", ""))).lower()
-    return ("thinking" in model_name or "reasoning" in model_name) and (
-        "qwen3" in model_name or "qwen2.5" in model_name or "deepseek" in model_name
-    )
+    return any(k in model_name for k in (
+        "thinking", "reasoning", "-r1", "deepseek-r1", "qwq", "/o1", "/o3",
+        "nemotron-ultra", "nemotron-3-ultra", "nemotron-super", "kimi",
+    ))
 
 
 def _content_to_text(content) -> str:
