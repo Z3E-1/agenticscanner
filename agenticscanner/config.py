@@ -37,6 +37,13 @@ class AIConfig:
     # OpenRouter
     openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "")
 
+    # NVIDIA build.nvidia.com (NIM / API Catalog — OpenAI-compatible, FREE tier, reliable cloud).
+    # Free key at https://build.nvidia.com (starts with 'nvapi-'). Great fix when a local model is too
+    # heavy to load: powerful hosted models (llama-3.3-70b etc.) with tool-calling, no VRAM needed.
+    nvidia_api_key: str = os.getenv("NVIDIA_API_KEY", "")
+    nvidia_model: str = os.getenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")
+    nvidia_base_url: str = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+
     # LMStudio (local OpenAI-compatible server — https://lmstudio.ai)
     lmstudio_enabled: bool = os.getenv("LMSTUDIO_ENABLED", "false").lower() in ("true", "1", "yes")
     lmstudio_base_url: str = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
@@ -140,6 +147,8 @@ class AppConfig:
             warnings.append("OPENROUTER_API_KEY not set - OpenRouter provider won't work")
         if not self.ai.huggingface_api_key and self.ai.primary_provider == "huggingface":
             warnings.append("HUGGINGFACE_API_KEY not set - HuggingFace provider won't work")
+        if not self.ai.nvidia_api_key and self.ai.primary_provider == "nvidia":
+            warnings.append("NVIDIA_API_KEY not set - NVIDIA (build.nvidia.com) provider won't work")
 
         # ── SSH ───────────────────────────────────────────────────────────
         if self.ssh.enabled:
@@ -194,6 +203,8 @@ class AppConfig:
             providers.append("huggingface")
         if self.ai.openrouter_api_key:
             providers.append("openrouter")
+        if self.ai.nvidia_api_key:
+            providers.append("nvidia")
         if self.ai.lmstudio_enabled:
             providers.append("lmstudio")
         # Ollama is always potentially available
