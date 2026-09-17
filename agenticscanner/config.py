@@ -41,7 +41,9 @@ class AIConfig:
     # Free key at https://build.nvidia.com (starts with 'nvapi-'). Great fix when a local model is too
     # heavy to load: powerful hosted models (llama-3.3-70b etc.) with tool-calling, no VRAM needed.
     nvidia_api_key: str = os.getenv("NVIDIA_API_KEY", "")
-    nvidia_model: str = os.getenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")
+    # Live-verified fast instruct model with tool-calling on the free tier (~2.6s). Many catalog models
+    # are listed but NOT deployed for direct inference (404), and older ones EOL (410) — verify before use.
+    nvidia_model: str = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
     nvidia_base_url: str = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
 
     # LMStudio (local OpenAI-compatible server — https://lmstudio.ai)
