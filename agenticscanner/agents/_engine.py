@@ -1003,9 +1003,13 @@ class AgenticPentestEngine(ExploitationMixin):
                 raw = raw[:300] + "..."
             memory_ctx = raw
 
+        # Render an OBSERVATION HISTORY: each prior action WITH a slice of what it returned, so the
+        # model can compare a baseline response against an injected one across turns (the core operation
+        # for confirming SQLi/XSS/LFI). Before, only tool+args were shown and every result was dropped.
         done_list = []
-        for a in (self.kb.actions_taken + self.kb.failed_actions)[-15:]:
-            done_list.append(f"  - {a['tool']}({a.get('args', '')[:60]})")
+        for a in (self.kb.actions_taken + self.kb.failed_actions)[-12:]:
+            _s = (a.get('summary', '') or '').replace('\n', ' ').strip()[:300]
+            done_list.append(f"  - {a['tool']}({a.get('args', '')[:60]})" + (f"  => {_s}" if _s else ""))
         # Show recorded findings explicitly so AI doesn't re-add them (cap to the most
         # recent to keep the prompt lean on long scans).
         if self.kb.findings:
@@ -3182,7 +3186,7 @@ ITER: {self.iteration}/{self.max_iterations}
             "iteration": self.iteration, "tool": action,
             "args": json.dumps(action_input)[:150],
             "success": success,
-            "summary": self._last_observation[:200],
+            "summary": self._last_observation[:500],
             "exec_time": exec_time,
         }
         if success:

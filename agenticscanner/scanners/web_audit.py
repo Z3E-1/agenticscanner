@@ -1454,6 +1454,20 @@ class ActiveAuditor:
 
     # -- command injection (time-based) --------------------------------------
     async def _cmdi(self, ip: InsertionPoint, base: Response) -> list[WebFinding]:
+        # In-band OS command injection (reflection-proof) — runs regardless of time_checks. Append a
+        # shell separator + `id`; the output `uid=NN(name) gid=NN(...)` is produced ONLY by execution and
+        # cannot appear from a mere reflection of the payload (which is just ';id'). This is the classic
+        # DVWA /exec/ vuln that Burp finds trivially but our time-only detector missed when time_checks off.
+        if ip.kind in self.HEAVY_KINDS:
+            _IDRE = re.compile(r"uid=\d+\([^)]+\)\s*gid=\d+\(")
+            base_id = bool(_IDRE.search(base.text or ""))
+            for pay in (";id", "|id", "`id`", "$(id)", "%0aid", "&&id"):
+                r = await self.client.send(ip.mutate(str(ip.original) + pay))
+                if r.status and _IDRE.search(r.text or "") and not base_id:
+                    ev = _IDRE.search(r.text or "").group(0)[:80]
+                    return [WebFinding("rce", "critical", ip.base.url, ip.name,
+                            f"OS command injection (in-band): payload {pay!r} executed `id` -> {ev}",
+                            "in-band", 0.95, verified=True)]
         if not self.time_checks or ip.kind not in self.HEAVY_KINDS or base.elapsed_ms >= 3000:
             return []
         for payload in _CMD_TIME[:3]:
