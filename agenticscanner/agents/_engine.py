@@ -1034,12 +1034,13 @@ class AgenticPentestEngine(ExploitationMixin):
         if getattr(self, "_operator_guidance", None):
             guidance = "\n".join(f"  - {g}" for g in self._operator_guidance[-8:])
             operator_ctx = (
-                "\n=== OPERATOR / SUPERVISOR GUIDANCE (HIGHEST PRIORITY — OVERRIDES your own plan) ===\n"
+                "\n=== SUPERVISOR GUIDANCE (a second model watching the WHOLE run) ===\n"
                 f"{guidance}\n"
-                "This is a DIRECT ORDER. Your VERY NEXT action MUST be exactly the tool + URL named in the "
-                "most recent [SUPERVISOR] line above — do NOT run recon, do NOT 'explore more', do NOT pick a "
-                "different tool. If a [SUPERVISOR] line says 'STOP <tool>', you must not run that tool again. "
-                "If you ignore this for 2 turns it will be auto-executed for you and your turn wasted.\n"
+                "STRONGLY PREFER the tool + URL named in the most recent [SUPERVISOR] line as your next "
+                "action — the supervisor sees patterns you may miss (e.g. you looping on one endpoint). "
+                "You MAY choose a different action ONLY when the OBSERVATION HISTORY above gives a clearly "
+                "better next step; never ignore it just to repeat something already in the DONE list. A "
+                "'STOP <tool>' line means that tool is exhausted here — switch approach, don't rerun it.\n"
             )
 
         advisor_ctx = ""
@@ -3469,6 +3470,24 @@ ITER: {self.iteration}/{self.max_iterations}
             self._auto_exploit_confirmed()
         except Exception as _aee:
             logger.warning(f"[auto-exploit] pass failed: {_aee}", exc_info=True)
+
+        # POST-LOGIN web_audit: the auth-chain above may have captured a session — re-audit the now
+        # reachable AUTHENTICATED surface. Login-gated apps (DVWA, most real targets) expose their real
+        # vulns only once logged in; the first autorun ran pre-login against public pages only. The
+        # web_audit tool forwards the captured session cookie, so this crawls + actively tests the
+        # post-login pages, then deterministically exploits whatever new SQLi/LFI/cmdi it confirms.
+        try:
+            if getattr(self.executor, "_auth_cookies", None) and \
+               os.getenv("POST_LOGIN_WEB_AUDIT", "true").lower() in ("true", "1", "yes"):
+                print("\n[*] Session captured — re-running web_audit over the AUTHENTICATED surface...")
+                _pok, _pout = self.executor._tool_web_audit(
+                    {"url": self.target, "max_pages": 25, "time_checks": False})
+                self._extract_knowledge("web_audit", {"url": self.target}, _pout or "")
+                self._auto_detect_findings("web_audit", {"url": self.target}, _pout or "")
+                self._auto_exploit_confirmed_sqli()
+                self._auto_exploit_confirmed_rce()
+        except Exception as _ple:
+            logger.warning(f"[post-login web_audit] failed: {_ple}", exc_info=True)
 
         try:
             while self.iteration < self.max_iterations and not self._interrupted:
