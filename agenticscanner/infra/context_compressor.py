@@ -13,20 +13,29 @@ class ContextCompressor:
     """Compress various tool outputs to minimize token usage."""
 
     # Maximum output size per tool type (chars)
+    # Exploit-relevant tools (HTTP responses / injection tests) keep a MUCH larger window — the model
+    # needs the raw request/response material (SQL error, reflected payload, dumped rows, file content)
+    # to reason and write a real PoC. Recon-summary tools stay compact.
     MAX_OUTPUT = {
-        "nmap_scan": 1500,
-        "nikto_scan": 2000,
-        "nuclei_scan": 2000,
-        "gobuster_dir": 1500,
-        "sqlmap_url": 1200,
-        "sqlmap_dump": 1500,
-        "fetch_page": 2500,
-        "xss_test": 800,
-        "lfi_test": 800,
-        "security_headers": 800,
-        "whatweb": 600,
-        "wafw00f": 400,
-        "default": 2000,
+        "nmap_scan": 2000,
+        "nikto_scan": 3000,
+        "nuclei_scan": 3000,
+        "gobuster_dir": 2000,
+        "sqlmap_url": 3500,
+        "sqlmap_dump": 6000,
+        "fetch_page": 6000,
+        "curl_get": 6000,
+        "curl_post": 6000,
+        "sqli_probe": 5000,
+        "xss_test": 4000,
+        "lfi_test": 4000,
+        "ssti_test": 4000,
+        "ssrf_test": 4000,
+        "commix_test": 4000,
+        "security_headers": 1200,
+        "whatweb": 800,
+        "wafw00f": 500,
+        "default": 3500,
     }
 
     def compress(self, tool_name: str, output: str) -> str:
@@ -43,7 +52,14 @@ class ContextCompressor:
 
         max_len = self.MAX_OUTPUT.get(tool_name, self.MAX_OUTPUT["default"])
         if len(result) > max_len:
-            result = result[:max_len] + f"\n...[truncated {len(output) - max_len} chars]"
+            # Keep BOTH ends: the injected-response evidence (SQL error, reflected payload, dumped
+            # rows, LFI file content) usually sits at the END of an HTTP body, so a head-only cut
+            # discards exactly what proves the vuln. Preserve head + tail like the executor's _truncate.
+            head = (max_len * 2) // 3
+            tail = max_len - head
+            result = (result[:head]
+                      + f"\n...[elided {len(result) - max_len} chars]...\n"
+                      + result[-tail:])
 
         return result
 
