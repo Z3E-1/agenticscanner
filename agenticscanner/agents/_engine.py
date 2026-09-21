@@ -1487,12 +1487,13 @@ ITER: {self.iteration}/{self.max_iterations}
                     severity=wf.get("severity", "medium"), category=cat,
                     title=f"{cat.upper()} in '{wparam or '?'}' - {urlparse(wurl).path or '/'}",
                     description=f"web_audit {wf.get('technique', '')} (deterministic)",
-                    evidence=(wf.get("evidence") or "")[:500],
+                    evidence=(wf.get("evidence") or "")[:1500],
                     url=wurl, tool_used="web_audit",
                     timestamp=datetime.now().isoformat(), exploitable=bool(wf.get("verified")),
                 )
                 try:
                     setattr(f, "param", wparam)
+                    setattr(f, "technique", wf.get("technique", ""))   # exploit-writer reads this
                 except Exception:
                     pass
                 self._verify_and_add_finding(

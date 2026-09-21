@@ -141,8 +141,11 @@ _TOOL_SECTIONS = _parse_tool_sections(AVAILABLE_TOOLS)
 PHASE_TOOL_SECTIONS = {
     ScanPhase.RECON:        ["RECON", "DISCOVERY", "RESEARCH", "NETWORK", "PARALLEL", "META"],
     ScanPhase.DISCOVERY:    ["DISCOVERY", "RECON", "BROWSER", "RESEARCH", "PARALLEL", "META"],
-    ScanPhase.EXPLOITATION: ["EXPLOIT", "API", "AUTH", "BROWSER", "PARALLEL", "META"],
-    ScanPhase.POST_EXPLOIT: ["POST", "EXPLOIT", "AUTH", "META"],
+    # DISCOVERY stays visible in EXPLOITATION/POST so the manual HTTP tools (curl_get/curl_post/
+    # fetch_page) the supervisor keeps ordering are actually shown to the model (they were hidden,
+    # so the worker was told to run a tool it couldn't see).
+    ScanPhase.EXPLOITATION: ["EXPLOIT", "API", "AUTH", "BROWSER", "DISCOVERY", "PARALLEL", "META"],
+    ScanPhase.POST_EXPLOIT: ["POST", "EXPLOIT", "AUTH", "DISCOVERY", "META"],
     ScanPhase.REPORTING:    ["META"],
 }
 
