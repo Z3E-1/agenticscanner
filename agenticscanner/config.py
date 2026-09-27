@@ -188,6 +188,14 @@ class AppConfig:
             providers.append("lmstudio")
         # Ollama is always potentially available
         providers.append("ollama")
+        # Honour AI_DISABLED_PROVIDERS — previously this env var was NEVER consumed,
+        # so dead providers (groq/gemini/openrouter/huggingface/ollama) were retried
+        # on EVERY AI call (119× each in one live scan), adding minutes of latency and
+        # driving the supervisor onto a dead model. Filter them out here.
+        disabled = {p.strip().lower()
+                    for p in os.getenv("AI_DISABLED_PROVIDERS", "").split(",") if p.strip()}
+        if disabled:
+            providers = [p for p in providers if p.lower() not in disabled]
         return providers
 
 

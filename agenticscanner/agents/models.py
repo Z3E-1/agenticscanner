@@ -5,6 +5,7 @@ Extracted from agentic_pentest.py to reduce God Object complexity.
 Contains: Evidence, Finding, KnowledgeBase, ScanPhase, phase configs.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -120,6 +121,17 @@ class KnowledgeBase:
         normalized_args = dict(args)
         if tool in ("sqlmap_url", "sqlmap_dump", "sqlmap_forms", "sqlmap_post", "xss_test", "lfi_test", "ssrf_test", "ssti_test", "open_redirect_test", "csrf_test", "cors_test", "idor_test", "xxe_test", "crlf_test", "host_header_test", "cache_poison_test", "jwt_test", "file_upload_test", "http_methods_test", "fetch_page"):
             url = normalized_args.get("url", "")
+            # Collapse '/./', trailing '/.', and duplicate slashes so bogus variants
+            # like '/fi/.?page=' dedup against the clean '/fi/?page=' (a malformed
+            # URL slipping dedup made one live scan loop on it 59×).
+            if url:
+                while "/./" in url:
+                    url = url.replace("/./", "/")
+                url = re.sub(r'(?<!:)/{2,}', '/', url)
+                url = url.replace("/.?", "/?")
+                if url.endswith("/."):
+                    url = url[:-1]
+                normalized_args["url"] = url
             if "?" in url:
                 # Normalize: keep base URL + param names only (strip values)
                 base, query = url.split("?", 1)
@@ -255,10 +267,11 @@ PHASE_TOOLS = {
                       "smb_enum", "snmp_enum", "ldap_enum", "ad_enum"],
     ScanPhase.DISCOVERY: ["gobuster_dir", "nikto_scan", "nuclei_scan", "fetch_page", "dirsearch",
                           "subfinder", "curl_get", "http_methods_test", "graphql_test",
-                          "subdomain_takeover_test", "clickjacking_test",
+                          "subdomain_takeover_test", "clickjacking_test", "crawl_and_extract_params",
                           "browser_scan", "browser_crawl", "browser_xss"],
     ScanPhase.EXPLOITATION: ["sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump",
-                              "xss_test", "lfi_test", "ssrf_test", "ssti_test", "ssh_command",
+                              "sqli_test", "nosqli_test", "cmdi_test",
+                              "xss_test", "stored_xss_test", "lfi_test", "ssrf_test", "ssti_test", "ssh_command",
                               "commix_test", "dalfox_xss",
                               "csrf_test", "cors_test", "open_redirect_test", "idor_test",
                               "jwt_test", "xxe_test", "file_upload_test", "crlf_test",
@@ -268,7 +281,8 @@ PHASE_TOOLS = {
                               "api_discover", "api_bola", "api_bfla", "api_ratelimit",
                               "api_mass_assign", "api_full_scan",
                               "auth_jwt_none", "auth_jwt_alg", "auth_oauth_state",
-                              "auth_pwd_reset", "auth_2fa_bypass", "auth_session_fix"],
+                              "auth_pwd_reset", "auth_2fa_bypass", "auth_session_fix",
+                              "access_control_test"],
     ScanPhase.POST_EXPLOIT: ["sqlmap_dump", "ssh_command", "curl_get", "curl_post",
                               "login_and_scan", "set_auth"],
     ScanPhase.REPORTING: ["add_finding", "add_note", "finish"],
