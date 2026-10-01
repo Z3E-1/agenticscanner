@@ -1,0 +1,230 @@
+"""Recall (true-positive) tests for the DEEPENED ActiveAuditor detectors in core/web_audit.py.
+
+Each test wires the real ActiveAuditor to a `VulnServer` mock HttpClient that reproduces the EXACT
+confirmation signal each detector's oracle looks for — a server-executed `id`, an evaluated template
+product, /etc/passwd contents, cloud-metadata fields, a SQL error, a verbatim-surviving XSS breakout —
+and asserts the detector CONFIRMS the vuln. This proves the deepened logic works end-to-end against a
+vulnerable target (not merely that it imports), with zero network/live-host dependency.
+
+The mock never returns a WAF-block signature, so _send_evasive's retry path is not exercised here (that
+path is covered by test_web_hardening). Confirmation here rides on each detector's primary oracle.
+"""
+import re
+import base64
+import asyncio
+from urllib.parse import urlparse, parse_qsl, unquote
+
+import pytest
+
+from agenticscanner.core.web_audit import (
+    ActiveAuditor, Request, Response, InsertionPoint,
+)
+
+PASSWD = ("root:x:0:0:root:/root:/bin/bash\n"
+          "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
+          "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n")
+ID_OUT = "uid=33(www-data) gid=33(www-data) groups=33(www-data)"
+AWS_META = '{"instance-id":"i-0abc123","ami-id":"ami-0def456","accountId":"111122223333","privateIp":"10.0.0.7"}'
+
+_TPL_SIGILS = ("{{", "${", "#{", "<%", "%{", "[[", "*{", "@(", "{%", "~{", "${{")
+_XSS_MARK = re.compile(r"<\s*/?\s*(svg|img|script|iframe|body|details|marquee|a|math|style)\b"
+                       r"|javascript:|on(?:error|load|click|mouseover)\s*=", re.I)
+
+
+class VulnServer:
+    """A deliberately-vulnerable origin: every injected input flows into every sink. Branch order
+    matters — the most structurally-specific sinks are checked before the generic reflect, so a
+    class-specific payload is answered the way that vulnerable sink would answer it."""
+
+    def __init__(self):
+        self.hits = 0
+
+    def _inj(self, req: Request) -> str:
+        vals = []
+        p = urlparse(req.url)
+        vals += [v for _, v in parse_qsl(p.query, keep_blank_values=True)]
+        # also the twice-unquoted raw query so %252f / %00 traversal forms normalise
+        vals.append(unquote(unquote(p.query)))
+        if req.body:
+            try:
+                vals += [v for _, v in parse_qsl(req.body, keep_blank_values=True)]
+            except Exception:
+                vals.append(req.body)
+        for hk, hv in (req.headers or {}).items():
+            if hk.lower() in ("cookie", "referer", "x-forwarded-for"):
+                vals.append(hv)
+        return " ".join(v for v in vals if v)
+
+    async def send(self, req: Request, follow_redirects=None) -> Response:
+        self.hits += 1
+        v = self._inj(req)
+        dec = unquote(unquote(v)).replace("\x00", "")
+        low = dec.lower()
+        H = {"content-type": "text/html; charset=utf-8"}
+
+        def R(text, status=200, headers=None):
+            return Response(status=status, headers=headers or H, text=text, url=req.url,
+                            elapsed_ms=5.0, first_status=status)
+
+        # 1) XSS — reflect the injected value VERBATIM into an HTML text sink (no encoding).
+        if _XSS_MARK.search(dec):
+            return R(f"<html><body><h1>Results</h1><p>Results for: {v}</p></body></html>")
+
+        # 2) SSTI — a template sink that EVALUATES expressions (returns only the computed output,
+        #    never the literal template, so the detector's reflection guards pass).
+        if any(s in dec for s in _TPL_SIGILS):
+            # per-engine RCE gadget running `id`
+            if re.search(r"\bid\b", dec) and re.search(
+                    r"popen|system|exec|runtime|process|os\.|subprocess|read\(|import|globals|"
+                    r"getclass|lookup|freemarker|new\s|\.call|open\(|passthru|shell", low):
+                return R(ID_OUT)
+            # arithmetic executed in a shell: echo $((A+B))
+            m = re.search(r"\$\(\(\s*(\d+)\s*\+\s*(\d+)\s*\)\)", dec)
+            if m:
+                return R(str(int(m.group(1)) + int(m.group(2))))
+            # computed math A*B inside a template sigil
+            m = re.search(r"(\d{3,7})\s*\*\s*(\d{3,7})", dec)
+            if m:
+                return R(str(int(m.group(1)) * int(m.group(2))))
+            return R("<html><body>template ok</body></html>")   # sigil but nothing evaluable
+
+        # 3) OS command injection — a shell sink. Layer-1 `id`, then the nested-echo marker.
+        if re.search(r"[;|&\n]\s*id\b", dec) or "$(id" in dec or "`id" in dec or "& id" in dec:
+            return R(f"<html><body>ping stats {ID_OUT}</body></html>")
+        # reflection-proof echo marker: a nested $(echo A)$(echo B)... produces a CONTIGUOUS glued
+        # token the literal payload never contains. Emulate the shell gluing the echoed canaries.
+        mg = re.findall(r"echo\s+([A-Za-z0-9]+)", dec)
+        if len(mg) >= 2:
+            return R("<html><body>" + "".join(mg) + "</body></html>")
+
+        # 4) LFI / path traversal — a file-read sink.
+        if "php://filter" in low and "resource=" in low and "passwd" in low:
+            return R("<pre>" + base64.b64encode(PASSWD.encode()).decode() + "</pre>")
+        if re.search(r"etc[/\\]+passwd", dec):
+            return R(PASSWD)
+
+        # 5) SSRF — a URL-fetch sink that returns FETCHED content (cloud metadata / local file).
+        if "169.254.169.254" in dec or "169.254.169.254" in v:
+            return R(AWS_META, headers={"content-type": "application/json"})
+        if "file:///etc/passwd" in low:
+            return R(PASSWD)
+
+        # 6) SQLi — an unsanitised query sink that surfaces the DB error on a broken quote.
+        if re.search(r"['\"\\]", v) and not any(s in dec for s in _TPL_SIGILS):
+            return R("<html><body>Database error: You have an error in your SQL syntax; check the "
+                     "manual that corresponds to your MySQL server version near \"'\"</body></html>")
+
+        # default — benign, but still REFLECTS the value so XSS phase-1 canary discovery works.
+        return R(f"<html><body><h1>Results</h1><p>Results for: {v}</p></body></html>")
+
+
+class SafeServer:
+    """A properly-hardened origin: it REFLECTS input but HTML-escapes it, never surfaces a DB error,
+    never executes shells/templates, never reads files or fetches URLs. Every structural detector must
+    stay silent against it — this is the false-positive guard."""
+
+    def __init__(self):
+        self.hits = 0
+
+    async def send(self, req: Request, follow_redirects=None) -> Response:
+        self.hits += 1
+        p = urlparse(req.url)
+        vals = [v for _, v in parse_qsl(p.query, keep_blank_values=True)]
+        if req.body:
+            try:
+                vals += [v for _, v in parse_qsl(req.body, keep_blank_values=True)]
+            except Exception:
+                pass
+        import html as _h
+        safe = " ".join(_h.escape(v) for v in vals)
+        body = f"<html><body><h1>Results</h1><p>Results for: {safe}</p></body></html>"
+        return Response(status=200, headers={"content-type": "text/html; charset=utf-8"},
+                        text=body, url=req.url, elapsed_ms=5.0, first_status=200)
+
+
+def _mk(kind="query", name="q", original="hello", url=None):
+    url = url or f"http://target.test/app?{name}={original}"
+    base = Request(method="GET", url=url)
+    return InsertionPoint(kind=kind, name=name, base=base, original=original)
+
+
+def _auditor():
+    return ActiveAuditor(VulnServer(), oob=None, time_checks=False)
+
+
+def _baseline(text="<html><body>welcome, search below</body></html>"):
+    return Response(status=200, headers={"content-type": "text/html"}, text=text,
+                    url="http://target.test/app?q=hello", elapsed_ms=5.0, first_status=200)
+
+
+def _run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+# ───────────────────────────── recall tests ─────────────────────────────
+
+def test_sqli_error_based_confirms():
+    aa = _auditor()
+    f = _run(aa._sqli(_mk(name="id", original="1"), _baseline()))
+    assert f, "SQLi error-based should confirm on a broken-quote DB error"
+    assert f[0].category == "sqli"
+    assert f[0].verified
+    assert "sql" in f[0].evidence.lower()
+
+
+def test_xss_reflected_text_context_confirms():
+    aa = _auditor()
+    f = _run(aa._xss(_mk(name="q", original="hi"), _baseline()))
+    assert f, "reflected XSS should confirm: breakout survives unencoded in HTML text context"
+    assert any(x.category == "xss" and x.verified and x.technique.startswith("reflected")
+               for x in f), [x.to_dict() for x in f]
+
+
+def test_lfi_traversal_passwd_confirms():
+    aa = _auditor()
+    f = _run(aa._lfi(_mk(name="file", original="home.txt"), _baseline()))
+    assert f, "LFI should confirm via /etc/passwd signature (php filter base64 or raw traversal)"
+    assert f[0].category == "lfi" and f[0].verified
+
+
+def test_ssti_math_and_rce_confirm():
+    aa = _auditor()
+    f = _run(aa._ssti(_mk(name="name", original="world"), _baseline()))
+    assert f, "SSTI should confirm by computed template math (cross-verified)"
+    cats = {x.category for x in f}
+    assert cats & {"ssti", "rce"}, [x.to_dict() for x in f]
+    assert any(x.verified for x in f)
+
+
+def test_cmdi_inband_id_confirms():
+    aa = _auditor()
+    f = _run(aa._cmdi(_mk(name="host", original="127.0.0.1"), _baseline()))
+    assert f, "command injection should confirm via in-band `id` output"
+    assert f[0].category == "rce" and f[0].verified
+    assert "uid=" in f[0].evidence
+
+
+def test_ssrf_cloud_metadata_confirms():
+    aa = _auditor()
+    ip = _mk(name="url", original="http://example.com/logo.png",
+             url="http://target.test/fetch?url=http://example.com/logo.png")
+    f = _run(aa._ssrf_inband(ip, _baseline()))
+    assert f, "SSRF should confirm by fetching cloud metadata absent from baseline"
+    assert f[0].category == "ssrf" and f[0].verified
+    assert "metadata" in f[0].technique
+
+
+def test_no_false_positive_against_hardened_server():
+    """Against a hardened server that escapes reflections and never errors/executes, EVERY structural
+    detector must stay silent — payloads are sent but no oracle fires (reflection-proof, not reflection-
+    driven)."""
+    aa = ActiveAuditor(SafeServer(), oob=None, time_checks=False)
+    b = _baseline()
+    for name, orig in (("id", "1"), ("q", "hello"), ("file", "home.txt"), ("name", "world")):
+        ip = _mk(name=name, original=orig)
+        assert _run(aa._sqli(ip, b)) == [], f"SQLi FP on {name}"
+        assert _run(aa._lfi(ip, b)) == [], f"LFI FP on {name}"
+        assert _run(aa._cmdi(ip, b)) == [], f"CMDi FP on {name}"
+        assert _run(aa._ssti(ip, b)) == [], f"SSTI FP on {name}"
+        # XSS must not fire when the breakout is HTML-escaped at the sink
+        assert _run(aa._xss(ip, b)) == [], f"XSS FP on {name}"
