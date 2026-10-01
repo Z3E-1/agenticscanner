@@ -364,6 +364,26 @@ class OOBServer:
     def is_active(self) -> bool:
         return self._initialized
 
+    # ── web_audit (Burp-class engine) OAST adapter ──
+    # web_audit's ActiveAuditor expects an oob with new_payload()->(token, callback_url)
+    # and check(token)->bool. Map those onto this server's generate_payload/has_interaction
+    # so the deterministic engine's blind SSRF/SQLi/cmdi/XXE OAST checks work unchanged.
+    def new_payload(self, target_url: str = "") -> tuple:
+        try:
+            d = self.generate_payload("ssrf", target_url or (self._base_domain or ""), "")
+            token = d.get("canary_id", "")
+            cb = d.get("http_callback") or (
+                f"http://{d.get('dns_callback')}" if d.get("dns_callback") else "")
+            return token, cb
+        except Exception:
+            return "", ""
+
+    def check(self, token: str) -> bool:
+        try:
+            return bool(token) and bool(self.has_interaction(token, wait_seconds=0))
+        except Exception:
+            return False
+
     @property
     def mode(self) -> str:
         return self._mode

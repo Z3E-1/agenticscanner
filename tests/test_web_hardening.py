@@ -987,5 +987,39 @@ def test_get_available_providers_honours_disabled(monkeypatch):
         assert dead not in provs
 
 
+# ═══════════════════ stealth-by-default + WAF auto-detect (WAF hardening) ═══════════════════
+
+
+def test_curl_applies_stealth_by_default():
+    cap = {}
+    ex = _executor()
+    ex._ssh = lambda cmd, timeout=300: (cap.__setitem__("cmd", cmd), ("", "", 0))[1]
+    ex._curl("http://t/x")
+    cmd = cap["cmd"]
+    assert "-A " in cmd                      # rotating real browser User-Agent
+    assert "Accept-Language" in cmd
+    assert "Sec-Fetch" in cmd
+
+
+def test_curl_stealth_can_be_disabled():
+    cap = {}
+    ex = _executor()
+    ex._ssh = lambda cmd, timeout=300: (cap.__setitem__("cmd", cmd), ("", "", 0))[1]
+    ex._curl("http://t/x", use_stealth=False)
+    assert "Sec-Fetch" not in cap["cmd"]
+
+
+def test_curl_feeds_waf_detector_from_headers():
+    from agenticscanner.core.waf import WAFDetector
+    ex = _executor()
+    waf = WAFDetector()
+    ex._engine_ref = type("E", (), {"_waf": waf})()
+    ex._ssh = lambda cmd, timeout=300: (
+        "HTTP/2 200\r\nserver: cloudflare\r\ncf-ray: 8abc123-LHR\r\ncf-cache-status: DYNAMIC\r\n\r\n<html>ok</html>",
+        "", 0)
+    ex._curl("http://t/", include_response_headers=True)
+    assert waf.status.detected and waf.status.waf_name == "cloudflare"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

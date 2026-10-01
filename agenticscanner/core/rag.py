@@ -6,10 +6,17 @@ Stores CVE data, exploit techniques, scan results for intelligent retrieval.
 import json
 import logging
 import os
+import re
 import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+# In a TLS-inspected / offline env the sentence-transformers HuggingFace download
+# fails and spams retries. Prefer the local cache and skip the network probe so RAG
+# init is fast and quiet; the keyword-overlap fallback covers retrieval either way.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +38,7 @@ class RAGSystem:
         self._collections = {}
         self._embed_fn = None
         self._initialized = False
+        self._embeddings_ok = False   # True only if the embedding backend returns real vectors
 
     def initialize(self):
         """Initialize ChromaDB and embedding function."""
@@ -100,8 +108,21 @@ class RAGSystem:
                 metadata={"description": "Tool usage patterns and tips"},
             )
             
+            # Determine whether embeddings actually produce real vectors. If not (ollama
+            # down + sentence-transformers uncached → zero-vector fallback), semantic
+            # search is meaningless, so query() will use keyword-overlap retrieval instead.
+            try:
+                probe = self._embed_fn(["connectivity probe"]) if self._embed_fn else None
+                self._embeddings_ok = bool(probe and any(v != 0.0 for v in probe[0]))
+            except Exception:
+                self._embeddings_ok = False
+            if not self._embeddings_ok:
+                logger.warning("[RAG] Embedding backend unavailable — query() will use "
+                               "keyword-overlap retrieval (offline, deterministic).")
+
             self._initialized = True
-            logger.info(f"[RAG] Initialized with {len(self._collections)} collections at {self.persist_dir}")
+            logger.info(f"[RAG] Initialized with {len(self._collections)} collections at {self.persist_dir} "
+                        f"(embeddings={'ok' if self._embeddings_ok else 'keyword-fallback'})")
             
         except ImportError:
             logger.warning("[RAG] chromadb not installed. Run: pip install chromadb")
@@ -233,13 +254,19 @@ class RAGSystem:
         
         if collection not in self._collections:
             return []
-        
+
+        # No usable embeddings → go straight to keyword-overlap retrieval (avoids
+        # zero-vector semantic garbage and embedding-dimension mismatches on the
+        # persisted DB).
+        if not self._embeddings_ok:
+            return self._keyword_query(question, collection, n_results)
+
         try:
             results = self._collections[collection].query(
                 query_texts=[question],
                 n_results=n_results,
             )
-            
+
             docs = []
             if results and results["documents"]:
                 for i, doc in enumerate(results["documents"][0]):
@@ -249,9 +276,37 @@ class RAGSystem:
                         "distance": results["distances"][0][i] if results["distances"] else 0,
                     }
                     docs.append(entry)
-            return docs
+            # If semantic search found nothing, try keyword overlap as a safety net.
+            return docs if docs else self._keyword_query(question, collection, n_results)
         except Exception as e:
             logger.error(f"[RAG] Query error: {e}")
+            return self._keyword_query(question, collection, n_results)
+
+    def _keyword_query(self, question: str, collection: str, n_results: int = 5) -> list[dict]:
+        """Embedding-independent retrieval: rank stored documents by keyword overlap
+        with the query. Guarantees relevant RAG context offline when the neural
+        embedding backend (ollama/sentence-transformers) is unavailable."""
+        try:
+            col = self._collections.get(collection)
+            if not col:
+                return []
+            got = col.get(include=["documents", "metadatas"])
+            docs = got.get("documents") or []
+            metas = got.get("metadatas") or []
+            terms = {t for t in re.findall(r'[a-z0-9]{3,}', (question or "").lower())}
+            if not terms:
+                return []
+            scored = []
+            for i, doc in enumerate(docs):
+                dl = (doc or "").lower()
+                score = sum(1 for t in terms if t in dl)
+                if score:
+                    scored.append((score, doc, metas[i] if i < len(metas) else {}))
+            scored.sort(key=lambda x: -x[0])
+            return [{"text": d, "metadata": m, "distance": 1.0 / (1 + s), "match": "keyword"}
+                    for s, d, m in scored[:n_results]]
+        except Exception as e:
+            logger.debug(f"[RAG] keyword query error: {e}")
             return []
 
     def query_all(self, question: str, n_results: int = 3) -> dict[str, list[dict]]:

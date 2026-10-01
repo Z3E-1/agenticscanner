@@ -283,6 +283,16 @@ class AIProvider:
                             result = self._synthesize_action_from_reasoning(reasoning.strip())
                             logger.info(f"[AI] {pname}: synthesized action from reasoning_content ({len(result)} chars)")
 
+                # If the response is STILL empty after reasoning extraction, do NOT
+                # return it — that silently fed the agent an empty response and burned
+                # the iteration. Treat empty as a failure and fall through to the NEXT
+                # provider (e.g. nvidia empty -> lmstudio) so the iteration gets a real answer.
+                if not result or not result.strip():
+                    errors.append(f"{pname}: empty response")
+                    logger.warning(f"[AI] {pname} returned EMPTY — failing over to next provider")
+                    self._total_errors += 1
+                    continue
+
                 logger.info(f"[AI] {pname} OK ({len(result)} chars)")
 
                 if use_cache:

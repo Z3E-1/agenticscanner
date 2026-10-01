@@ -269,7 +269,7 @@ PHASE_TOOLS = {
                           "subfinder", "curl_get", "http_methods_test", "graphql_test",
                           "subdomain_takeover_test", "clickjacking_test", "crawl_and_extract_params",
                           "browser_scan", "browser_crawl", "browser_xss"],
-    ScanPhase.EXPLOITATION: ["sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump",
+    ScanPhase.EXPLOITATION: ["web_audit", "sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump",
                               "sqli_test", "nosqli_test", "cmdi_test",
                               "xss_test", "stored_xss_test", "lfi_test", "ssrf_test", "ssti_test", "ssh_command",
                               "commix_test", "dalfox_xss",

@@ -14,8 +14,10 @@ logger = logging.getLogger(__name__)
 # WAF signature patterns - response headers and body patterns
 WAF_SIGNATURES = {
     "cloudflare": {
-        "headers": ["cf-ray", "cf-cache-status", "cf-request-id", "__cfduid"],
-        "body": ["cloudflare", "attention required", "cf-browser-verification"],
+        "headers": ["cf-ray", "cf-cache-status", "cf-request-id", "__cfduid",
+                    "server: cloudflare", "__cf_bm", "cf-mitigated", "cf-chl"],
+        "body": ["cloudflare", "attention required", "cf-browser-verification",
+                 "just a moment", "cloudflare ray id", "checking your browser"],
         "codes": [403, 503],
     },
     "akamai": {
