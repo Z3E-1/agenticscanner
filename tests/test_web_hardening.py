@@ -885,6 +885,30 @@ def test_ssrf_metadata_via_ip_bypass_representation():
     assert "filter-bypass" in out.lower() and "2852039166" in out
 
 
+def test_ssrf_no_phantom_on_dynamic_page():
+    """Regression for the LIVE false positive on ginandjuice.shop: injecting an internal URL into a
+    normal param returns the app's own HTML page — which has a <title> and a per-request CSRF nonce
+    that changes on every fetch. The OLD oracle fired ('<title>' indicator + 'response differs from
+    the normal page'); the hardened oracle must stay SILENT (it requires a real back-end service
+    banner absent from the baseline, never a generic HTML token or a dynamic-content diff)."""
+    ex = _executor()
+    ex._oob_server = None
+    n = {"i": 0}
+
+    def dyn_curl(url, **kw):
+        n["i"] += 1  # every response differs (changing nonce) — exactly what fooled the old diff oracle
+        return (f"<html><head><title>GinAndJuice Shop</title></head>"
+                f"<body><form><input name=csrf value=tok{n['i']}></form>welcome</body></html>", "", 0)
+
+    ex._curl = dyn_curl
+    ok, out = ex._tool_ssrf_test({"url": "https://t/blog/post?postId=4", "param": "postId"})
+    assert ok
+    low = out.lower()
+    assert "not confirmed" in low
+    assert "internal service" not in low and "127.0.0.1:22" not in out
+    assert "ssrf confirmed" not in low   # NO phantom finding
+
+
 def test_engine_auto_detect_native_sqli_and_cmdi_and_nosqli():
     eng = _engine()
     eng._auto_detect_findings(
