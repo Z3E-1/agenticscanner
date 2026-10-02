@@ -144,19 +144,41 @@ def test_csrf_clean_when_token_present():
 
 def test_idor_clean_on_uniform_responses():
     ex = _executor(cookies={"sid": "1"})
-    ex._ssh = lambda cmd, timeout=300: ("404:0", "", 0)
+    ex._curl = lambda url, **kw: ("404:0" if "-w" in str(kw.get("extra", "")) else "HTTP/1.1 404 x\r\n\r\n", "", 0)
     ok, out = ex._tool_idor_test({"url": "http://api.test/user", "param": "id"})
     assert ok
-    assert "do not indicate IDOR" in out
+    assert "No IDOR signal" in out
 
 
-def test_idor_flags_distinct_objects_when_authenticated():
+def test_idor_distinct_objects_is_info_not_confirmed():
+    # Distinct 200 objects of differing sizes is NORMAL for a listing endpoint and must NOT be
+    # reported as a confirmed/medium IDOR (the old false positive). Without a cross-identity check
+    # it is [info] only. The size probes go through _curl; _fetch_identity (anon compare) returns a
+    # non-200 here so no higher verdict is reached.
     sizes = iter(["200:1500", "200:800", "200:1200", "200:640", "404:0", "404:0", "404:0"])
     ex = _executor(cookies={"sid": "1"})
-    ex._ssh = lambda cmd, timeout=300: (next(sizes), "", 0)
+    ex._curl = lambda url, **kw: (next(sizes) if "-w" in str(kw.get("extra", "")) else "HTTP/1.1 404 x\r\n\r\n", "", 0)
     ok, out = ex._tool_idor_test({"url": "http://api.test/user", "param": "id"})
     assert ok
-    assert "POTENTIAL IDOR" in out and "medium" in out
+    assert "[info]" in out and "NOT a confirmed IDOR" in out
+    assert "medium" not in out.lower() and "high" not in out.lower()
+
+
+def test_idor_confirmed_cross_identity():
+    # A real IDOR: the SAME object is served to a DIFFERENT account's session → confirmed high.
+    ex = _executor(cookies={"sid": "1"})
+
+    def fake_curl(url, **kw):
+        if "-w" in str(kw.get("extra", "")):          # the enumeration size probes
+            return ("200:1500", "", 0)
+        # _fetch_identity for the second identity → substantive 200
+        return ("HTTP/1.1 200 OK\r\n\r\n" + "x" * 1500, "", 0)
+
+    ex._curl = fake_curl
+    ok, out = ex._tool_idor_test({"url": "http://api.test/user", "param": "id",
+                                  "other_cookie": "sid=2"})
+    assert ok
+    assert "IDOR CONFIRMED" in out and "[high]" in out
 
 
 # ─────────────────── crawler ───────────────────
@@ -337,8 +359,16 @@ def test_graphql_introspection_uses_authaware_curl():
 
 
 def test_xxe_uses_authaware_curl_and_detects_passwd():
+    # Realistic mock: the server discloses /etc/passwd ONLY when the XML carries an external
+    # entity; the benign baseline XML returns clean — so the baseline-absence gate is exercised.
     ex = _executor(cookies={"sid": "1"})
-    ex._curl = lambda url, **kw: ("root:x:0:0:root:/root:/bin/bash", "", 0)
+
+    def fake_curl(url, method=None, data=None, **kw):
+        if data and ("SYSTEM" in data or "ENTITY" in data or "xi:include" in data):
+            return ("root:x:0:0:root:/root:/bin/bash", "", 0)
+        return ("<ok/>", "", 0)
+
+    ex._curl = fake_curl
     ok, out = ex._tool_xxe_test({"url": "http://api.test/xml"})
     assert ok and "xxe confirmed" in out.lower()
 
@@ -563,7 +593,10 @@ def test_sqli_boolean_based_differential():
     def fake_curl(url, method=None, data=None, **kw):
         val = _upq.unquote(data or url)
         norm = val.replace("'", "").replace('"', "").replace(" ", "")
-        if "1=2" in norm:                      # FALSE condition → diverges
+        # Evaluate the boolean generically so BOTH constant pairs (1=1/1=2 AND the 7=7/7=8
+        # confirmation pair the hardened detector now requires) are handled: any N=M with N!=M
+        # is a FALSE condition → diverges.
+        if any(a != b for a, b in re.findall(r'(\d+)=(\d+)', norm)):
             return ("<html>no results</html>", "", 0)
         return ("<html>" + ("row " * 60) + "</html>", "", 0)  # baseline & TRUE
 
@@ -701,7 +734,13 @@ def test_xss_context_aware_confirms_attribute_breakout():
 
 def test_xxe_classic_passwd_disclosure():
     ex = _executor()
-    ex._curl = lambda url, **kw: ("<foo>root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:</foo>", "", 0)
+
+    def fake_curl(url, method=None, data=None, **kw):
+        if data and ("SYSTEM" in data or "ENTITY" in data or "xi:include" in data):
+            return ("<foo>root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:</foo>", "", 0)
+        return ("<foo>ok</foo>", "", 0)   # benign baseline → no passwd
+
+    ex._curl = fake_curl
     ok, out = ex._tool_xxe_test({"url": "http://t/xml"})
     assert ok and "xxe confirmed" in out.lower() and "/etc/passwd" in out.lower()
 
@@ -783,11 +822,13 @@ def test_ssti_escalates_to_rce():
 def test_ssti_math_only_without_rce():
     def fake_curl(url, **kw):
         val = _upq.unquote(url)
-        if "1337*7331" in val:
-            return ("<html>9801447</html>", "", 0)   # math evaluated
-        if "9876*1234" in val:
-            return ("<html>12187784</html>", "", 0)
-        return ("<html>nothing</html>", "", 0)        # RCE gadgets do nothing
+        # A vulnerable template engine EVALUATES injected arithmetic. Compute the TRUE product of any
+        # 4-digit multiplication (the detector now uses RANDOM factors at runtime, so a fixed constant
+        # can't be assumed). RCE gadgets (popen/echo/id) do nothing here → math-only, no RCE.
+        m = re.search(r'(\d{3,6})\*(\d{3,6})', val)
+        if m:
+            return (f"<html>{int(m.group(1)) * int(m.group(2))}</html>", "", 0)
+        return ("<html>nothing</html>", "", 0)
 
     ex = _executor()
     ex._curl = fake_curl
@@ -870,10 +911,15 @@ def test_engine_auto_detect_native_sqli_and_cmdi_and_nosqli():
 def test_jwt_none_confirmed_only_with_differential():
     ex = _executor()
 
+    # A genuinely GATED endpoint: no token AND an invalid token are both rejected (401), while the
+    # forged 'none' token is accepted (200). The hardened detector now requires the no-token rejection
+    # too, so this differential is what confirms the bypass.
     def fake_ssh(cmd, timeout=300):
-        if "aaaa.bbbb.cccc" in cmd:      # structurally-invalid token → rejected
+        if "aaaa.bbbb.cccc" in cmd:          # structurally-invalid token → rejected
             return ("401:0", "", 0)
-        return ("200:800", "", 0)        # none token & no-auth → 200
+        if "Authorization: Bearer" not in cmd:  # NO token → rejected (endpoint is gated)
+            return ("401:0", "", 0)
+        return ("200:800", "", 0)            # forged 'none' token → accepted
 
     ex._ssh = fake_ssh
     ok, out = ex._tool_jwt_test({
