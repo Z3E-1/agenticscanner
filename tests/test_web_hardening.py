@@ -1098,12 +1098,17 @@ if __name__ == "__main__":
 # ───────────────── render-crawl -> extra_requests converter ─────────────────
 
 def test_render_crawl_to_extra_builds_requests():
+    # Mirrors ModernWebScanner's REAL output shape: raw intercepted XHR (with bodies) come via the
+    # scanner's api_calls attribute (raw_api_calls); scan_page returns body-less `api_endpoints` +
+    # `links` + `forms`; crawl_spa returns `unique_endpoints`.
+    raw = [
+        {"url": "https://t/rest/user/login", "method": "POST", "post_data": '{"email":"a","password":"b"}'},
+        {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},
+        {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},  # dup -> collapsed
+    ]
     page = {
-        "api_calls": [
-            {"url": "https://t/rest/user/login", "method": "POST", "post_data": '{"email":"a","password":"b"}'},
-            {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},
-            {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},  # dup -> collapsed
-        ],
+        "api_endpoints": [{"url": "https://t/api/basket", "method": "GET"}],   # categorized (no body)
+        "links": ["https://t/about", "https://t/#/login"],
         "forms": [
             {"action": "https://t/contact", "method": "POST",
              "inputs": [{"name": "msg", "value": ""}, {"name": "email", "value": "x"}]},
@@ -1111,10 +1116,12 @@ def test_render_crawl_to_extra_builds_requests():
         ],
     }
     spa = {"unique_endpoints": ["https://t/dashboard", "https://t/orders"], "api_calls": []}
-    extra = ToolExecutor._render_crawl_to_extra(page, spa, {"Cookie": "s=1"})
+    extra = ToolExecutor._render_crawl_to_extra(page, spa, {"Cookie": "s=1"}, raw_api_calls=raw)
     pairs = {(e["method"], e["url"]) for e in extra}
     assert ("POST", "https://t/rest/user/login") in pairs
     assert ("GET", "https://t/api/products?q=1") in pairs
+    assert ("GET", "https://t/api/basket") in pairs          # categorized api_endpoints
+    assert ("GET", "https://t/about") in pairs               # rendered link
     assert ("POST", "https://t/contact") in pairs
     assert ("GET", "https://t/dashboard") in pairs and ("GET", "https://t/orders") in pairs
     # dup api_call collapsed
