@@ -228,3 +228,73 @@ def test_no_false_positive_against_hardened_server():
         assert _run(aa._ssti(ip, b)) == [], f"SSTI FP on {name}"
         # XSS must not fire when the breakout is HTML-escaped at the sink
         assert _run(aa._xss(ip, b)) == [], f"XSS FP on {name}"
+
+
+# ───────────────── deepened open-redirect + CRLF (god-tier) ─────────────────
+
+class _RedirVulnServer:
+    """Vulnerable open-redirect origin: 302s to the user-supplied destination verbatim."""
+    async def send(self, req, follow_redirects=None):
+        q = dict(parse_qsl(urlparse(req.url).query, keep_blank_values=True))
+        dest = q.get("redirect", "")
+        return Response(status=302, headers={"location": dest}, text="", url=req.url, first_status=302)
+
+
+class _SafeRedirServer:
+    """Hardened: ignores the param, always redirects same-origin, and only REFLECTS the raw value in
+    the body (must NOT trigger the host-based oracle)."""
+    async def send(self, req, follow_redirects=None):
+        q = dict(parse_qsl(urlparse(req.url).query, keep_blank_values=True))
+        return Response(status=302, headers={"location": "/dashboard"},
+                        text=f"<a href=\"{q.get('redirect','')}\">back</a>", url=req.url, first_status=302)
+
+
+class _CrlfVulnServer:
+    """Vulnerable: splits on CRLF in the param and emits the injected header / Set-Cookie."""
+    async def send(self, req, follow_redirects=None):
+        dec = unquote(unquote(urlparse(req.url).query))
+        hdrs = {"content-type": "text/html"}
+        m = re.search(r'(x-crlf-\w+):\s*(inj\w+)', dec)
+        if m:
+            hdrs[m.group(1).lower()] = m.group(2)
+        m2 = re.search(r'Set-Cookie:\s*(crlf\w+=1)', dec)
+        if m2:
+            hdrs["set-cookie"] = m2.group(1)
+        return Response(status=200, headers=hdrs, text="ok", url=req.url, first_status=200)
+
+
+class _SafeCrlfServer:
+    """Hardened: strips CR/LF and only reflects the value in the body — no injected header appears."""
+    async def send(self, req, follow_redirects=None):
+        q = dict(parse_qsl(urlparse(req.url).query, keep_blank_values=True))
+        safe = (q.get("q", "") or "").replace("\r", "").replace("\n", "")
+        return Response(status=200, headers={"content-type": "text/html"},
+                        text=f"<p>{safe}</p>", url=req.url, first_status=200)
+
+
+def test_open_redirect_confirms_off_site_host():
+    aa = ActiveAuditor(_RedirVulnServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="redirect", original="/home", url="http://t/go?redirect=/home")
+    f = _run(aa._open_redirect(ip, _baseline()))
+    assert f, "open redirect should confirm when Location resolves to the attacker host"
+    assert f[0].category == "open_redirect" and f[0].verified
+
+
+def test_open_redirect_no_fp_on_same_origin_reflection():
+    aa = ActiveAuditor(_SafeRedirServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="redirect", original="/home", url="http://t/go?redirect=/home")
+    assert _run(aa._open_redirect(ip, _baseline())) == [], "same-origin 302 + body reflection is not open redirect"
+
+
+def test_crlf_confirms_injected_response_header():
+    aa = ActiveAuditor(_CrlfVulnServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
+    f = _run(aa._crlf(ip, _baseline()))
+    assert f, "CRLF should confirm when the injected canary header reaches the response headers"
+    assert f[0].category == "crlf" and f[0].verified
+
+
+def test_crlf_no_fp_when_stripped():
+    aa = ActiveAuditor(_SafeCrlfServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
+    assert _run(aa._crlf(ip, _baseline())) == [], "no CRLF when CR/LF stripped and only reflected in body"
