@@ -352,3 +352,36 @@ def test_xxe_no_fp_when_signatures_already_in_baseline():
     ip = _mk(kind="body", name="xml", original="", url="http://t/api/xml")
     b = _baseline(text="<html>docs: root:x:0:0:root:/root:/bin/bash ... [extensions] [fonts]</html>")
     assert _run(aa._xxe(ip, b)) == [], "signatures already in baseline must suppress the XXE finding"
+
+
+# ───────────────── deepened SSI (computed-sum + #exec id RCE) ─────────────────
+
+class _SsiVulnServer:
+    """Vulnerable SSI: evaluates <!--#exec cmd="expr A + B"--> and <!--#exec cmd="id"-->."""
+    async def send(self, req, follow_redirects=None):
+        dec = unquote(unquote(urlparse(req.url).query))
+        m = re.search(r'expr (\d+) \+ (\d+)', dec)
+        if m:
+            return Response(status=200, headers={"content-type": "text/html"},
+                            text=f"<p>{int(m.group(1)) + int(m.group(2))}</p>", url=req.url, first_status=200)
+        if 'cmd="id"' in dec:
+            return Response(status=200, headers={"content-type": "text/html"},
+                            text="<p>uid=33(www-data) gid=33(www-data) groups=33(www-data)</p>",
+                            url=req.url, first_status=200)
+        return Response(status=200, headers={"content-type": "text/html"}, text="<p>ok</p>",
+                        url=req.url, first_status=200)
+
+
+def test_ssi_confirms_computed_exec():
+    aa = ActiveAuditor(_SsiVulnServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
+    f = _run(aa._ssi(ip, _baseline()))
+    assert f, "SSI should confirm when an #exec directive is evaluated server-side"
+    assert f[0].category == "ssi" and f[0].verified
+
+
+def test_ssi_no_fp_on_reflection():
+    # SafeServer HTML-escapes/echoes the literal payload — the computed sum never appears.
+    aa = ActiveAuditor(SafeServer(), oob=None, time_checks=False)
+    ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
+    assert _run(aa._ssi(ip, _baseline())) == [], "literal reflection must not confirm SSI"
