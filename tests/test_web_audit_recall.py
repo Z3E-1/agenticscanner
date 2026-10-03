@@ -385,3 +385,31 @@ def test_ssi_no_fp_on_reflection():
     aa = ActiveAuditor(SafeServer(), oob=None, time_checks=False)
     ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
     assert _run(aa._ssi(ip, _baseline())) == [], "literal reflection must not confirm SSI"
+
+
+# ───────────────── render-free API/endpoint discovery ─────────────────
+
+def test_harvest_endpoints_from_js():
+    from agenticscanner.core.web_audit import harvest_endpoints
+    body = '''
+      fetch("/api/users?id=1"); axios.get('/rest/user/login');
+      const gql = "/graphql"; img.src = "/static/logo.png";
+      load("/v2/products"); x = '/assets/app.js'; q = "/search?term=abc";
+      bundle = "/api/config.js"; page = "/catalog?productId=3";
+    '''
+    got = harvest_endpoints("https://t/", body)
+    assert "https://t/api/users?id=1" in got
+    assert "https://t/rest/user/login" in got
+    assert "https://t/graphql" in got
+    assert "https://t/v2/products" in got
+    assert "https://t/search?term=abc" in got
+    assert "https://t/catalog?productId=3" in got          # path with a query
+    assert not any("logo.png" in u for u in got)           # static asset skipped
+    assert not any(u.endswith("app.js") for u in got)      # static asset skipped
+    assert not any("config.js" in u for u in got)          # /api/*.js is still static -> skipped
+
+
+def test_harvest_endpoints_empty_and_safe():
+    from agenticscanner.core.web_audit import harvest_endpoints
+    assert harvest_endpoints("https://t/", "") == []
+    assert harvest_endpoints("https://t/", "<html>no endpoints here</html>") == []

@@ -397,6 +397,39 @@ def parse_links_and_forms(base_url: str, html: str) -> tuple[list[str], list[Req
     return links, forms
 
 
+# Endpoint paths hide in JS/JSON string literals (SPAs/APIs) as ROOT-RELATIVE paths the bare-URL
+# regex (which only matches absolute http(s)://) misses — e.g. fetch("/api/users"),
+# url:'/rest/user/login', "/graphql". Harvest quoted root-relative paths that look like ENDPOINTS
+# (api/rest/graphql/versioned routes, or any path carrying a query) and skip static assets, so the
+# auditor reaches API parameters on modern apps the HTTP crawler otherwise under-covers.
+_STATIC_EXT_RE = re.compile(r'\.(?:js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|otf|eot|map|webp|avif|'
+                            r'mp4|webm|mp3|wav|pdf|zip|gz|json5?)(?:$|\?)', re.I)
+_API_PATH_RE = re.compile(
+    r'''["'`](/(?:api|rest|graphql|gql|v\d{1,2}|service|services|rpc|ajax|internal|data|query|search|'''
+    r'''users?|accounts?|auth|orders?|products?|cart|admin|upload|download|files?)'''
+    r'''[A-Za-z0-9_./\-]*(?:\?[^"'`\s<>]{0,160})?)["'`]''', re.I)
+_QUERY_PATH_RE = re.compile(r'''["'`](/[A-Za-z0-9_./\-]{1,120}\?[A-Za-z0-9_][^"'`\s<>]{0,160})["'`]''')
+
+
+def harvest_endpoints(base_url: str, body: str, limit: int = 60) -> list[str]:
+    """Extract ROOT-RELATIVE endpoint paths from a response body (JS/JSON/HTML) — the API routes a
+    bare-URL (http://) regex misses. Returns absolute, same-document-joined URLs; static assets are
+    skipped. Bounded by `limit` to keep the crawl cheap."""
+    if not body:
+        return []
+    out, seen = [], set()
+    for rx in (_API_PATH_RE, _QUERY_PATH_RE):
+        for m in rx.finditer(body):
+            p = m.group(1)
+            if _STATIC_EXT_RE.search(p) or p in seen:
+                continue
+            seen.add(p)
+            out.append(_url.urljoin(base_url, p))
+            if len(out) >= limit:
+                return out
+    return out
+
+
 # ── async HTTP client ───────────────────────────────────────────────────────
 class HttpClient:
     """Async httpx wrapper with a concurrency cap and optional upstream proxy (route through
@@ -553,6 +586,9 @@ class Crawler:
                 # Also harvest bare URLs from the body: RSS/XML/JSON put endpoints in TEXT nodes
                 # (e.g. <link>http://.../ReadNews.aspx?id=0</link>), not in href attributes.
                 links += re.findall(r'https?://[^\s"\'<>()]+', resp.text or "")
+                # Harvest ROOT-RELATIVE API/endpoint paths from JS/JSON string literals (SPA/API apps
+                # load these via fetch/axios, so they never appear as <a href> or absolute URLs).
+                links += harvest_endpoints(norm, resp.text or "")
                 for fr in forms:
                     if fr.key() not in seen_reqkeys:
                         seen_reqkeys.add(fr.key())
@@ -608,6 +644,29 @@ class Crawler:
                     out.append(_htmlmod.unescape(loc))
         except Exception:
             pass
+        # Well-known API specs (Swagger / OpenAPI) — list every endpoint in a `paths` map that is never
+        # linked from a page. Parse them so modern API apps get their routes audited (brokencrystals,
+        # Juice Shop, etc.). {id}-style path params are substituted with a sample value.
+        for spec in ("/swagger.json", "/openapi.json", "/v2/api-docs", "/v3/api-docs",
+                     "/api-docs", "/api/swagger.json", "/swagger/v1/swagger.json", "/api/openapi.json"):
+            try:
+                srp = await self.client.send(Request(method="GET", url=origin + spec))
+                head = (srp.text or "")[:400].lower()
+                if srp.status != 200 or not srp.text or not ('"paths"' in (srp.text or "")[:6000]
+                                                             or "swagger" in head or "openapi" in head):
+                    continue
+                obj = json.loads(srp.text)
+                if not isinstance(obj, dict):
+                    continue
+                base_path = obj.get("basePath", "") if isinstance(obj.get("basePath"), str) else ""
+                paths = obj.get("paths", {})
+                if isinstance(paths, dict):
+                    for p in list(paths)[:50]:
+                        concrete = re.sub(r'\{[^}]+\}', "1", str(p))
+                        out.append(origin + base_path + concrete)
+                break  # one spec is enough
+            except Exception:
+                continue
         seen, keep = set(), []
         for u in out:
             u = (u or "").strip().split("#")[0]
