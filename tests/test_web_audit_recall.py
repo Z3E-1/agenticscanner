@@ -413,3 +413,57 @@ def test_harvest_endpoints_empty_and_safe():
     from agenticscanner.core.web_audit import harvest_endpoints
     assert harvest_endpoints("https://t/", "") == []
     assert harvest_endpoints("https://t/", "<html>no endpoints here</html>") == []
+
+
+# ───────────────── time-based SQLi: confirm clean sleep, reject jitter ─────────────────
+
+def _extract_sleep_d(q):
+    for pat in (r'sleep\((\d+)\)', r'pg_sleep\((\d+)\)', r"delay\s*'0:0:(\d+)'",
+                r"receive_message\([^,]+,\s*(\d+)\)"):
+        m = re.search(pat, q, re.I)
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+class _TimeSqlServer:
+    """Vulnerable: a SLEEP(d)/pg_sleep(d)/WAITFOR DELAY d in the query delays the response by ~d
+    seconds over a LOW-jitter baseline — exactly what a genuine time-based SQLi looks like."""
+    def __init__(self, base_ms=180.0):
+        self.base_ms = base_ms
+
+    async def send(self, req, follow_redirects=None):
+        d = _extract_sleep_d(unquote(unquote(urlparse(req.url).query)))
+        return Response(status=200, headers={"content-type": "text/html"}, text="<html>ok</html>",
+                        url=req.url, elapsed_ms=self.base_ms + d * 1000.0, first_status=200)
+
+
+class _JitterServer:
+    """A NON-vulnerable but HIGH-JITTER host (e.g. a slow shared dyno): response time swings by
+    multiple seconds regardless of any payload. The jitter pre-gate must skip time-based here so the
+    swings never masquerade as an injected sleep (the Juice-Shop/Heroku false-positive cluster)."""
+    def __init__(self):
+        self.i = 0
+
+    async def send(self, req, follow_redirects=None):
+        self.i += 1
+        swing = (self.i % 3) * 1400.0   # 0ms, 1400ms, 2800ms -> control spread > 1500ms
+        return Response(status=200, headers={"content-type": "text/html"}, text="<html>ok</html>",
+                        url=req.url, elapsed_ms=150.0 + swing, first_status=200)
+
+
+def test_sqli_time_based_confirms_clean_sleep():
+    aa = ActiveAuditor(_TimeSqlServer(), oob=None, time_checks=True)
+    ip = _mk(kind="query", name="id", original="1", url="http://t/p?id=1")
+    f = _run(aa._sqli(ip, _baseline()))
+    assert f, "clean proportional sleep should confirm time-based SQLi"
+    assert f[0].category == "sqli" and f[0].verified
+    assert "time-based" in f[0].technique or "stacked" in f[0].technique
+
+
+def test_sqli_time_based_rejects_jitter():
+    # High-jitter target with NO real sleep: the pre-gate (control spread > 1.5s) must skip time-based
+    # entirely, so no phantom SQLi is reported. This is the Juice-Shop/Heroku FP that 14 findings hit.
+    aa = ActiveAuditor(_JitterServer(), oob=None, time_checks=True)
+    ip = _mk(kind="query", name="id", original="1", url="http://t/p?id=1")
+    assert _run(aa._sqli(ip, _baseline())) == [], "jittery host must NOT produce a time-based SQLi FP"

@@ -2169,30 +2169,49 @@ class ActiveAuditor:
         # templates double as the stacked-query oracle.
         if self.time_checks and ip.kind in self.HEAVY_KINDS and base.elapsed_ms < 3000:
             D, D2 = 5, 2
-            for dbms, ctx, tmpl in _SQL_TIME_TMPL:
-                rnd, key = _random.randint(1000, 9999), self._canary()
-                def _p(d):
-                    return tmpl.format(o=ip.original, d=d, r=rnd, k=key)
-                ctrl = await self.client.send(ip.mutate(_p(0)))
-                if not ctrl.status or self._blocked(ctrl):
-                    continue
-                ctrl_ms = min(ctrl.elapsed_ms, base.elapsed_ms)   # tightest control baseline
-                slow = await self.client.send(ip.mutate(_p(D)))
-                big = slow.elapsed_ms - ctrl_ms
-                # require most of the requested 5s AND an absolute floor to clear sub-second jitter
-                if not (slow.status and big >= D * 1000 * 0.6 and big >= 3000):
-                    continue
-                slow2 = await self.client.send(ip.mutate(_p(D2)))   # proportional re-confirm
-                small = slow2.elapsed_ms - ctrl_ms
-                # the 2s probe must delay clearly LESS than the 5s probe, by ~ (D-D2)s, and still be a
-                # real delay itself — only a genuine server-side sleep scales this way.
-                if (slow2.status and small >= D2 * 1000 * 0.5
-                        and (big - small) >= (D - D2) * 1000 * 0.5):
-                    tech = "stacked-queries" if ctx == "stacked" else "time-based"
-                    return [WebFinding("sqli", "high", ip.base.url, ip.name,
-                            f"{tech} ({dbms}/{ctx}): a {D}s sleep delayed the response {big:.0f}ms over "
-                            f"control while a {D2}s sleep delayed only {small:.0f}ms — the delay scales "
-                            f"with the requested seconds (jitter-proof).", tech, 0.9, verified=True)]
+            # Jitter PRE-GATE: sample the target's baseline latency spread first. Time-based blind is
+            # unreliable on a high-jitter host (e.g. a slow shared dyno), where random multi-second
+            # swings masquerade as an injected sleep — so if the control spread is large, skip
+            # time-based entirely rather than emit a jitter-driven false positive (the whole Juice-Shop
+            # /Heroku false-positive cluster came from a 2s probe that measured 3.6s of pure jitter).
+            jit = []
+            for _ in range(3):
+                c0 = await self.client.send(ip.mutate(ip.original))
+                if c0.status and not self._blocked(c0):
+                    jit.append(c0.elapsed_ms)
+            if len(jit) == 3 and (max(jit) - min(jit)) <= 1500:
+                base_ms = sorted(jit)[1]   # median baseline latency
+                for dbms, ctx, tmpl in _SQL_TIME_TMPL:
+                    rnd, key = _random.randint(1000, 9999), self._canary()
+                    def _p(d):
+                        return tmpl.format(o=ip.original, d=d, r=rnd, k=key)
+                    ctrl = await self.client.send(ip.mutate(_p(0)))
+                    if not ctrl.status or self._blocked(ctrl):
+                        continue
+                    ctrl_ms = max(ctrl.elapsed_ms, base_ms)   # conservative baseline (never inflate the delta)
+                    slow = await self.client.send(ip.mutate(_p(D)))
+                    big = slow.elapsed_ms - ctrl_ms
+                    # A REAL sleep lands in a TIGHT BAND around the requested seconds; jitter does not.
+                    # The 5s delay must be ~5s (not 9s), so an over-long jittery response is rejected too.
+                    if not (slow.status and D * 1000 * 0.8 <= big <= D * 1000 * 1.5):
+                        continue
+                    slow2 = await self.client.send(ip.mutate(_p(D2)))   # proportional re-confirm
+                    small = slow2.elapsed_ms - ctrl_ms
+                    # the 2s delay must be ~2s AND the (5s-2s) difference ~3s — both banded, so a jittery
+                    # 2s probe that measured 3.6s is rejected (it is outside the 2s band).
+                    if not (slow2.status and D2 * 1000 * 0.55 <= small <= D2 * 1000 * 1.8
+                            and (D - D2) * 1000 * 0.6 <= (big - small) <= (D - D2) * 1000 * 1.7):
+                        continue
+                    # final re-confirm: a 2nd 5s probe must ALSO land in the ~5s band (beats a one-off spike)
+                    slow3 = await self.client.send(ip.mutate(_p(D)))
+                    big3 = slow3.elapsed_ms - ctrl_ms
+                    if slow3.status and D * 1000 * 0.8 <= big3 <= D * 1000 * 1.6:
+                        tech = "stacked-queries" if ctx == "stacked" else "time-based"
+                        return [WebFinding("sqli", "high", ip.base.url, ip.name,
+                                f"{tech} ({dbms}/{ctx}): {D}s/{D2}s sleeps added {big:.0f}/{small:.0f}ms over a "
+                                f"median baseline ({base_ms:.0f}ms, jitter<=1.5s) — both within the expected "
+                                f"band and proportional, re-confirmed. A genuine server-side delay, not jitter.",
+                                tech, 0.9, verified=True)]
         # ---- OOB / DNS exfil (blind, correlated later) ----------------------------------------------
         # When a Collaborator-like adapter is wired, fire DBMS-specific out-of-band callbacks (the only
         # way to confirm fully-blind stacked SQLi with no in-band differential) and register the token;
