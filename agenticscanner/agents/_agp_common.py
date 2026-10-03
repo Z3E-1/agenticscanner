@@ -67,7 +67,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from dataclasses import dataclass, field
 
 from agenticscanner.ai.provider import AIProvider, ai_provider
@@ -402,4 +402,19 @@ ACTION_INPUT: <JSON args>"""
 
 # Re-export EVERY module-level name (incl. _-prefixed constants) so the split
 # class files see the same globals via `from ._agp_common import *`.
+
+# Anti-CSRF / session-token parameter recogniser — shared so BOTH the tool executor and
+# the engine's central finding-guard classify the same param names (the /setup.php?user_token FP).
+_ANTI_CSRF_PARAM_MARKERS = (
+    "csrf", "xsrf", "_token", "user_token", "authenticity_token", "csrfmiddlewaretoken",
+    "__requestverificationtoken", "antiforgery", "nonce", "__viewstate",
+    "__eventvalidation", "verification", "captcha", "recaptcha",
+)
+
+
+def _param_is_anti_csrf(name: str) -> bool:
+    n = (name or "").lower()
+    return bool(n) and any(mk in n for mk in _ANTI_CSRF_PARAM_MARKERS)
+
+
 __all__ = [n for n in dir() if not n.startswith('__')]

@@ -1140,54 +1140,6 @@ ITER: {self.iteration}/{self.max_iterations}
             out.setdefault(k, v.lower() == "true")
         return out
 
-    def _parse_ai_response(self, response: str) -> tuple[str, str, dict]:
-        """Parse a THOUGHT/ACTION/ACTION_INPUT block. ROBUST to the markdown the small local models
-        emit — `**ACTION:** \\`tool\\``, `ACTION:**tool**`, and ```json-fenced ACTION_INPUT — which
-        otherwise made the ACTION regex capture `**` and the ACTION_INPUT regex miss the `{`, producing
-        empty `| {}` actions that wasted whole iterations (seen repeatedly in the overnight log)."""
-        thought, action, action_input = "", "", {}
-        resp = response or ""
-
-        m = re.search(r"THOUGHT\s*:?\s*\**\s*(.+?)(?=\n\s*\**\s*ACTION\b)", resp, re.DOTALL | re.I)
-        if m:
-            thought = m.group(1).strip().strip("*` ").strip()
-
-        # ACTION — skip any leading markdown/space/quote/backtick noise, then grab the tool identifier
-        # (so `**ACTION:** `nikto_scan`` and `ACTION:**sqlmap_url**` both yield the bare tool name).
-        ma = re.search(r"ACTION\s*:?\s*[`*_\s\"']*([A-Za-z][A-Za-z0-9_]*)", resp, re.I)
-        action = ma.group(1) if ma else ""
-
-        # ACTION_INPUT — the FIRST balanced {...} anywhere after the label (skipping ```json fences /
-        # prose), or a JSON object attached to the action token (multi_tool{...}). A trailing stray `}`
-        # or fence can't defeat it because we take only the first balanced object.
-        js = None
-        mi = re.search(r"ACTION_?INPUT\s*:?\s*.*?(\{.*)", resp, re.DOTALL | re.I)
-        if mi:
-            js = mi.group(1)
-        elif ma:
-            # no ACTION_INPUT label — take the first '{' ANYWHERE after the action token (covers a
-            # ```json fence with no label, and JSON attached to the action like multi_tool{...}).
-            mb = re.search(r"(\{.*)", resp[ma.start():], re.DOTALL)
-            if mb:
-                js = mb.group(1)
-        if js is not None:
-            depth, end = 0, 0
-            for i, ch in enumerate(js):
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = i + 1
-                        break
-            action_input = self._parse_loose_json(js[:end] if end else js) or {}
-
-        # Fix: auto-convert list params to comma-separated strings
-        for key in ("extensions", "severity", "tags"):
-            if key in action_input and isinstance(action_input[key], list):
-                action_input[key] = ",".join(str(v) for v in action_input[key])
-
-        return thought, action, action_input
 
     # -- Auto Finding Detection --
 
@@ -1359,6 +1311,39 @@ ITER: {self.iteration}/{self.max_iterations}
         re-confirm, they are kept as *unverified* rather than discarded — we only
         set verified=True when an independent check actually confirms it (K2).
         """
+        # ── Central FP / noise guards — applied to EVERY finding regardless of which
+        # tool (native, sqlmap, or web_audit) produced it, so the fixes hold even for
+        # findings that don't pass through the per-tool detectors. ──
+        _cat = (finding.category or "").lower()
+        _fparam = str(args.get("param", "") or args.get("field", "")) if isinstance(args, dict) else ""
+        if not _fparam and finding.url and "?" in (finding.url or ""):
+            try:
+                _fparam = ",".join(parse_qs(urlparse(finding.url).query).keys())
+            except Exception:
+                _fparam = ""
+        # (1) Never flag injection on an anti-CSRF/session-token parameter — the page's
+        #     own errors get mis-attributed to it (the /setup.php?user_token FP).
+        if _cat in ("sqli", "xss", "nosqli") and _fparam and all(
+                _param_is_anti_csrf(p) for p in _fparam.split(",") if p):
+            logger.info(f"[FP-guard] dropped {_cat} on anti-CSRF/token param '{_fparam}'")
+            return False
+        # (2) HPP is informational, not medium/high.
+        if _cat in ("http_parameter_pollution", "hpp") and finding.severity in ("medium", "high"):
+            finding.severity = "low"
+        # (3) Collapse same-category findings on the SAME endpoint so per-parameter
+        #     spam (e.g. brute/ username+password+Login) becomes ONE finding.
+        if _cat in ("sqli", "csrf", "http_parameter_pollution", "hpp", "access_control"):
+            try:
+                _ep = urlparse(finding.url or "").path
+            except Exception:
+                _ep = finding.url or ""
+            if _ep and any((f.category or "").lower() == _cat
+                           and urlparse(f.url or "").path == _ep
+                           and "dump" not in (f.title or "").lower()
+                           for f in self.kb.findings):
+                logger.info(f"[dedup] merged {_cat} on {_ep} (already recorded)")
+                return False
+
         # #1: attach a concrete, reproducible PoC to every finding we keep.
         try:
             if "[PoC]" not in (finding.evidence or ""):
@@ -1519,6 +1504,16 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # SQLi
         if tool in ("sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump"):
+            # Positive indicators: sqlmap explicitly confirms injection
+            sqli_positive_patterns = [
+                r"parameter '(\w+)' is '([^']+)' injectable",
+                r"parameter '(\w+)' appears to be '([^']+)' injectable",
+                r"GET parameter '(\w+)' is vulnerable",
+                r"POST parameter '(\w+)' is vulnerable",
+                r"sqlmap identified the following injection point",
+                r"Type:\s*(UNION|boolean-based|time-based|error-based|stacked)",
+                r"Payload:\s*.+",
+            ]
             # Negative indicators: sqlmap says NOT injectable
             sqli_negative_patterns = [
                 r"might not be injectable",
@@ -1529,40 +1524,32 @@ ITER: {self.iteration}/{self.max_iterations}
                 r"tested .+ parameter.+ appear.* not.* injectable",
             ]
             injection_types, vuln_param = [], ""
-            # Real param name from sqlmap's explicit formats. IMPORTANT: never read it from
-            # the "Type:" line — that is the injection TECHNIQUE, not the parameter. The old
-            # code grabbed group(1) of the Type: pattern and mislabelled findings
-            # "SQLi in 'time-based'". Prefer the injection-table's "Parameter: <name> (GET)".
-            m_param = (re.search(r"Parameter:\s*'?(\w+)'?\s*\((?:GET|POST|COOKIE|URI)", output, re.IGNORECASE)
-                       or re.search(r"(?:GET|POST)\s+parameter\s+'(\w+)'\s+is", output, re.IGNORECASE)
-                       or re.search(r"parameter\s+'(\w+)'\s+(?:is|appears)", output, re.IGNORECASE))
-            if m_param:
-                vuln_param = m_param.group(1)
-            # Injection techniques sqlmap actually reported (table 'Type:' lines + inline
-            # "appears to be '<technique>' injectable").
-            injection_types = re.findall(
-                r"Type:\s*(UNION[- ]?query|boolean-based\s+blind|time-based\s+blind|error-based|stacked\s+queries|inline\s+query)",
-                output, re.IGNORECASE)
-            injection_types += re.findall(r"(?:is|appears to be) '([^']+)' injectable", output, re.IGNORECASE)
-            # A real injection TABLE (Parameter + Type + Payload) — printed live OR resumed
-            # from a stored session — is sqlmap's own CONFIRMED result with concrete, validated
-            # payloads. That is tool proof, not a heuristic guess.
-            sqlmap_table = bool(m_param) and bool(injection_types) and bool(re.search(r"Payload:\s*\S", output, re.IGNORECASE))
-            has_positive = bool(injection_types) or sqlmap_table or bool(re.search(
-                r"is vulnerable|identified the following injection|"
-                r"parameter '\w+' (?:is|appears to be) [^\n]*injectable|"
-                r"resumed the following injection point|sqlmap resumed",
-                output, re.IGNORECASE))
-            # Fallback param: the parameter name from the tested URL's query string.
-            if not vuln_param and "?" in (target_url or ""):
-                vuln_param = target_url.split("?", 1)[1].split("=")[0].split("&")[0]
+            has_positive = False
+            for pat in sqli_positive_patterns:
+                for m in re.finditer(pat, output, re.IGNORECASE):
+                    has_positive = True
+                    if m.lastindex and m.lastindex >= 1:
+                        vuln_param = m.group(1)
+                    if m.lastindex and m.lastindex >= 2:
+                        injection_types.append(m.group(2))
 
             has_negative = any(re.search(pat, output, re.IGNORECASE) for pat in sqli_negative_patterns)
 
             # Only auto-detect if we have EXPLICIT positive confirmation
             # and the positive patterns are actual confirmation (not just "injectable" in a warning)
             sqli_confirmed = has_positive and not (has_negative and not injection_types)
-            
+
+            # Anti-CSRF token params yield page-native DB errors, not real injection —
+            # suppress (fixes the /setup.php?user_token false positive).
+            _cand = vuln_param or args.get("param", "")
+            if not _cand:
+                try:
+                    _cand = ",".join(parse_qs(urlparse(target_url).query).keys())
+                except Exception:
+                    _cand = ""
+            if _cand and all(_param_is_anti_csrf(p) for p in _cand.split(",") if p):
+                sqli_confirmed = False
+
             if sqli_confirmed:
                 base_path = urlparse(target_url).path
                 already = any(
@@ -1583,11 +1570,7 @@ ITER: {self.iteration}/{self.max_iterations}
                         url=target_url, tool_used=tool,
                         timestamp=datetime.now().isoformat(), exploitable=True,
                     )
-                    # A full injection table (Parameter+Type+Payload) is sqlmap's own
-                    # confirmed result → strong tool proof; a bare heuristic "might be
-                    # injectable" is not (stays tool_confirmed only, subject to the gate).
-                    self._verify_and_add_finding(f, tool, args, output,
-                                                 tool_confirmed=True, tool_confirmed_strong=sqlmap_table)
+                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
 
             if tool == "sqlmap_dump" and ("available databases" in output_lower or "database:" in output_lower):
                 if not any(f.category == "sqli" and "dump" in f.title.lower() for f in self.kb.findings):
@@ -1621,6 +1604,20 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                     self._verify_and_add_finding(f, tool, args, output)
 
+        # Stored / persistent XSS (two-step: injected then rendered on another page)
+        if tool == "stored_xss_test":
+            if "stored xss confirmed" in output_lower:
+                param = args.get("param", "unknown")
+                if not any(f.category == "xss" and "Stored" in (f.title or "") for f in self.kb.findings):
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="xss",
+                        title=f"Stored XSS in '{param}' - {target_url.split('/')[-1].split('?')[0]}",
+                        description="Persistent XSS: injected payload renders unescaped on another page",
+                        evidence=output[:500], url=target_url, tool_used="stored_xss_test",
+                        timestamp=datetime.now().isoformat(), exploitable=True,
+                    )
+                    self._verify_and_add_finding(f, tool, args, output)
+
         # LFI
         if tool == "lfi_test":
             if any(ind in output_lower for ind in ["root:", "/bin/bash", "daemon:", "www-data"]):
@@ -1635,19 +1632,21 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                     self._verify_and_add_finding(f, tool, args, output)
 
-        # SSTI
+        # SSTI (and its escalation to RCE)
         if tool == "ssti_test":
-            if "ssti confirmed" in output_lower or "9801547" in output:
+            rce = "remote code execution confirmed" in output_lower
+            if rce or "ssti confirmed" in output_lower or "ssti likely" in output_lower or "ssti detected" in output_lower:
                 if not any(f.category == "ssti" for f in self.kb.findings):
                     param = args.get("param", "unknown")
                     f = Finding(
                         id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="ssti",
-                        title=f"SSTI in '{param}'",
-                        description="Template injection confirmed with unique math",
+                        title=(f"SSTI → RCE in '{param}'" if rce else f"SSTI in '{param}'"),
+                        description=("Server-side template injection escalated to command execution"
+                                     if rce else "Template injection confirmed with unique math"),
                         evidence=output[:500], url=target_url, tool_used="ssti_test",
                         timestamp=datetime.now().isoformat(), exploitable=True,
                     )
-                    self._verify_and_add_finding(f, tool, args, output)
+                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=rce)
 
         # Command Injection
         if tool == "commix_test":
@@ -1661,6 +1660,56 @@ ITER: {self.iteration}/{self.max_iterations}
                         timestamp=datetime.now().isoformat(), exploitable=True,
                     )
                     self._verify_and_add_finding(f, tool, args, output)
+
+        # Native SQLi detector (error/boolean/time-based)
+        if tool == "sqli_test":
+            param = args.get("param", "param")
+            if ("sql injection" in output_lower and "confirmed" in output_lower
+                    and not _param_is_anti_csrf(param)):
+                # Dedup by endpoint path so multiple params on one page don't inflate.
+                _bp = urlparse(target_url).path
+                if not any(f.category == "sqli" and urlparse(f.url or "").path == _bp
+                           for f in self.kb.findings):
+                    technique = ("error-based" if "error-based" in output_lower else
+                                 "boolean-based" if "boolean-based" in output_lower else
+                                 "time-based" if "time-based" in output_lower else "confirmed")
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="sqli",
+                        title=f"SQL Injection ({technique}) in '{param}'",
+                        description=f"Native detector confirmed {technique} SQL injection",
+                        evidence=output[:500], url=target_url, tool_used="sqli_test",
+                        timestamp=datetime.now().isoformat(), exploitable=True,
+                    )
+                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
+
+        # NoSQL injection
+        if tool == "nosqli_test":
+            if "nosql injection" in output_lower and ("error-based" in output_lower
+                    or "bypass" in output_lower or "likely" in output_lower):
+                if not any(f.category == "nosqli" for f in self.kb.findings):
+                    sev = "high" if "likely" in output_lower and "confirmed" not in output_lower else "critical"
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}", severity=sev, category="nosqli",
+                        title=f"NoSQL Injection in '{args.get('param', 'param')}'",
+                        description="MongoDB/NoSQL operator injection (auth/logic bypass or driver error)",
+                        evidence=output[:500], url=target_url, tool_used="nosqli_test",
+                        timestamp=datetime.now().isoformat(), exploitable=True,
+                    )
+                    self._verify_and_add_finding(f, tool, args, output)
+
+        # Native command injection detector
+        if tool == "cmdi_test":
+            if "command injection confirmed" in output_lower:
+                if not any(f.category == "rce" for f in self.kb.findings):
+                    technique = "time-based" if "time-based" in output_lower else "in-band"
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="rce",
+                        title=f"OS Command Injection ({technique}) in '{args.get('param', 'param')}'",
+                        description=f"Native detector confirmed {technique} command execution",
+                        evidence=output[:500], url=target_url, tool_used="cmdi_test",
+                        timestamp=datetime.now().isoformat(), exploitable=True,
+                    )
+                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
 
         # Security headers
         if tool == "security_headers":
@@ -1720,18 +1769,30 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # ── NEW AUTO-DETECT PATTERNS ──
 
-        # CSRF
+        # CSRF (matches the per-form analyser output: "[high|medium] N state-changing
+        # POST form(s) without a CSRF token" and "CSRF LIKELY EXPLOITABLE"). GET/search
+        # forms and login-only CSRF no longer produce a finding here — see _tool_csrf_test.
         if tool == "csrf_test":
-            if "csrf vulnerability" in output_lower or "without csrf token" in output_lower or "without anti-csrf" in output_lower or "csrf risk" in output_lower:
-                if not any(f.category == "csrf" for f in self.kb.findings):
-                    f = Finding(
-                        id=f"F{len(self.kb.findings)+1:03d}", severity="medium", category="csrf",
-                        title="Missing CSRF Protection",
-                        description="Forms found without anti-CSRF tokens",
-                        evidence=output[:500], url=target_url, tool_used="csrf_test",
-                        timestamp=datetime.now().isoformat(),
-                    )
-                    self._verify_and_add_finding(f, tool, args, output)
+            exploitable = "csrf likely exploitable" in output_lower
+            has_finding = (exploitable
+                           or "state-changing post form" in output_lower
+                           or "without a csrf token" in output_lower
+                           or "csrf vulnerability" in output_lower
+                           or "without csrf token" in output_lower)
+            if has_finding and not any(f.category == "csrf" for f in self.kb.findings):
+                if exploitable or "[high]" in output_lower:
+                    sev = "high"
+                else:
+                    sev = "medium"
+                f = Finding(
+                    id=f"F{len(self.kb.findings)+1:03d}", severity=sev, category="csrf",
+                    title="CSRF: state-changing request without anti-CSRF token",
+                    description=("Authenticated cross-origin POST accepted without a token"
+                                 if exploitable else "State-changing POST form without an anti-CSRF token"),
+                    evidence=output[:500], url=target_url, tool_used="csrf_test",
+                    timestamp=datetime.now().isoformat(), exploitable=exploitable,
+                )
+                self._verify_and_add_finding(f, tool, args, output)
 
         # CORS
         if tool == "cors_test":
@@ -1947,6 +2008,48 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                     self._verify_and_add_finding(f, tool, args, output)
 
+        # Nikto — turn curated high-signal "+ " lines into findings. Pure
+        # missing/!set security-header notes are skipped (security_headers already
+        # covers them) and the count is capped so a noisy nikto run can't flood the KB.
+        if tool == "nikto_scan":
+            existing = {f.title for f in self.kb.findings}
+            added = 0
+            for raw in output.split("\n"):
+                line = raw.strip()
+                if not line.startswith("+ ") or added >= 8:
+                    continue
+                item = line[2:].strip()
+                low = item.lower()
+                if any(s in low for s in ("header is not present", "header is not set",
+                                          "uncommon header", "x-powered-by", "server:",
+                                          "allowed http methods", "server banner")):
+                    continue
+                sev = None
+                if any(s in low for s in ("directory indexing", "index of /", "phpinfo",
+                                          ".git", ".svn", "/backup", ".bak", "default account",
+                                          "default cred", "webdav", "sql injection", "remote file")):
+                    sev = "medium"
+                elif "osvdb" in low or "cve-" in low or any(
+                        s in low for s in ("without the httponly", "without the secure flag",
+                                           "trace method", "track method", "/admin", "/config",
+                                           "test page", "outdated")):
+                    sev = "low"
+                if not sev:
+                    continue
+                title = f"Nikto: {item[:80]}"
+                if title in existing:
+                    continue
+                f = Finding(
+                    id=f"F{len(self.kb.findings)+1:03d}", severity=sev, category="nikto",
+                    title=title, description=item[:200],
+                    evidence=item[:500], url=target_url, tool_used="nikto_scan",
+                    timestamp=datetime.now().isoformat(),
+                )
+                self.kb.findings.append(f)
+                print(f"\n[AUTO] [{f.severity.upper()}] {f.title}")
+                existing.add(title)
+                added += 1
+
 
         # SSRF Detection
         if tool == "ssrf_test":
@@ -1961,31 +2064,64 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                     self._verify_and_add_finding(f, tool, args, output)
 
-        # IDOR Detection
+        # IDOR Detection — only the AUTHENTICATED multi-distinct-object candidate
+        # (medium) is auto-recorded; the unauthenticated "info" case is left for the
+        # LLM to confirm with a second account, matching _tool_idor_test's caution.
         if tool == "idor_test":
-            if "idor" in output_lower and ("confirmed" in output_lower or "different" in output_lower or "accessible" in output_lower):
+            if "potential idor" in output_lower and "[medium]" in output_lower:
                 if not any(f.category == "idor" for f in self.kb.findings):
                     f = Finding(
-                        id=f"F{len(self.kb.findings)+1:03d}", severity="high", category="idor",
-                        title=f"IDOR in '{args.get('param', 'id')}' parameter",
-                        description="Insecure Direct Object Reference - unauthorized data access",
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="medium", category="idor",
+                        title=f"Potential IDOR in '{args.get('param', 'id')}' parameter",
+                        description="Multiple distinct 200 objects returned for guessed IDs while "
+                                    "authenticated — confirm cross-account access with a second session.",
                         evidence=output[:500], url=target_url, tool_used="idor_test",
-                        timestamp=datetime.now().isoformat(), exploitable=True,
+                        timestamp=datetime.now().isoformat(), exploitable=False,
                     )
                     self._verify_and_add_finding(f, tool, args, output)
 
-        # File Upload Detection
-        if tool == "file_upload_test":
-            if "success" in output_lower and (".php" in output_lower or ".phtml" in output_lower or "pwned" in output_lower):
-                if not any(f.category == "file_upload" for f in self.kb.findings):
+        # Broken Access Control / Privilege Escalation
+        if tool == "access_control_test":
+            if "broken access control" in output_lower or "privilege escalation" in output_lower:
+                if not any(f.category == "access_control" for f in self.kb.findings):
+                    priv = "privilege escalation" in output_lower
                     f = Finding(
-                        id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="file_upload",
-                        title="Unrestricted File Upload",
-                        description="Server accepts upload of executable files (PHP, PHTML) - potential RCE",
-                        evidence=output[:500], url=target_url, tool_used="file_upload_test",
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="high", category="access_control",
+                        title="Privilege Escalation" if priv else "Broken Access Control",
+                        description=("Low-privilege/anonymous identity reached privileged content "
+                                     "that should require higher authorization"),
+                        evidence=output[:600], url=target_url, tool_used="access_control_test",
                         timestamp=datetime.now().isoformat(), exploitable=True,
                     )
                     self._verify_and_add_finding(f, tool, args, output)
+            elif "access control not enforced" in output_lower:
+                if not any(f.category == "access_control" for f in self.kb.findings):
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}", severity="medium", category="access_control",
+                        title="Access Control Not Enforced",
+                        description="Anonymous and authenticated responses identical on a privileged endpoint",
+                        evidence=output[:600], url=target_url, tool_used="access_control_test",
+                        timestamp=datetime.now().isoformat(),
+                    )
+                    self._verify_and_add_finding(f, tool, args, output)
+
+        # File Upload Detection (RCE-confirmed vs. merely accepts dangerous types)
+        if tool == "file_upload_test":
+            rce = "upload → rce confirmed" in output_lower or "web-shell executes" in output_lower
+            if rce or "accepts dangerous file types" in output_lower or (
+                    "success" in output_lower and (".php" in output_lower or ".phtml" in output_lower)):
+                if not any(f.category == "file_upload" for f in self.kb.findings):
+                    f = Finding(
+                        id=f"F{len(self.kb.findings)+1:03d}",
+                        severity="critical" if rce else "high", category="file_upload",
+                        title=("File Upload → RCE (web-shell executes)" if rce
+                               else "Unrestricted File Upload (dangerous types accepted)"),
+                        description=("Uploaded PHP web-shell executes on the server" if rce
+                                     else "Server accepts upload of executable file types (PHP/PHTML/phar) - potential RCE"),
+                        evidence=output[:500], url=target_url, tool_used="file_upload_test",
+                        timestamp=datetime.now().isoformat(), exploitable=True,
+                    )
+                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=rce)
 
         # HTTP Smuggling Detection
         if tool == "smuggling_test":
@@ -4082,3 +4218,116 @@ CRITICAL RULES — follow exactly:
                 pass
 
         return report
+
+    @staticmethod
+    def _balanced_json(text: str, start: int) -> str:
+        """From the first '{' at/after `start`, return the slice spanning its MATCHING closing
+        brace, honoring string quotes and escapes so nested objects/arrays and braces INSIDE
+        string values (e.g. an SSTI payload "{{7*7}}") do not end the scan early. '' if none.
+        Replaces the old non-greedy `\\{.*?\\}` which truncated at the first '}'."""
+        bi = text.find("{", start)
+        if bi < 0:
+            return ""
+        depth = 0
+        in_str = False
+        esc = False
+        for i in range(bi, len(text)):
+            ch = text[i]
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[bi:i + 1]
+        return ""
+
+    @staticmethod
+    def _loads_loose(raw: str):
+        """Parse a possibly-malformed JSON object from a 20B model WITHOUT corrupting string
+        values. Tries STRICT json first (so an apostrophe inside an SQLi payload like
+        "1' OR '1'='1" survives), then only trailing-comma cleanup, and the single->double quote
+        swap strictly as a last resort. Falls back to a key/value regex. Returns a dict or None."""
+        raw = (raw or "").strip()
+        if not raw:
+            return None
+        candidates = [
+            raw,
+            re.sub(r',\s*([}\]])', r'\1', raw),                       # trailing commas
+            re.sub(r',\s*([}\]])', r'\1', raw.replace("'", '"')),     # last resort: single->double
+        ]
+        for cand in candidates:
+            try:
+                obj = json.loads(cand)
+                if isinstance(obj, dict):
+                    return obj
+            except (json.JSONDecodeError, ValueError):
+                continue
+        # regex fallback: pull "key":"value" (quote/escape aware) and "key":<int> pairs
+        out = {}
+        for k, v in re.findall(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"', raw):
+            try:
+                out[k] = v.encode().decode("unicode_escape") if "\\" in v else v
+            except Exception:
+                out[k] = v
+        for k, v in re.findall(r'"(\w+)"\s*:\s*(-?\d+)\b', raw):
+            out.setdefault(k, int(v))
+        return out or None
+
+    def _parse_ai_response(self, response: str) -> tuple[str, str, dict]:
+        thought = ""
+        action = ""
+        action_input = {}
+
+        m = re.search(r"THOUGHT:\s*(.+?)(?=\n\s*ACTION\b|$)", response, re.DOTALL)
+        if m:
+            thought = m.group(1).strip()
+
+        # ---- ACTION: capture the tool-name token (letters/underscore up to space or '{') ----
+        am = re.search(r"ACTION:[ \t]*([a-zA-Z_][\w-]*)", response)
+        if am:
+            action = am.group(1).strip().rstrip(",.:;()")
+            # glued / adjacent JSON on the ACTION line, e.g.  ACTION: ssrf_test{"url":...}
+            # Anchor the balanced scan to THIS ACTION match (not response.index of the name,
+            # which could point at an earlier mention inside THOUGHT).
+            tail = response[am.end():]
+            if re.match(r"[ \t]*\{", tail):
+                js = self._balanced_json(tail, 0)
+                if js:
+                    parsed = self._loads_loose(js)
+                    if parsed:
+                        action_input = parsed
+
+        # Reject obviously-invalid tool tokens (e.g. a bare "S") so the caller re-prompts /
+        # rotates providers instead of burning the whole iteration on an "Unknown tool". Every
+        # real tool name is lowercase snake_case of length >= 3.
+        if action and not re.fullmatch(r"[a-z][a-z0-9_]{2,}", action):
+            action = ""
+
+        # ---- ACTION_INPUT (if not already captured from a glued ACTION) ----
+        if not action_input:
+            idx = response.find("ACTION_INPUT:")
+            if idx >= 0:
+                js = self._balanced_json(response, idx)
+                if js:
+                    parsed = self._loads_loose(js)
+                    if parsed:
+                        action_input = parsed
+
+        # Fix: auto-convert list params to comma-separated strings
+        for key in ("extensions", "severity", "tags"):
+            if key in action_input and isinstance(action_input[key], list):
+                action_input[key] = ",".join(str(v) for v in action_input[key])
+
+        return thought, action, action_input
+
