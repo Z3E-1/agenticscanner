@@ -26,7 +26,7 @@ _STUB_NAMES = [
     "langchain_core.messages", "langchain_openai", "langchain_groq",
     "langchain_google_genai", "langchain_community", "langchain_community.chat_models",
     "langchain_community.llms", "groq", "google.generativeai", "openai",
-    "chromadb", "tiktoken", "sentence_transformers", "bs4", "dns", "dns.resolver",
+    "chromadb", "tiktoken", "sentence_transformers", "dns", "dns.resolver",
     "shodan", "censys", "whois", "nmap", "jwt", "fpdf", "playwright",
     "playwright.async_api",
 ]

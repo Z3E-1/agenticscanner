@@ -4294,7 +4294,10 @@ CRITICAL RULES — follow exactly:
             thought = m.group(1).strip()
 
         # ---- ACTION: capture the tool-name token (letters/underscore up to space or '{') ----
-        am = re.search(r"ACTION:[ \t]*([a-zA-Z_][\w-]*)", response)
+        # Tolerate markdown the small models wrap the label/token in — **ACTION:**, a backtick-
+        # wrapped tool name (`sqlmap_url`), or a bold-glued form (**ACTION:**sqlmap_url**) — by
+        # skipping any run of '*', '`', space or tab between the label and the token.
+        am = re.search(r"ACTION:[*` \t]*([a-zA-Z_][\w-]*)", response)
         if am:
             action = am.group(1).strip().rstrip(",.:;()")
             # glued / adjacent JSON on the ACTION line, e.g.  ACTION: ssrf_test{"url":...}
@@ -4323,6 +4326,14 @@ CRITICAL RULES — follow exactly:
                     parsed = self._loads_loose(js)
                     if parsed:
                         action_input = parsed
+        # Fallback: some models emit the args as a bare ```json fence with NO "ACTION_INPUT:" label
+        # right after the ACTION. Scan forward from the action token for the first balanced JSON object.
+        if action and not action_input and am:
+            js = self._balanced_json(response, am.end())
+            if js:
+                parsed = self._loads_loose(js)
+                if parsed:
+                    action_input = parsed
 
         # Fix: auto-convert list params to comma-separated strings
         for key in ("extensions", "severity", "tags"):

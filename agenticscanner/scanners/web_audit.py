@@ -1357,14 +1357,29 @@ def _cmdi_marker_payloads(pre: str, mid: str, suf: str) -> list:
 def _cmdi_executed(text: str, forms: list, glued: str) -> bool:
     """Strip-based execution oracle for the NON-reflection-proof (windows plain-echo) marker probes.
     Remove every literal/encoded form of what we SENT from the response; if the glued marker still
-    survives, it was emitted by command execution, not echoed back as part of our payload."""
+    survives, it was emitted by command execution, not echoed back as part of our payload.
+
+    The reflection of our payload can come back MIXED-encoded (e.g. a literal `&` separator but a
+    `%20`/`+` space) which no single enumerated form matches, so we also strip against URL-decoded and
+    HTML-unescaped views of the response. If the marker disappears under ANY of those views once the
+    payload is removed, a reflection fully explains it -> NOT execution (reflection-proof)."""
     if not text or glued not in text:
         return False
-    hay = text
-    for form in forms:
-        if form:
-            hay = hay.replace(form, "")
-    return glued in hay
+    import urllib.parse as _up, html as _h
+    hays = {text}
+    for norm in (_up.unquote_plus, _up.unquote, _h.unescape):
+        try:
+            hays.add(norm(text))
+            hays.add(_h.unescape(_up.unquote_plus(text)))
+        except Exception:
+            pass
+    for hay in hays:
+        for form in forms:
+            if form:
+                hay = hay.replace(form, "")
+        if glued not in hay:
+            return False          # a reflection of our payload accounts for the marker
+    return True
 
 
 import random as _random          # distinct markers for the UNION/OOB computed-value oracle
@@ -1885,6 +1900,14 @@ class ActiveAuditor:
 
     # which insertion-point kinds are worth heavy testing (headers/cookies get lighter coverage)
     HEAVY_KINDS = ("query", "body", "path")
+    # Class-level fallbacks so a bare ActiveAuditor.__new__(...) instance (unit tests that set
+    # only .client to exercise the pure detectors) works without running the full __init__.
+    # Real scans always run __init__, which overrides every one of these — detection is unchanged.
+    oob = None
+    time_checks = True
+    max_points = 60
+    _n = 0
+    _oast_pending: list = []
 
     def __init__(self, client: HttpClient, oob=None, time_checks: bool = True,
                  max_points: int = 60):
