@@ -1637,7 +1637,7 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # SSTI
         if tool == "ssti_test":
-            if "ssti confirmed" in output_lower or "9801447" in output:
+            if "ssti confirmed" in output_lower or "9801547" in output:
                 if not any(f.category == "ssti" for f in self.kb.findings):
                     param = args.get("param", "unknown")
                     f = Finding(
