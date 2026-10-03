@@ -404,6 +404,11 @@ def parse_links_and_forms(base_url: str, html: str) -> tuple[list[str], list[Req
 # auditor reaches API parameters on modern apps the HTTP crawler otherwise under-covers.
 _STATIC_EXT_RE = re.compile(r'\.(?:js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|otf|eot|map|webp|avif|'
                             r'mp4|webm|mp3|wav|pdf|zip|gz|json5?)(?:$|\?)', re.I)
+# Static ASSETS fetched only to MINE for endpoints — carry no useful insertion points, so they are
+# not audit targets and must not consume the crawl's page budget. Deliberately EXCLUDES .json (a JSON
+# API response IS an audit target).
+_ASSET_URL_RE = re.compile(r'\.(?:js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|otf|eot|map|webp|avif|'
+                           r'mp4|webm|mp3|wav|pdf|zip|gz)(?:$|\?|/|$)', re.I)
 _API_PATH_RE = re.compile(
     r'''["'`](/(?:api|rest|graphql|gql|v\d{1,2}|service|services|rpc|ajax|internal|data|query|search|'''
     r'''users?|accounts?|auth|orders?|products?|cart|admin|upload|download|files?)'''
@@ -549,7 +554,10 @@ class Crawler:
         for extra in await self._seed_paths(seed):
             if extra.split("#")[0] not in seen_pages:
                 frontier.append((extra, 1))
-        while frontier and len(seen_pages) < self.max_pages:
+        audited = 0
+        fetched = 0
+        max_fetches = self.max_pages * 6          # hard ceiling incl. mined assets (safety bound)
+        while frontier and audited < self.max_pages and fetched < max_fetches:
             url, depth = frontier.pop(0)
             norm = url.split("#")[0]
             if norm in seen_pages or depth > self.max_depth:
@@ -557,10 +565,19 @@ class Crawler:
             seen_pages.add(norm)
             req = Request(method="GET", url=norm)
             resp = await self.client.send(req)
-            sm.requests.append(req)
-            sm.responses[req.key()] = resp
+            fetched += 1
             seen_reqkeys.add(req.key())
             ctype = resp.headers.get("content-type", "")
+            # JS/CSS/font/image responses are fetched ONLY to MINE them for endpoints — they carry no
+            # useful insertion points, so they are NOT audit targets and must NOT consume the page
+            # budget (that budget is exactly what the API endpoints they reveal need). Keep the body
+            # for mining below; everything else is a real audit target.
+            is_asset = bool(_ASSET_URL_RE.search(norm)) or any(
+                a in ctype for a in ("javascript", "ecmascript", "text/css", "font/", "image/"))
+            sm.responses[req.key()] = resp
+            if not is_asset:
+                sm.requests.append(req)
+                audited += 1
             # JSON API endpoint: if the response is a JSON OBJECT, synthesize a JSON-BODY request so
             # the auditor exercises its JSON insertion points. Previously the HTML crawler never built
             # a json request, so the enumerate/apply json-body code was dead (Gemini's finding). Only
@@ -593,13 +610,17 @@ class Crawler:
                 links += re.findall(r'https?://[^\s"\'<>()]+', resp.text or "")
                 # Harvest ROOT-RELATIVE API/endpoint paths from JS/JSON string literals (SPA/API apps
                 # load these via fetch/axios, so they never appear as <a href> or absolute URLs).
-                links += harvest_endpoints(norm, resp.text or "")
+                api_links = harvest_endpoints(norm, resp.text or "")
+                api_set = set(api_links)
+                links += api_links
                 for fr in forms:
                     if fr.key() not in seen_reqkeys:
                         seen_reqkeys.add(fr.key())
                         sm.requests.append(fr)
                 seed_scheme = _url.urlparse(seed).scheme or "http"
+                prio_add, norm_add = [], []
                 for link in links:
+                    is_api = link in api_set
                     try:
                         lp = _url.urlparse(link)
                     except ValueError:
@@ -618,7 +639,12 @@ class Crawler:
                             continue
                     nl = link.split("#")[0]
                     if nl and nl not in seen_pages:
-                        frontier.append((nl, depth + 1))
+                        (prio_add if is_api else norm_add).append((nl, depth + 1))
+                # Crawl discovered API/endpoint routes FIRST (on API/SPA apps they ARE the audit
+                # targets that matter), then the rest — so the page budget is spent on endpoints, not
+                # on nav chrome / marketing pages.
+                frontier[0:0] = prio_add
+                frontier.extend(norm_add)
         return sm
 
     async def _seed_paths(self, seed: str) -> list[str]:
