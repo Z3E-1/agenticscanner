@@ -1555,7 +1555,7 @@ class ToolExecutor:
                            "execution with browser_xss on the same url+param.")
             return True, self._truncate(result)
         # SSTI detection using unique math expressions (avoid 7*7=49 false positives)
-        ssti_tests = [("{{1337*7331}}", "9801447"), ("${1337*7331}", "9801447")]
+        ssti_tests = [("{{1337*7331}}", "9801547"), ("${1337*7331}", "9801547")]
         for payload, expected in ssti_tests:
             encoded = urllib.parse.quote(payload)
             test_url = f"{url}?{param}={encoded}" if '?' not in url else f"{url}&{param}={encoded}"
@@ -1744,9 +1744,9 @@ class ToolExecutor:
         import urllib.parse
         # Use unique math expressions that won't appear naturally in any page
         ssti_tests = [
-            ("{{1337*7331}}", "9801447"),    # Jinja2/Twig
-            ("${1337*7331}", "9801447"),      # FreeMarker/Velocity
-            ("#{1337*7331}", "9801447"),      # Ruby ERB
+            ("{{1337*7331}}", "9801547"),    # Jinja2/Twig
+            ("${1337*7331}", "9801547"),      # FreeMarker/Velocity
+            ("#{1337*7331}", "9801547"),      # Ruby ERB
             ("{{9876*1234}}", "12187784"),    # Cross-verify with second expression
         ]
         confirmed = []
