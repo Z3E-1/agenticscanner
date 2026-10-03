@@ -1093,3 +1093,42 @@ def test_curl_feeds_waf_detector_from_headers():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ───────────────── render-crawl -> extra_requests converter ─────────────────
+
+def test_render_crawl_to_extra_builds_requests():
+    page = {
+        "api_calls": [
+            {"url": "https://t/rest/user/login", "method": "POST", "post_data": '{"email":"a","password":"b"}'},
+            {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},
+            {"url": "https://t/api/products?q=1", "method": "GET", "post_data": None},  # dup -> collapsed
+        ],
+        "forms": [
+            {"action": "https://t/contact", "method": "POST",
+             "inputs": [{"name": "msg", "value": ""}, {"name": "email", "value": "x"}]},
+            {"action": "https://t/search", "method": "GET", "inputs": [{"name": "term", "value": ""}]},
+        ],
+    }
+    spa = {"unique_endpoints": ["https://t/dashboard", "https://t/orders"], "api_calls": []}
+    extra = ToolExecutor._render_crawl_to_extra(page, spa, {"Cookie": "s=1"})
+    pairs = {(e["method"], e["url"]) for e in extra}
+    assert ("POST", "https://t/rest/user/login") in pairs
+    assert ("GET", "https://t/api/products?q=1") in pairs
+    assert ("POST", "https://t/contact") in pairs
+    assert ("GET", "https://t/dashboard") in pairs and ("GET", "https://t/orders") in pairs
+    # dup api_call collapsed
+    assert sum(1 for e in extra if e["url"] == "https://t/api/products?q=1") == 1
+    # JSON body + content_type detected and preserved (SQLi apostrophe-safe later)
+    login = [e for e in extra if e["url"].endswith("/login")][0]
+    assert login["content_type"] == "json" and "password" in login["body"]
+    # GET form folded into the query string
+    srch = [e for e in extra if "/search" in e["url"]][0]
+    assert "term=" in srch["url"]
+    # auth headers propagated to every discovered request
+    assert all(e["headers"].get("Cookie") == "s=1" for e in extra)
+
+
+def test_render_crawl_to_extra_empty_safe():
+    assert ToolExecutor._render_crawl_to_extra({}, {}, None) == []
+    assert ToolExecutor._render_crawl_to_extra(None, None, None) == []
