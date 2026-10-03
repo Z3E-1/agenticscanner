@@ -2908,12 +2908,16 @@ class ActiveAuditor:
                 if not r.status:
                     continue
                 hay = _ssrf_strip(r.text or "", target, rep, host, path)
-                m = sig.search(hay)
-                if m and not sig.search(base_text):
+                # Require >= 2 DISTINCT metadata fields (a real metadata document returns many:
+                # instance-id + ami-id + accountId + region + privateIp …). A single coincidental
+                # token on a page is NOT enough — this matches the AI-loop tool's rigor and prevents a
+                # one-word match (e.g. a page mentioning "instance-id") from becoming a phantom SSRF.
+                new_fields = {x.lower() for x in sig.findall(hay)} - {x.lower() for x in sig.findall(base_text)}
+                if len(new_fields) >= 2:
                     rep_note = "" if rep == host else f" (blocklist bypass via {rep!r})"
                     return [WebFinding("ssrf", "high", ip.base.url, ip.name,
                             f"SSRF confirmed: server fetched {provider} cloud-metadata at {target} and "
-                            f"returned metadata-only content ('{m.group(0)[:60]}'){rep_note}.",
+                            f"returned metadata-only content (fields: {sorted(new_fields)[:4]}){rep_note}.",
                             "metadata", 0.9, verified=True)]
 
         # (2) internal-service probing — 127.0.0.1 / [::1] on common back-end ports.
