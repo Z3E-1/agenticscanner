@@ -298,3 +298,57 @@ def test_crlf_no_fp_when_stripped():
     aa = ActiveAuditor(_SafeCrlfServer(), oob=None, time_checks=False)
     ip = _mk(kind="query", name="q", original="1", url="http://t/p?q=1")
     assert _run(aa._crlf(ip, _baseline())) == [], "no CRLF when CR/LF stripped and only reflected in body"
+
+
+# ───────────────── deepened XXE (god-tier, engine _xxe) ─────────────────
+
+class _XxeVulnServer:
+    """Vulnerable XML parser: resolves external entities (and XInclude) that read local files."""
+    async def send(self, req, follow_redirects=None):
+        body = req.body or ""
+        if ("SYSTEM" in body or "xi:include" in body):
+            low = body.lower()
+            if "win.ini" in low:
+                return Response(status=200, headers={"content-type": "application/xml"},
+                                text="<d>[extensions]\n[fonts]</d>", url=req.url, first_status=200)
+            if "passwd" in low or "base64" in low:
+                # base64 vector → return the base64 of passwd; plain vectors → raw passwd
+                if "base64" in low:
+                    blob = base64.b64encode(b"root:x:0:0:root:/root:/bin/bash\n").decode()
+                    return Response(status=200, headers={"content-type": "application/xml"},
+                                    text=f"<d>{blob}</d>", url=req.url, first_status=200)
+                return Response(status=200, headers={"content-type": "application/xml"},
+                                text="<d>root:x:0:0:root:/root:/bin/bash</d>", url=req.url, first_status=200)
+        return Response(status=200, headers={"content-type": "application/xml"},
+                        text="<d>ok</d>", url=req.url, first_status=200)
+
+
+class _SafeXmlServer:
+    """Hardened XML endpoint: never resolves entities, just echoes a fixed doc."""
+    async def send(self, req, follow_redirects=None):
+        return Response(status=200, headers={"content-type": "application/xml"},
+                        text="<d>ok</d>", url=req.url, first_status=200)
+
+
+def test_xxe_confirms_file_disclosure():
+    aa = ActiveAuditor(_XxeVulnServer(), oob=None, time_checks=False)
+    ip = _mk(kind="body", name="xml", original="", url="http://t/api/xml")
+    f = _run(aa._xxe(ip, _baseline()))
+    assert f, "XXE should confirm when an external entity discloses /etc/passwd absent from baseline"
+    assert f[0].category == "xxe" and f[0].verified
+
+
+def test_xxe_no_fp_on_hardened_endpoint():
+    aa = ActiveAuditor(_SafeXmlServer(), oob=None, time_checks=False)
+    ip = _mk(kind="body", name="xml", original="", url="http://t/api/xml")
+    assert _run(aa._xxe(ip, _baseline())) == [], "no XXE when entities are not resolved"
+
+
+def test_xxe_no_fp_when_signatures_already_in_baseline():
+    # If the page NATURALLY shows the file signatures (docs/CTF hint), XXE must NOT fire. The guard is
+    # PER-signature, so the baseline must contain every signature the vulnerable server would disclose
+    # (passwd AND win.ini markers) for the check to stay silent.
+    aa = ActiveAuditor(_XxeVulnServer(), oob=None, time_checks=False)
+    ip = _mk(kind="body", name="xml", original="", url="http://t/api/xml")
+    b = _baseline(text="<html>docs: root:x:0:0:root:/root:/bin/bash ... [extensions] [fonts]</html>")
+    assert _run(aa._xxe(ip, b)) == [], "signatures already in baseline must suppress the XXE finding"
