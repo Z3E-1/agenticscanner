@@ -581,7 +581,12 @@ class Crawler:
                                 sm.requests.append(jreq)
                 except Exception:
                     pass
-            if resp.status and ("html" in ctype or "xml" in ctype or "json" in ctype or not ctype):
+            # Mine for links/endpoints from markup AND from JavaScript bundles — SPA route/API paths
+            # (/rest/*, /api/*) live inside the JS, not the HTML shell, so excluding javascript here
+            # was why API apps (Juice Shop, brokencrystals) got near-zero coverage. parse_links_and_forms
+            # on a JS body is harmless (no HTML tags), and harvest_endpoints then mines the JS strings.
+            if resp.status and resp.text and ("html" in ctype or "xml" in ctype or "json" in ctype
+                                              or "javascript" in ctype or "ecmascript" in ctype or not ctype):
                 links, forms = parse_links_and_forms(norm, resp.text)
                 # Also harvest bare URLs from the body: RSS/XML/JSON put endpoints in TEXT nodes
                 # (e.g. <link>http://.../ReadNews.aspx?id=0</link>), not in href attributes.
