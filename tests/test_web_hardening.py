@@ -1080,7 +1080,7 @@ def test_curl_stealth_can_be_disabled():
 
 
 def test_curl_feeds_waf_detector_from_headers():
-    from agenticscanner.core.waf import WAFDetector
+    from agenticscanner.scanners.waf import WAFDetector
     ex = _executor()
     waf = WAFDetector()
     ex._engine_ref = type("E", (), {"_waf": waf})()
