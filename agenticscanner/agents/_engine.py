@@ -203,7 +203,12 @@ class AgenticPentestEngine(ExploitationMixin):
         self._token_mgr = None
         try:
             from agenticscanner.infra.token_manager import TokenManager
-            self._token_mgr = TokenManager(provider="ollama")
+            context_window = 4096
+            try:
+                context_window = self.ai.get_context_window(task_type="reasoning")
+            except (AttributeError, TypeError, ValueError):
+                pass
+            self._token_mgr = TokenManager(provider="routed", max_ctx=context_window)
         except ImportError:
             pass
 
@@ -224,8 +229,17 @@ class AgenticPentestEngine(ExploitationMixin):
                 self._rag.initialize()
                 if self._rag._initialized and self._rag._collections.get("cve") and self._rag._collections["cve"].count() == 0:
                     self._rag.seed_knowledge_base()
+                if self._rag._initialized:
+                    logger.info(
+                        "[Engine] RAG active: embedding=%s, methodology_chunks=%s",
+                        self._rag._embedding_name,
+                        self._rag._collections.get("methodology").count()
+                        if self._rag._collections.get("methodology") else 0,
+                    )
+                else:
+                    logger.warning("[Engine] RAG unavailable: %s", self._rag.stats.get("error"))
             except BaseException as e:
-                logger.debug(f"[Engine] RAG not available: {e}")
+                logger.warning("[Engine] RAG initialization failed: %s", e)
                 self._rag = None
 
         # P8: Session
@@ -993,8 +1007,11 @@ class AgenticPentestEngine(ExploitationMixin):
                     technologies=self.kb.technologies, action=_last_action,
                     last_error=_last_err, target=self.target,
                     budget_chars=int(os.getenv("RAG_CONTEXT_CHARS", "1600")))
-            except Exception:
-                pass
+                if rag_ctx:
+                    logger.debug("[Engine] Injected %d chars of RAG context into scan prompt",
+                                 len(rag_ctx))
+            except Exception as e:
+                logger.warning("[Engine] RAG retrieval failed; prompt will continue without it: %s", e)
 
         memory_ctx = ""
         if self._memory:
@@ -2589,6 +2606,7 @@ ITER: {self.iteration}/{self.max_iterations}
 
     async def _ai_think(self) -> tuple[str, str, dict]:
         prompt = self._build_prompt()
+        text_prompt = prompt
 
         # v7.1: Try function calling first (structured output from capable providers)
         if hasattr(self.ai, 'chat_with_tools'):
@@ -2609,6 +2627,39 @@ ITER: {self.iteration}/{self.max_iterations}
                         )
                     logger.info(f"[Agent] FC mode: {action}({list(action_input.keys())})")
                     return thought, action, action_input
+                fc_content = (fc_result.get("content") or "").strip()
+                if fc_content:
+                    thought, action, action_input = self._parse_ai_response(fc_content)
+                    if action:
+                        if self._token_mgr:
+                            self._token_mgr.record_usage(
+                                self._token_mgr.count_tokens(AGENTIC_SYSTEM_PROMPT + prompt),
+                                self._token_mgr.count_tokens(fc_content),
+                            )
+                        logger.info(f"[Agent] Parsed action from function-calling response: {action}")
+                        return thought, action, action_input
+                    logger.warning("[Agent] Function-calling response had no tool call or parseable action")
+                    kb_summary = self.kb.summary()[:1200] if getattr(self, "kb", None) else ""
+                    last_observation = (getattr(self, "_last_observation", "") or "")[-1200:]
+                    phase = getattr(self, "_current_phase", ScanPhase.RECON)
+                    phase_context = ""
+                    try:
+                        phase_context = self._get_phase_context()
+                    except (AttributeError, KeyError, TypeError):
+                        pass
+                    try:
+                        tools_context = self._tools_for_phase()
+                    except (AttributeError, KeyError, TypeError):
+                        tools_context = ""
+                    text_prompt = (
+                        f"TARGET: {self.target}\nPHASE: {phase}\n"
+                        f"{phase_context}\n{tools_context}\n"
+                        f"CURRENT KNOWLEDGE:\n{kb_summary}\n"
+                        f"LAST OBSERVATION:\n{last_observation}\n"
+                        f"PREVIOUS RESPONSE (did not contain a valid action):\n{fc_content[:1200]}\n"
+                        "Return one valid action using exactly this format:\n"
+                        "THOUGHT: <brief>\nACTION: <tool_name>\nACTION_INPUT: <JSON object>"
+                    )
             except Exception as e:
                 logger.debug(f"[Agent] Function calling unavailable, falling back to text: {e}")
 
@@ -2616,12 +2667,12 @@ ITER: {self.iteration}/{self.max_iterations}
         for attempt in range(3):  # 3 attempts max (LM Studio can return empty under load)
             try:
                 response = await self.ai.chat(
-                    prompt=prompt, system_prompt=AGENTIC_SYSTEM_PROMPT,
+                    prompt=text_prompt, system_prompt=AGENTIC_SYSTEM_PROMPT,
                     timeout=300,  # 5 min — LM Studio on 4GB VRAM needs time
                 )
                 if self._token_mgr:
                     self._token_mgr.record_usage(
-                        self._token_mgr.count_tokens(AGENTIC_SYSTEM_PROMPT + prompt),
+                        self._token_mgr.count_tokens(AGENTIC_SYSTEM_PROMPT + text_prompt),
                         self._token_mgr.count_tokens(response),
                     )
                 # Skip empty responses (LM Studio returns "" when disconnected/overloaded)
@@ -4341,4 +4392,3 @@ CRITICAL RULES — follow exactly:
                 action_input[key] = ",".join(str(v) for v in action_input[key])
 
         return thought, action, action_input
-

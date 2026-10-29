@@ -1139,3 +1139,99 @@ def test_render_crawl_to_extra_builds_requests():
 def test_render_crawl_to_extra_empty_safe():
     assert ToolExecutor._render_crawl_to_extra({}, {}, None) == []
     assert ToolExecutor._render_crawl_to_extra(None, None, None) == []
+
+
+def _stub_web_audit_call(monkeypatch, ex, result=None):
+    from agenticscanner.scanners import web_audit
+    captured = {}
+
+    def run(seed, **kwargs):
+        captured["seed"] = seed
+        captured.update(kwargs)
+        return result or {"pages": 0, "insertion_points": 0, "findings": [], "discovered": []}
+
+    monkeypatch.setattr(web_audit, "run_web_audit_sync", run)
+    ex._ingest_web_audit = lambda *a: None
+    ex._render_crawl_endpoints = lambda *a, **k: ([], "")
+    return captured
+
+
+def test_tool_web_audit_forwards_options_and_discovered_requests(monkeypatch):
+    ex = _executor()
+    request = {"method": "POST", "url": "http://t/api", "body": '{"name":"test"}',
+               "content_type": "json", "headers": {"Content-Type": "application/json"}}
+    out_of_scope = {"method": "GET", "url": "http://elsewhere.test/api"}
+    ex._discovered_requests = [request, out_of_scope]
+    ex._scope_manager = type("Scope", (), {
+        "is_in_scope": lambda _self, url: url.startswith("http://t/")
+    })()
+    captured = _stub_web_audit_call(monkeypatch, ex)
+    ex._render_crawl_endpoints = lambda *a, **k: (
+        [dict(request), {"method": "GET", "url": "http://t/rendered"}], "rendered")
+    ex._tool_web_audit({
+        "url": "http://t/", "render": "true", "crawl": "false", "time_checks": "false"
+    })
+
+    assert captured["crawl"] is False
+    assert captured["time_checks"] is False
+    assert [(r["method"], r["url"]) for r in captured["extra_requests"]] == [
+        ("POST", "http://t/api"), ("GET", "http://t/rendered")
+    ]
+    assert captured["extra_requests"][0]["headers"] == {"Content-Type": "application/json"}
+    assert ex._discovered_requests == [out_of_scope]
+
+
+def test_tool_web_audit_extra_request_validation_and_cap(monkeypatch):
+    ex = _executor()
+    valid_a = {"method": "GET", "url": "http://t/a"}
+    valid_b = {"method": "POST", "url": "http://t/b", "body": "q=ok"}
+    duplicate_b = dict(valid_b)
+    ex._discovered_requests = [
+        valid_a, valid_b, duplicate_b,
+        {"method": "TRACE", "url": "http://t/trace"},
+        {"method": "POST", "url": "http://t/large", "body": "x" * 16385},
+        {"method": "GET", "url": "http://t/headers",
+         "headers": {"Accept": "x" * 4097}},
+    ]
+    ex._scope_manager = type("Scope", (), {
+        "is_in_scope": lambda _self, url: url.startswith("http://t/")
+    })()
+    monkeypatch.setenv("RENDER_CRAWL_MAX_REQUESTS", "2")
+    captured = _stub_web_audit_call(monkeypatch, ex)
+    ex._tool_web_audit({"url": "http://t/", "render": False})
+
+    assert [(r["method"], r["url"]) for r in captured["extra_requests"]] == [
+        ("GET", "http://t/a"), ("POST", "http://t/b")
+    ]
+    assert ex._discovered_requests == [
+        {"method": "TRACE", "url": "http://t/trace"},
+        {"method": "POST", "url": "http://t/large", "body": "x" * 16385},
+        {"method": "GET", "url": "http://t/headers",
+         "headers": {"Accept": "x" * 4097}},
+    ]
+
+
+def test_tool_web_audit_defaults_and_safe_request_limit(monkeypatch):
+    ex = _executor()
+    ex._discovered_requests = [{"method": "GET", "url": "http://t/a"}]
+    monkeypatch.setenv("WEB_AUDIT_RENDER", "false")
+    monkeypatch.setenv("RENDER_CRAWL_MAX_REQUESTS", "not-an-int")
+    captured = _stub_web_audit_call(monkeypatch, ex)
+    ex._tool_web_audit({"url": "http://t/"})
+
+    assert captured["crawl"] is True
+    assert captured["time_checks"] is True
+    assert [r["url"] for r in captured["extra_requests"]] == ["http://t/a"]
+
+
+def test_tool_web_audit_keeps_pool_when_audit_fails(monkeypatch):
+    ex = _executor()
+    request = {"method": "GET", "url": "http://t/a"}
+    ex._discovered_requests = [request]
+    captured = _stub_web_audit_call(monkeypatch, ex, result={"error": "offline test failure"})
+
+    ok, output = ex._tool_web_audit({"url": "http://t/", "render": False})
+
+    assert not ok and "offline test failure" in output
+    assert captured["extra_requests"][0]["url"] == request["url"]
+    assert ex._discovered_requests == [request]

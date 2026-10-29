@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 CONTEXT_LIMITS = {
     "gemini": 1_000_000,  # Gemini 2.0 Flash
     "groq": 128_000,      # Llama 3.3 70B
-    "ollama": 32_768,     # qwen3:8b default
+    "ollama":      4_096,      # matches the local Ollama provider default
     "openrouter": 128_000,
     "huggingface": 32_768,
 }
@@ -26,7 +26,8 @@ class TokenManager:
     def __init__(self, provider: str = "ollama", max_ctx: Optional[int] = None):
         self.provider = provider
         self.max_context = max_ctx or CONTEXT_LIMITS.get(provider, 32_768)
-        self.available = self.max_context - RESPONSE_RESERVE
+        self.response_reserve = min(RESPONSE_RESERVE, max(512, self.max_context // 4))
+        self.available = max(1, self.max_context - self.response_reserve)
         self._total_input_tokens = 0
         self._total_output_tokens = 0
         self._call_count = 0
@@ -136,4 +137,5 @@ class TokenManager:
         """Switch provider context limits (e.g., after failover)."""
         self.provider = provider
         self.max_context = max_ctx or CONTEXT_LIMITS.get(provider, 32_768)
-        self.available = self.max_context - RESPONSE_RESERVE
+        self.response_reserve = min(RESPONSE_RESERVE, max(512, self.max_context // 4))
+        self.available = max(1, self.max_context - self.response_reserve)

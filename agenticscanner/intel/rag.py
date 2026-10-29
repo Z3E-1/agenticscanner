@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import hashlib
+import math
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -52,11 +54,16 @@ class RAGSystem:
         self._collections = {}
         self._embed_fn = None
         self._initialized = False
+        self._init_error = ""
+        self._last_error = ""
+        self._embedding_name = ""
+        self._last_query_count = 0
 
     def initialize(self):
         """Initialize ChromaDB and embedding function."""
         if self._initialized:
             return
+        self._init_error = ""
         try:
             import chromadb
             from chromadb.config import Settings
@@ -93,30 +100,34 @@ class RAGSystem:
                     settings=Settings(anonymized_telemetry=False),
                 )
             
-            # #16: pick the embedder. On a GPU-constrained box the Ollama embedder competes
-            # CONSISTENCY IS CRITICAL: query embeddings MUST use the same model as the stored doc
-            # embeddings, or retrieval returns cross-vector-space GARBAGE (observed: distance ~450
-            # and wrong docs when docs were mpnet but a query fell back to Ollama). So the DEFAULT
-            # is now the deterministic CPU sentence-transformers embedder (all-mpnet-base-v2): it is
-            # always installed, never depends on whether a given code path loaded .env, and doesn't
-            # fight the worker LLM for the 4GB GPU. Ollama is used ONLY when explicitly requested
-            # (RAG_EMBEDDER=ollama) and reachable.
-            import os
-            prefer = os.getenv("RAG_EMBEDDER", "").lower().strip()
+            # Keep the default aligned with the Ollama-backed local corpus. Collection metadata
+            # below prevents silently querying it with vectors from a different embedding model.
+            prefer = os.getenv("RAG_EMBEDDER", "ollama").lower().strip()
             if prefer == "ollama":
                 self._embed_fn = OllamaEmbeddingFunction(
                     model=self.embedding_model, base_url=self.ollama_base_url)
-            else:
+            elif prefer in ("", "cpu", "sentence-transformers", "sentence_transformers"):
                 st = SentenceTransformerEmbeddingFunction()
                 if st.is_available():
                     self._embed_fn = st
                     logger.info("[RAG] Using sentence-transformers (all-mpnet-base-v2, CPU) — "
                                 "deterministic embedder consistent across ingest + query")
                 else:
+                    if prefer:
+                        raise RuntimeError(
+                            "RAG_EMBEDDER requests the CPU sentence-transformers provider, "
+                            "but the model is unavailable. Install sentence-transformers and "
+                            "make its model cache available, or unset RAG_EMBEDDER to allow "
+                            "the Ollama fallback."
+                        )
                     logger.warning("[RAG] sentence-transformers unavailable — falling back to Ollama "
-                                   "embeddings; ensure the SAME embedder is used for ingest AND query")
+                                   "embeddings.")
                     self._embed_fn = OllamaEmbeddingFunction(
                         model=self.embedding_model, base_url=self.ollama_base_url)
+            else:
+                raise ValueError(
+                    f"Unsupported RAG_EMBEDDER '{prefer}'. Use 'cpu' or 'ollama'."
+                )
 
             # Probe with a REALISTIC-length doc (not "test") so a setup that will time out on
             # real documents falls back to the CPU embedder NOW instead of failing every call
@@ -125,52 +136,91 @@ class RAGSystem:
                 probe = ("SQL injection is a web vulnerability where untrusted input reaches a "
                          "database query, enabling data exfiltration or auth bypass. ") * 4
                 test_result = self._embed_fn([probe])
-                if not test_result or all(v == 0.0 for v in test_result[0]):
-                    raise ConnectionError("embedder returned zero vectors")
-            except Exception:
+                self._validate_embeddings(test_result, expected_count=1)
+            except Exception as primary_error:
                 logger.info("[RAG] Primary embedder unavailable/slow — trying sentence-transformers (CPU) fallback...")
                 fallback = SentenceTransformerEmbeddingFunction()
-                if fallback.is_available():
+                if not isinstance(self._embed_fn, SentenceTransformerEmbeddingFunction) and fallback.is_available():
+                    try:
+                        self._validate_embeddings(fallback([probe]), expected_count=1)
+                    except Exception as fallback_error:
+                        raise RuntimeError(
+                            f"Embedding probe failed for the configured provider "
+                            f"({primary_error}) and CPU fallback ({fallback_error})."
+                        ) from fallback_error
                     self._embed_fn = fallback
-                    logger.info("[RAG] Using sentence-transformers (all-MiniLM-L6-v2, CPU) for embeddings")
+                    logger.info("[RAG] Using sentence-transformers (all-mpnet-base-v2, CPU) for embeddings")
                 else:
-                    logger.warning("[RAG] No embedding provider available — using zero-vector fallback "
-                                   "(install sentence-transformers, or set RAG_EMBEDDER=cpu, for working RAG)")
+                    raise RuntimeError(
+                        f"Embedding provider is unavailable or returned invalid vectors: {primary_error}"
+                    ) from primary_error
+
+            self._embedding_name = self._embedder_name(self._embed_fn)
             
             # Initialize collections
-            self._collections["cve"] = self._client.get_or_create_collection(
-                name="cve_knowledge",
-                embedding_function=self._embed_fn,
-                metadata={"description": "CVE and vulnerability knowledge base"},
-            )
-            self._collections["exploits"] = self._client.get_or_create_collection(
-                name="exploit_techniques",
-                embedding_function=self._embed_fn,
-                metadata={"description": "Exploit techniques and payloads"},
-            )
-            self._collections["scan_results"] = self._client.get_or_create_collection(
-                name="scan_results",
-                embedding_function=self._embed_fn,
-                metadata={"description": "Past scan results and findings"},
-            )
-            self._collections["tools"] = self._client.get_or_create_collection(
-                name="tool_knowledge",
-                embedding_function=self._embed_fn,
-                metadata={"description": "Tool usage patterns and tips"},
-            )
-            self._collections["methodology"] = self._client.get_or_create_collection(
-                name="methodology",
-                embedding_function=self._embed_fn,
-                metadata={"description": "Ingested pentest methodology / writeups / advisories"},
-            )
-            
+            collection_specs = {
+                "cve": ("cve_knowledge", "CVE and vulnerability knowledge base"),
+                "exploits": ("exploit_techniques", "Exploit techniques and payloads"),
+                "scan_results": ("scan_results", "Past scan results and findings"),
+                "tools": ("tool_knowledge", "Tool usage patterns and tips"),
+                "methodology": ("methodology", "Ingested pentest methodology / writeups / advisories"),
+            }
+            for key, (name, description) in collection_specs.items():
+                collection = self._client.get_or_create_collection(
+                    name=name,
+                    embedding_function=self._embed_fn,
+                    metadata={"description": description, "rag_embedding": self._embedding_name},
+                )
+                metadata = collection.metadata or {}
+                stored_embedder = metadata.get("rag_embedding")
+                if stored_embedder and stored_embedder != self._embedding_name:
+                    raise RuntimeError(
+                        f"RAG collection '{name}' was created with embedder '{stored_embedder}', "
+                        f"but the selected embedder is '{self._embedding_name}'. Use the original "
+                        "RAG_EMBEDDER or rebuild this collection with a deliberate re-index."
+                    )
+                if not stored_embedder:
+                    # Existing stores predate embedder metadata. Preserve their metadata and mark
+                    # them for future consistency checks; never silently mix providers afterward.
+                    collection.modify(metadata={**metadata, "rag_embedding": self._embedding_name})
+                self._collections[key] = collection
+
             self._initialized = True
+            self._last_error = ""
             logger.info(f"[RAG] Initialized with {len(self._collections)} collections at {self.persist_dir}")
-            
         except ImportError:
-            logger.warning("[RAG] chromadb not installed. Run: pip install chromadb")
+            self._init_error = "chromadb is not installed. Install the project dependencies to enable RAG."
+            self._last_error = self._init_error
+            logger.warning("[RAG] %s", self._init_error)
         except BaseException as e:
+            self._init_error = f"{type(e).__name__}: {e}"
+            self._last_error = self._init_error
+            self._collections = {}
             logger.error(f"[RAG] Init error: {e}")
+
+    @staticmethod
+    def _embedder_name(embedder) -> str:
+        name = getattr(embedder, "name", None)
+        if callable(name):
+            return str(name())
+        return type(embedder).__name__
+
+    @staticmethod
+    def _validate_embeddings(embeddings, expected_count: int = 1) -> int:
+        if not isinstance(embeddings, (list, tuple)) or len(embeddings) != expected_count:
+            raise ValueError("Embedding provider returned an invalid number of vectors.")
+        dimensions = set()
+        for vector in embeddings:
+            if not isinstance(vector, (list, tuple)) or not vector:
+                raise ValueError("Embedding provider returned an empty vector.")
+            dimensions.add(len(vector))
+            if all(float(value) == 0.0 for value in vector):
+                raise ValueError("Embedding provider returned a zero vector.")
+            if not all(math.isfinite(float(value)) for value in vector):
+                raise ValueError("Embedding provider returned non-finite values.")
+        if len(dimensions) != 1:
+            raise ValueError("Embedding provider returned vectors with inconsistent dimensions.")
+        return next(iter(dimensions))
 
     def add_cve_knowledge(self, cve_id: str, description: str, affected: str, 
                           severity: str, exploit_available: bool = False,
@@ -185,17 +235,18 @@ class RAGSystem:
         text = f"CVE: {cve_id}\nSeverity: {severity}\nAffected: {affected}\n{description}"
         if exploit_available:
             text += "\nExploit: Available"
+        text = self._redact_sensitive(text)
         
         self._collections["cve"].upsert(
             ids=[doc_id],
             documents=[text],
-            metadatas=[{
+            metadatas=[self._safe_metadata({
                 "cve_id": cve_id,
                 "severity": severity,
                 "affected": affected,
                 "exploit_available": str(exploit_available),
                 "added": datetime.now().isoformat(),
-            }],
+            })],
         )
 
     def add_exploit_technique(self, category: str, technique: str, 
@@ -213,16 +264,17 @@ class RAGSystem:
             text += f"\nPayload: {payload}"
         if tool:
             text += f"\nTool: {tool}"
+        text = self._redact_sensitive(text)
         
         self._collections["exploits"].upsert(
             ids=[doc_id],
             documents=[text],
-            metadatas=[{
+            metadatas=[self._safe_metadata({
                 "category": category,
                 "tool": tool,
                 "success_rate": str(success_rate),
                 "added": datetime.now().isoformat(),
-            }],
+            })],
         )
 
     def add_scan_result(self, target: str, finding: dict, context: str = ""):
@@ -233,8 +285,10 @@ class RAGSystem:
             return
         
         _title = finding.get("title", "")
-        _raw_id = f"{target}_{_title}_{datetime.now().isoformat()}"
-        doc_id = f"scan_{hashlib.md5(_raw_id.encode()).hexdigest()[:12]}"
+        stable_fields = "|".join(str(finding.get(key, "")) for key in
+                                 ("category", "title", "url", "param", "evidence"))
+        _raw_id = f"{target}|{stable_fields}"
+        doc_id = f"scan_{hashlib.sha256(_raw_id.encode('utf-8', 'replace')).hexdigest()[:20]}"
         text = (
             f"Target: {target}\n"
             f"Finding: [{finding.get('severity', 'info')}] {finding.get('title', '')}\n"
@@ -243,14 +297,15 @@ class RAGSystem:
         )
         if context:
             text += f"Context: {context}\n"
+        text = self._redact_sensitive(text)
         
         self._collections["scan_results"].upsert(
             ids=[doc_id],
             documents=[text],
             metadatas=[{
-                "target": target,
+                "target": self._redact_sensitive(target)[:200],
                 "severity": finding.get("severity", "info"),
-                "category": finding.get("category", ""),
+                "category": self._redact_sensitive(str(finding.get("category", "")))[:100],
                 "added": datetime.now().isoformat(),
             }],
         )
@@ -269,20 +324,24 @@ class RAGSystem:
             text += f"\nTips: {tips}"
         if common_errors:
             text += f"\nCommon Errors: {common_errors}"
+        text = self._redact_sensitive(text)
         
         self._collections["tools"].upsert(
             ids=[doc_id],
             documents=[text],
-            metadatas=[{
+            metadatas=[self._safe_metadata({
                 "tool": tool_name,
                 "added": datetime.now().isoformat(),
-            }],
+            })],
         )
 
     # ── external knowledge ingestion (grow the KB beyond the hardcoded seed) ─────────────────
     @staticmethod
     def _chunk_text(text: str, size: int = 900, overlap: int = 120) -> list[str]:
         text = re.sub(r"\s+", " ", text or "").strip()
+        if size < 1:
+            raise ValueError("Chunk size must be positive.")
+        overlap = max(0, min(overlap, size - 1))
         out, i = [], 0
         while i < len(text):
             out.append(text[i:i + size])
@@ -295,6 +354,59 @@ class RAGSystem:
         raw = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw or "")
         raw = re.sub(r"(?s)<[^>]+>", " ", raw)
         return _h.unescape(raw)
+
+    @staticmethod
+    def _redact_sensitive(text: str) -> str:
+        """Remove common credential/token forms before source text is embedded."""
+        text = text or ""
+        patterns = (
+            (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----.*?-----END "
+             r"(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "[REDACTED PRIVATE KEY]"),
+            (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", "Bearer [REDACTED]"),
+            (r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED AWS KEY]"),
+            (r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", "[REDACTED TOKEN]"),
+            (r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED TOKEN]"),
+            (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+             "[REDACTED JWT]"),
+            (r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)"
+             r"(\s*[=:]\s*)(['\"]?)[^\s,;}'\"]{4,}\3", r"\1\2[REDACTED]"),
+        )
+        for pattern, replacement in patterns:
+            text = re.sub(pattern, replacement, text, flags=re.S if "PRIVATE KEY" in pattern else 0)
+        return text
+
+    @staticmethod
+    def _safe_metadata(metadata: Optional[dict]) -> dict:
+        safe = {}
+        if not isinstance(metadata, dict):
+            return safe
+        for key, value in metadata.items():
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key):
+                continue
+            if isinstance(value, str):
+                if re.search(r"(?i)(?:authorization|cookie)", key):
+                    safe[key] = "*" * 6
+                elif re.search(
+                    r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)",
+                    key,
+                ):
+                    safe[key] = "[REDACTED]"
+                else:
+                    safe[key] = RAGSystem._redact_sensitive(value[:500])
+            elif isinstance(value, (int, bool)):
+                safe[key] = value
+            elif isinstance(value, float) and math.isfinite(value):
+                safe[key] = value
+        return safe
+
+    def _document_chunk_ids(self, collection, document_id: str) -> list[str]:
+        try:
+            existing = collection.get(where={"document_id": document_id}, include=["metadatas"])
+            return existing.get("ids", []) if existing else []
+        except Exception as e:
+            logger.warning("[RAG] Could not inspect previous document chunks (%s): %s",
+                           document_id, e)
+            raise
 
     def ingest_document(self, text: str, source: str = "manual", title: str = "",
                         collection: str = "methodology", metadata: dict = None,
@@ -309,50 +421,141 @@ class RAGSystem:
             self.initialize()
         if not self._initialized:
             return 0
+        if not isinstance(text, str):
+            raise TypeError("RAG document content must be text.")
+        self._last_error = ""
         coll = self._collections.get(collection)
         if coll is None:
             coll = self._client.get_or_create_collection(
                 name=collection, embedding_function=self._embed_fn,
                 metadata={"description": "ingested knowledge"})
             self._collections[collection] = coll
-        base = hashlib.md5((source + "|" + title).encode("utf-8", "replace")).hexdigest()[:10]
-        # resume: if this exact source was already ingested, skip the (slow) re-embedding entirely.
-        if skip_existing:
-            try:
-                got = coll.get(ids=[f"doc_{base}_0"])
-                if got and got.get("ids"):
-                    return 0
-            except Exception:
-                pass
+        text = self._redact_sensitive(text)
         chunks = self._chunk_text(text)
         if not chunks:
             return 0
+        source = self._redact_sensitive(str(source or "manual"))[:200]
+        title = self._redact_sensitive(str(title or Path(source).name or source))[:120]
+        page = (metadata or {}).get("page", "")
+        document_id = hashlib.sha256(
+            f"{source}|{title}|{page}".encode("utf-8", "replace")
+        ).hexdigest()[:24]
+        content_hash = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        base = document_id[:12]
+        existing = coll.get(where={"document_id": document_id}, include=["metadatas"])
+        existing_ids = existing.get("ids", []) if existing else []
+        metadatas = existing.get("metadatas", []) if existing else []
+        # Skip only if the stored version has the same content; changed sources are replaced,
+        # rather than silently retaining stale chunks under the old stable IDs.
+        stored_chunks = {
+            (metadata or {}).get("chunk")
+            for metadata in metadatas
+        }
+        if skip_existing and len(existing_ids) == len(chunks) and stored_chunks == set(range(len(chunks))) and all(
+                (metadata or {}).get("content_sha256") == content_hash for metadata in metadatas):
+            return 0
         ids = [f"doc_{base}_{i}" for i in range(len(chunks))]
-        metas = [{"source": source[:200], "title": title[:120], "chunk": i, **(metadata or {})}
-                 for i in range(len(chunks))]
+        common_metadata = {
+            "source": source[:200],
+            "title": title[:120],
+            "document_id": document_id,
+            "content_sha256": content_hash,
+        }
+        custom_metadata = self._safe_metadata(metadata)
+        for reserved in common_metadata:
+            custom_metadata.pop(reserved, None)
+        common_metadata.update(custom_metadata)
+        metas = [{**common_metadata, "chunk": i} for i in range(len(chunks))]
         # upsert in modest batches so a huge document doesn't blow the embedder call
         for s in range(0, len(chunks), 64):
             coll.upsert(ids=ids[s:s + 64], documents=chunks[s:s + 64], metadatas=metas[s:s + 64])
+        current_ids = set(ids)
+        obsolete_ids = [item_id for item_id in existing_ids if item_id not in current_ids]
+        if obsolete_ids:
+            coll.delete(ids=obsolete_ids)
         logger.info(f"[RAG] ingested {len(chunks)} chunks from {source[:80]} into '{collection}'")
         return len(chunks)
 
     def ingest_path(self, path: str, collection: str = "methodology") -> int:
-        """Ingest a file, or every .md/.txt/.html/.json under a directory, into RAG."""
+        """Ingest a supported text/PDF file, or supported files below a directory."""
         p = Path(path)
         if p.is_dir():
             total = 0
             for f in sorted(p.rglob("*")):
-                if f.is_file() and f.suffix.lower() in (".md", ".txt", ".html", ".htm", ".json", ".rst"):
+                if f.is_file() and f.suffix.lower() in (
+                        ".md", ".txt", ".html", ".htm", ".json", ".rst", ".pdf"):
                     total += self.ingest_path(str(f), collection)
             return total
+        if p.suffix.lower() == ".pdf":
+            return self._ingest_pdf(p, collection)
         try:
             raw = p.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             logger.warning(f"[RAG] cannot read {path}: {e}")
+            self._last_error = f"Cannot read '{path}': {e}"
             return 0
         if p.suffix.lower() in (".html", ".htm"):
             raw = self._html_to_text(raw)
         return self.ingest_document(raw, source=str(p), title=p.stem, collection=collection)
+
+    def _ingest_pdf(self, path: Path, collection: str) -> int:
+        """Extract text page-by-page so retrieved PDF chunks retain page citations."""
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            self._last_error = "PDF ingestion requires pypdf. Install the project dependencies."
+            logger.error("[RAG] %s", self._last_error)
+            return 0
+        try:
+            reader = PdfReader(str(path))
+            total = 0
+            nonempty_pages = 0
+            current_page_ids = set()
+            source = self._redact_sensitive(str(path))[:200]
+            title = self._redact_sensitive(path.stem)[:120]
+            for page_number, page in enumerate(reader.pages, start=1):
+                text = page.extract_text() or ""
+                if len(text.strip()) <= 40:
+                    continue
+                nonempty_pages += 1
+                page_document_id = hashlib.sha256(
+                    f"{source}|{title}|{page_number}".encode("utf-8", "replace")
+                ).hexdigest()[:24]
+                current_page_ids.add(page_document_id)
+                total += self.ingest_document(
+                    text,
+                    source=source,
+                    title=title,
+                    collection=collection,
+                    metadata={"page": page_number, "format": "pdf"},
+                )
+            # Remove chunks for pages that no longer exist (or became image-only) after a PDF update.
+            if self._initialized and collection in self._collections:
+                coll = self._collections[collection]
+                try:
+                    old = coll.get(where={"source": source}, include=["metadatas"])
+                    stale = [
+                        item_id for item_id, item_meta in zip(old.get("ids", []), old.get("metadatas", []))
+                        if (item_meta or {}).get("format") == "pdf"
+                        and (item_meta or {}).get("document_id") not in current_page_ids
+                    ]
+                    if stale:
+                        coll.delete(ids=stale)
+                except Exception as e:
+                    self._last_error = f"Could not remove stale PDF page chunks: {e}"
+                    logger.warning("[RAG] %s", self._last_error)
+            if not nonempty_pages:
+                self._last_error = (
+                    f"No extractable text found in PDF '{path}'. It may be image-only; OCR is not enabled."
+                )
+                logger.warning("[RAG] %s", self._last_error)
+            else:
+                self._last_error = ""
+            return total
+        except Exception as e:
+            self._last_error = f"Could not extract PDF '{path}': {type(e).__name__}: {e}"
+            logger.error("[RAG] %s", self._last_error)
+            return 0
 
     def ingest_url(self, url: str, collection: str = "methodology") -> int:
         """Fetch a URL, strip HTML, and ingest its text into RAG."""
@@ -360,9 +563,11 @@ class RAGSystem:
             import httpx
             r = httpx.get(url, timeout=25, follow_redirects=True,
                           headers={"User-Agent": "Mozilla/5.0 (AgenticScanner RAG ingest)"})
+            r.raise_for_status()
             raw = r.text
         except Exception as e:
             logger.warning(f"[RAG] ingest_url failed for {url}: {e}")
+            self._last_error = f"Could not fetch '{url}': {type(e).__name__}: {e}"
             return 0
         return self.ingest_document(self._html_to_text(raw), source=url, title=url, collection=collection)
 
@@ -381,36 +586,52 @@ class RAGSystem:
             self.initialize()
         if not self._initialized:
             return []
-        
+        if not isinstance(question, str) or not question.strip():
+            return []
         if collection not in self._collections:
             return []
+        try:
+            n_results = max(1, min(int(n_results), 20))
+        except (TypeError, ValueError, OverflowError):
+            n_results = 5
 
         # Querying an EMPTY collection throws a chroma "hnsw segment reader: Nothing found on disk"
         # error — skip it quietly (common early in a scan before cve/exploits/tools are seeded).
         try:
             if self._collections[collection].count() == 0:
+                self._last_error = ""
+                self._last_query_count = 0
                 return []
-        except Exception:
-            pass
+        except Exception as e:
+            self._last_error = f"Cannot inspect RAG collection '{collection}': {e}"
+            logger.error("[RAG] %s", self._last_error)
+            return []
 
         try:
             results = self._collections[collection].query(
-                query_texts=[question],
+                query_texts=[question.strip()[:4000]],
                 n_results=n_results,
             )
             
             docs = []
-            if results and results["documents"]:
-                for i, doc in enumerate(results["documents"][0]):
+            if results and results.get("documents") and results["documents"][0]:
+                documents = results["documents"][0]
+                metadatas = (results.get("metadatas") or [[]])[0]
+                distances = (results.get("distances") or [[]])[0]
+                for i, doc in enumerate(documents):
                     entry = {
                         "text": doc,
-                        "metadata": results["metadatas"][0][i] if results["metadatas"] else {},
-                        "distance": results["distances"][0][i] if results["distances"] else 0,
+                        "metadata": metadatas[i] if i < len(metadatas) and metadatas[i] else {},
+                        "distance": distances[i] if i < len(distances) else None,
                     }
                     docs.append(entry)
+            self._last_error = ""
+            self._last_query_count = len(docs)
             return docs
         except Exception as e:
-            logger.error(f"[RAG] Query error: {e}")
+            self._last_error = f"Query failed for collection '{collection}': {type(e).__name__}: {e}"
+            logger.error("[RAG] %s", self._last_error)
+            self._last_query_count = 0
             return []
 
     def query_all(self, question: str, n_results: int = 3) -> dict[str, list[dict]]:
@@ -474,6 +695,12 @@ class RAGSystem:
             self.initialize()
         if not self._initialized:
             return ""
+        try:
+            budget_chars = max(0, min(int(budget_chars), 12000))
+        except (TypeError, ValueError, OverflowError):
+            budget_chars = 1600
+        if budget_chars == 0:
+            return ""
         findings = findings or []
         technologies = technologies or []
         plans = []  # (query, collection, priority_weight)
@@ -514,23 +741,35 @@ class RAGSystem:
         hits, seen_txt = [], set()
         for q, coll, w in plans:
             for r in self.query(q, collection=coll, n_results=3):
-                if r["distance"] > 1.5:
+                distance = r.get("distance")
+                try:
+                    distance = float(distance)
+                except (TypeError, ValueError, OverflowError):
                     continue
-                key = r["text"][:90]
+                if not math.isfinite(distance) or distance > 1.5:
+                    continue
+                text = r.get("text") or ""
+                key = text[:90]
                 if key in seen_txt:
                     continue
                 seen_txt.add(key)
                 # relevance = distance minus a priority boost (lower is better)
-                hits.append((r["distance"] - 0.18 * w, coll, r["text"]))
+                hits.append((distance - 0.18 * w, coll, text, r.get("metadata") or {}))
         hits.sort(key=lambda x: x[0])
 
         out, used = [], 0
-        for _score, coll, txt in hits:
+        for _score, coll, txt, metadata in hits:
             snip = " ".join((txt or "").split())[:280]
-            if used + len(snip) > budget_chars:
+            source = metadata.get("title") or metadata.get("source") or coll
+            page = metadata.get("page")
+            citation = Path(str(source).replace("\\", "/")).name
+            if page:
+                citation += f", p. {page}"
+            line = f"  [{coll}: {citation}] {snip}"
+            if used + len(line) > budget_chars:
                 break
-            out.append(f"  [{coll}] {snip}")
-            used += len(snip)
+            out.append(line)
+            used += len(line)
         return ("RAG KNOWLEDGE (retrieved for this scan context):\n" + "\n".join(out)) if out else ""
 
     def retrieve_for(self, topic: str, n: int = 4, budget_chars: int = 1000,
@@ -548,21 +787,33 @@ class RAGSystem:
         hits, seen = [], set()
         for coll in collections:
             for r in self.query(topic, collection=coll, n_results=n):
-                if r["distance"] > 1.6:
+                distance = r.get("distance")
+                try:
+                    distance = float(distance)
+                except (TypeError, ValueError, OverflowError):
                     continue
-                k = r["text"][:90]
+                if not math.isfinite(distance) or distance > 1.6:
+                    continue
+                text = r.get("text") or ""
+                k = text[:90]
                 if k in seen:
                     continue
                 seen.add(k)
-                hits.append((r["distance"], r["text"]))
+                hits.append((distance, text, r.get("metadata") or {}))
         hits.sort(key=lambda x: x[0])
         out, used = [], 0
-        for _d, txt in hits:
+        for _d, txt, metadata in hits:
             s = " ".join((txt or "").split())[:320]
-            if used + len(s) > budget_chars:
+            source = metadata.get("title") or metadata.get("source") or "knowledge"
+            page = metadata.get("page")
+            citation = Path(str(source).replace("\\", "/")).name
+            if page:
+                citation += f", p. {page}"
+            line = f"- [{citation}] {s}"
+            if used + len(line) > budget_chars:
                 break
-            out.append(f"- {s}")
-            used += len(s)
+            out.append(line)
+            used += len(line)
         return "\n".join(out)
 
     def get_context_for_target(self, target: str, technologies: list[str]) -> str:
@@ -602,14 +853,85 @@ class RAGSystem:
         logger.info(f"[RAG] Learned from scan: {len(findings)} findings, "
                     f"{len(technologies)} techs, {len(successful_tools)} tools")
 
+    def ingest_scan_report(self, path: str) -> int:
+        """Ingest a JSON scan report as a sanitized, searchable scan summary."""
+        self._last_error = ""
+        try:
+            report_path = Path(path)
+            data = json.loads(report_path.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                raise ValueError("scan report root must be a JSON object")
+        except Exception as e:
+            self._last_error = f"Cannot read scan report '{path}': {type(e).__name__}: {e}"
+            logger.error("[RAG] %s", self._last_error)
+            return 0
+
+        target = str(data.get("target") or data.get("url") or data.get("seed") or "unknown target")
+        findings = data.get("findings")
+        if not isinstance(findings, list):
+            findings = data.get("vulnerabilities")
+        if not isinstance(findings, list):
+            findings = []
+        technologies = data.get("technologies") or data.get("tech_stack") or []
+        if isinstance(technologies, str):
+            technologies = [technologies]
+        if not isinstance(technologies, list):
+            technologies = []
+
+        lines = [
+            f"Historical scan report for target: {target}",
+            f"Scan date: {data.get('timestamp') or data.get('scan_date') or data.get('started_at') or 'unknown'}",
+            "Technologies: " + ", ".join(str(item) for item in technologies[:80]),
+            f"Findings: {len(findings)}",
+        ]
+        for finding in findings[:500]:
+            if not isinstance(finding, dict):
+                continue
+            category = finding.get("category") or finding.get("type") or "unknown"
+            severity = finding.get("severity") or "unknown"
+            title = finding.get("title") or finding.get("name") or category
+            url = finding.get("url") or finding.get("endpoint") or ""
+            description = finding.get("description") or finding.get("evidence") or ""
+            lines.append(
+                f"- [{severity}] {category}: {title}; URL: {url}; "
+                f"details: {str(description)[:1200]}"
+            )
+        text = self._redact_sensitive("\n".join(lines))
+        imported = self.ingest_document(
+            text,
+            source=str(report_path.resolve()),
+            title=report_path.name,
+            collection="scan_results",
+            metadata={"target": self._redact_sensitive(target)[:200], "kind": "scan_report",
+                      "finding_count": len(findings)},
+        )
+        if imported:
+            self._last_error = ""
+        return imported
+
     @property
     def stats(self) -> dict:
         """Return RAG system statistics."""
         if not self._initialized:
-            return {"status": "not initialized"}
-        stats = {"status": "active", "persist_dir": str(self.persist_dir)}
+            return {
+                "status": "unavailable",
+                "persist_dir": str(self.persist_dir),
+                "embedding": self._embedding_name or "not selected",
+                "error": self._init_error or self._last_error or "RAG has not been initialized",
+            }
+        stats = {
+            "status": "active",
+            "persist_dir": str(self.persist_dir),
+            "embedding": self._embedding_name,
+            "last_query_results": self._last_query_count,
+            "last_error": self._last_error,
+        }
         for name, col in self._collections.items():
-            stats[f"{name}_count"] = col.count()
+            try:
+                stats[f"{name}_count"] = col.count()
+            except Exception as e:
+                stats[f"{name}_count"] = "unavailable"
+                stats[f"{name}_error"] = str(e)
         return stats
 
     def seed_knowledge_base(self):
@@ -819,8 +1141,8 @@ class RAGSystem:
 class OllamaEmbeddingFunction:
     """ChromaDB embedding function using Ollama's nomic-embed-text model.
     
-    Has circuit-breaker: after first connection failure, returns zero vectors
-    immediately without retrying (avoids ~40s delay per scan iteration).
+    Has a circuit breaker: after the first connection failure, fails fast rather
+    than retrying or returning invalid zero vectors.
     """
 
     def __init__(self, model: str = "nomic-embed-text", base_url: str = "http://localhost:11434"):
@@ -834,51 +1156,72 @@ class OllamaEmbeddingFunction:
         return f"ollama_{self._model_name}"
 
     def __call__(self, input: list[str]) -> list[list[float]]:
-        """Generate embeddings for a list of texts.
+        """Generate a batch of embeddings using Ollama's native batch API.
         
-        Circuit breaker: if Ollama connection failed before, return zero vectors
-        immediately without network calls. This prevents 40+ second delays.
+        Circuit breaker: if Ollama connection failed before, fail immediately
+        without another network call or writing invalid vectors.
         """
         import httpx
 
-        # Circuit breaker — skip if Ollama is known to be down
         if self._ollama_down:
-            return [[0.0] * 768 for _ in input]
-        
-        embeddings = []
-        for text in input:
+            raise RuntimeError("Ollama embedder is unavailable; refusing to emit invalid vectors.")
+        if not input:
+            return []
+
+        texts = [str(text)[:8000] for text in input]
+        for attempt in range(3):
             try:
-                resp = httpx.post(
-                    f"{self.base_url}/api/embeddings",
-                    json={"model": self._model_name, "prompt": text[:8000]},
-                    timeout=25.0,  # allow first-request model load + GPU contention
-                )
-                resp.raise_for_status()
-                embedding = resp.json().get("embedding", [])
-                embeddings.append(embedding)
-                # Reset failure count on success
+                embeddings = self._embed_batch(httpx, texts)
                 self._failure_count = 0
+                return embeddings
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code < 500 or attempt == 2:
+                    self._ollama_down = e.response.status_code >= 500
+                    logger.error("[RAG] Ollama embedding request failed: %s", e)
+                    raise
+                time.sleep(0.5 * (2 ** attempt))
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
                     httpx.TimeoutException, ConnectionRefusedError, OSError) as e:
-                # A READ timeout (not just connect) also trips the breaker: on a 4GB GPU the
-                # embedder competes with the worker model and times out repeatedly — retrying
-                # 7x at 25s each just stalled the scan. Fail fast → zero vectors (degraded but
-                # non-blocking); the init probe below prefers the CPU embedder when this happens.
-                self._failure_count += 1
-                if self._failure_count >= 1:
-                    self._ollama_down = True
-                    logger.warning(f"[RAG] Ollama embeddings unreachable/too slow (GPU busy?) — "
-                                   f"disabling embeddings for this run ({type(e).__name__}).")
-                    embeddings.append([0.0] * 768)
-                    # Fill remaining with zero vectors immediately
-                    remaining = len(input) - len(embeddings)
-                    embeddings.extend([[0.0] * 768] * remaining)
-                    return embeddings
-                embeddings.append([0.0] * 768)
+                self._ollama_down = True
+                logger.warning("[RAG] Ollama embeddings unreachable/too slow (%s).", type(e).__name__)
+                raise RuntimeError(
+                    f"Ollama embedding request failed ({type(e).__name__}); "
+                    "refusing to store invalid vectors."
+                ) from e
             except Exception as e:
-                logger.error(f"[RAG] Embedding error: {e}")
-                embeddings.append([0.0] * 768)
-        
+                logger.error("[RAG] Embedding error: %s", e)
+                raise
+        raise RuntimeError("Ollama embedding request failed after retries.")
+
+    def _embed_batch(self, httpx, texts: list[str]) -> list[list[float]]:
+        response = httpx.post(
+            f"{self.base_url}/api/embed",
+            json={"model": self._model_name, "input": texts},
+            timeout=120.0,
+        )
+        if response.status_code in (404, 405):
+            return self._embed_legacy(httpx, texts)
+        if response.status_code in (400, 413, 500, 503) and len(texts) > 1:
+            midpoint = len(texts) // 2
+            return self._embed_batch(httpx, texts[:midpoint]) + self._embed_batch(httpx, texts[midpoint:])
+        response.raise_for_status()
+        embeddings = response.json().get("embeddings")
+        RAGSystem._validate_embeddings(embeddings, expected_count=len(texts))
+        return embeddings
+
+    def _embed_legacy(self, httpx, texts: list[str]) -> list[list[float]]:
+        """Use the older one-text API when the installed Ollama lacks /api/embed."""
+        embeddings = []
+        for text in texts:
+            response = httpx.post(
+                f"{self.base_url}/api/embeddings",
+                json={"model": self._model_name, "prompt": text},
+                timeout=120.0,
+            )
+            response.raise_for_status()
+            embeddings.append(response.json().get("embedding", []))
+        RAGSystem._validate_embeddings(embeddings, expected_count=len(texts))
+        self._failure_count = 0
         return embeddings
 
     def embed_documents(self, input: list[str]) -> list[list[float]]:
@@ -930,7 +1273,7 @@ class SentenceTransformerEmbeddingFunction:
         """Generate embeddings using sentence-transformers."""
         if not self._model:
             if not self.is_available():
-                return [[0.0] * 768 for _ in input]
+                raise RuntimeError("sentence-transformers embedder is unavailable.")
 
         try:
             embeddings = self._model.encode(
@@ -943,7 +1286,7 @@ class SentenceTransformerEmbeddingFunction:
             return [emb.tolist() for emb in embeddings]
         except Exception as e:
             logger.error(f"[RAG] sentence-transformers embedding error: {e}")
-            return [[0.0] * 768 for _ in input]
+            raise RuntimeError(f"sentence-transformers embedding failed: {e}") from e
 
     def embed_documents(self, input: list[str]) -> list[list[float]]:
         return self.__call__(input)
