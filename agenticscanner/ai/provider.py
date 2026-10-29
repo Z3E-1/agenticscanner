@@ -196,7 +196,7 @@ class AIProvider:
                 model=ai.ollama_model,
                 base_url=ai.ollama_base_url,
                 temperature=0.05,
-                num_ctx=32768 if is_cloud else 4096,
+                num_ctx=32768 if is_cloud else ai.ollama_num_ctx,
                 num_predict=4096 if is_cloud else 1024,
                 top_p=0.9,
             )
@@ -283,6 +283,26 @@ class AIProvider:
             return ChatOpenAI(**nv_kwargs)
 
         return None
+
+    def get_context_window(self, task_type: Optional[str] = None) -> int:
+        """Return a conservative context limit across providers that may serve this task."""
+        from agenticscanner.infra.token_manager import CONTEXT_LIMITS
+
+        limits = []
+        for name in self._get_route_order(task_type):
+            if name not in self._providers:
+                continue
+            if name == "ollama":
+                configured = 32768 if "cloud" in self.config.ai.ollama_model else self.config.ai.ollama_num_ctx
+            elif name == "lmstudio":
+                configured = self.config.ai.lmstudio_ctx
+            else:
+                configured = CONTEXT_LIMITS.get(
+                    name, PROVIDER_CAPS.get(name, {}).get("max_tokens", 4096)
+                )
+            if configured > 0:
+                limits.append(configured)
+        return min(limits) if limits else 4096
 
     def _get_route_order(self, task_type: Optional[str] = None) -> list[str]:
         """Get provider order, respecting rate limits."""
@@ -509,6 +529,8 @@ class AIProvider:
                     if reasoning:
                         content = reasoning.strip()
                         logger.info(f"[AI] {pname}: extracted tool response from reasoning_content")
+                if content.strip() and not tool_calls:
+                    return {"content": content, "tool_calls": []}
                 return {"content": content, "tool_calls": tool_calls}
             except Exception as e:
                 err_str = str(e)

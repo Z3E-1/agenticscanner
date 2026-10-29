@@ -8,6 +8,7 @@ These guard the four fixes:
   P3 rejection of junk/invalid tool tokens (a bare "S" burned a whole iteration),
   P4 glued `ACTION: tool{json}` split + correct offset (not response.index of the name in THOUGHT).
 """
+import asyncio
 import sys
 from unittest.mock import MagicMock
 
@@ -99,3 +100,57 @@ def test_loads_loose_trailing_comma_and_strict_first():
     assert E._loads_loose('{"a":1,}') == {"a": 1}
     # strict parse first → apostrophes in values are untouched
     assert E._loads_loose('{"p":"1\' OR \'1\'=\'1"}') == {"p": "1' OR '1'='1"}
+
+
+def test_ai_think_parses_text_from_function_call_response_without_second_full_prompt():
+    class FakeAI:
+        def __init__(self):
+            self.chat_calls = 0
+
+        async def chat_with_tools(self, **kwargs):
+            return {
+                "content": 'THOUGHT: inspect the page\nACTION: curl_get\nACTION_INPUT: {"url":"http://target.test/"}',
+                "tool_calls": [],
+            }
+
+        async def chat(self, **kwargs):
+            self.chat_calls += 1
+            return ""
+
+    engine = object.__new__(AgenticPentestEngine)
+    engine.ai = FakeAI()
+    engine._build_prompt = lambda: "large prompt"
+    engine._token_mgr = None
+
+    thought, action, action_input = asyncio.run(engine._ai_think())
+
+    assert action == "curl_get"
+    assert action_input == {"url": "http://target.test/"}
+    assert "inspect the page" in thought
+    assert engine.ai.chat_calls == 0
+
+
+def test_ai_think_uses_compact_retry_after_unparseable_function_call_response():
+    class FakeAI:
+        def __init__(self):
+            self.chat_prompt = None
+
+        async def chat_with_tools(self, **kwargs):
+            return {"content": "I will inspect the target now.", "tool_calls": []}
+
+        async def chat(self, **kwargs):
+            self.chat_prompt = kwargs["prompt"]
+            return 'THOUGHT: inspect the target\nACTION: curl_get\nACTION_INPUT: {"url":"http://target.test/"}'
+
+    engine = object.__new__(AgenticPentestEngine)
+    engine.ai = FakeAI()
+    engine._build_prompt = lambda: "x" * 10000
+    engine._token_mgr = None
+    engine.target = "http://target.test"
+
+    _, action, action_input = asyncio.run(engine._ai_think())
+
+    assert action == "curl_get"
+    assert action_input == {"url": "http://target.test/"}
+    assert len(engine.ai.chat_prompt) < 2000
+    assert "PREVIOUS RESPONSE" in engine.ai.chat_prompt
