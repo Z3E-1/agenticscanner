@@ -57,6 +57,8 @@ class ToolExecutor:
         self._auth_headers = {}     # M12: Custom auth headers
         self._captcha_tokens = {}   # solved CAPTCHA tokens keyed by form field, for follow-up POSTs
         self._last_authenticated = False  # A.2: set once an automated login succeeds
+        self._auth_login: dict = {}  # stored creds (url/user/pass/fields) for automatic re-login on session death
+        self._session_last_checked = 0.0  # monotonic-ish stamp of the last session liveness check (throttle)
         self._session_context: dict = {}  # Captured CSRF tokens, Bearer tokens, etc.
         self._api_tool = None       # Lazy-init APISecurityTool
         self._auth_tool = None      # Lazy-init AuthAttackTool (bugfix: was unreachable dead code after a return in _waf_sqlmap_tamper, so every auth_* tool raised AttributeError)
@@ -309,6 +311,84 @@ class ToolExecutor:
                  "open_redirect_test", "ssrf_test", "idor_test", "crlf_test", "commix_test",
                  "dalfox_xss", "xxe_test", "deserialization_test"}
 
+    # Heavy / long-running exploitation tools that MUST hit the AUTHENTICATED app. If the session has
+    # silently died (expired, or the app logged us out) they otherwise waste minutes against a login
+    # redirect and report "not injectable" — the exact DVWA miss the local bench surfaced. execute()
+    # revalidates (and re-logs-in) the session right before any of these when a cookie jar is set.
+    _HEAVY_AUTH_TOOLS = _QP_TOOLS | {"sqlmap_forms", "sqlmap_post"}
+
+    # A URL a server redirects an UNAUTHENTICATED request to — the login/sign-in page.
+    _LOGIN_REDIRECT_RE = re.compile(r"(?i)(?:log[-_]?in|sign[-_]?in|logon|/sso|/auth\b|/account/login)")
+
+    def _session_alive(self, url: str) -> Optional[bool]:
+        """Cheap liveness probe for the authenticated session.
+
+        GETs ``url`` with the current cookie jar WITHOUT following redirects. A 3xx whose Location is a
+        login/sign-in page means the session is dead (the server bounced us to login); a 2xx means it is
+        still authenticated. Returns None when it cannot tell (network error / ambiguous) so the caller
+        does NOT disrupt the scan on a false negative."""
+        if not url:
+            return None
+        out, _err, _code = self._curl(
+            url, follow=False, include_response_headers=True, head=False,
+            use_auth=True, use_waf=False, use_stealth=True, timeout=10)
+        if not out:
+            return None
+        status_m = re.search(r"HTTP/\d(?:\.\d)?\s+(\d{3})", out)
+        if not status_m:
+            return None
+        status = int(status_m.group(1))
+        if 300 <= status < 400:
+            loc_m = re.search(r"(?im)^location:\s*(.+)$", out)
+            loc = (loc_m.group(1).strip() if loc_m else "")
+            if loc and self._LOGIN_REDIRECT_RE.search(loc):
+                return False          # bounced to login → session dead
+            return None               # some other redirect → inconclusive
+        if 200 <= status < 300:
+            return True
+        return None
+
+    def _relogin(self) -> tuple[bool, str]:
+        """Re-establish the session using stored credentials (if any). Reuses the robust _tool_login
+        path (CSRF-aware, verifies success) so a stale session is transparently refreshed mid-scan."""
+        creds = self._auth_login or {}
+        if not creds.get("url"):
+            return False, ""
+        try:
+            ok, msg = self._tool_login({**creds, "recrawl": "false"})
+            return bool(ok), msg
+        except Exception as e:
+            return False, f"re-login error: {e}"
+
+    def _ensure_session(self, url: str) -> str:
+        """Guard run before a heavy exploit tool: if an auth session is configured, make sure it is
+        still alive; if it died, re-login with stored creds. Returns a note to prepend to the tool's
+        output (empty when nothing needed doing). Throttled to at most one live check per 30s."""
+        if not self._auth_cookies:
+            return ""                 # unauthenticated scan — nothing to guard
+        import time as _t
+        now = _t.monotonic()
+        if self._last_authenticated and (now - self._session_last_checked) < 30:
+            return ""                 # recently verified — skip the extra round-trip
+        alive = self._session_alive(url)
+        self._session_last_checked = now
+        if alive is True:
+            self._last_authenticated = True
+            return ""
+        if alive is None:
+            return ""                 # inconclusive — don't disrupt the scan
+        # alive is False → the session was bounced to login. Try to re-establish it.
+        self._last_authenticated = False
+        ok, _msg = self._relogin()
+        if ok:
+            self._last_authenticated = True
+            self._session_last_checked = _t.monotonic()
+            return "[session] stale session detected (302->login) — re-logged in before this test.\n"
+        return ("[session] WARNING: the authenticated session is DEAD (server redirects to login) and "
+                "could not be refreshed (no stored credentials — scan was launched with --cookies). The "
+                "result below is likely UNAUTHENTICATED. Re-run with the login/login_and_scan tool, or "
+                "supply a fresh cookie, so exploit tools test the authenticated app.\n")
+
     def _normalize_args(self, tool_name: str, args: dict) -> dict:
         """Normalize the LLM's arg-key variations to what tools expect. The small models freely use
         param_name/param_value/data/target instead of param/url, which caused 'URL missing query
@@ -363,9 +443,20 @@ class ToolExecutor:
                 if result is not None:
                     return result
                 return False, f"Unknown tool: {tool_name}"
+            # Session guard: before a heavy exploit tool, make sure the auth session is still alive
+            # (and re-login if it died) so sqlmap/etc. test the AUTHENTICATED app instead of a login
+            # redirect. No-op on unauthenticated scans; throttled so it costs at most one probe / 30s.
+            sess_note = ""
+            if tool_name in self._HEAVY_AUTH_TOOLS and self._auth_cookies:
+                try:
+                    sess_note = self._ensure_session(args.get("url") or args.get("target") or "")
+                except Exception as _se:
+                    logger.debug("[session guard] %s: %s", tool_name, _se)
             success, output = handler(args)
             # Strip ANSI escape codes from output to save tokens
             output = re.sub(r'\x1b\[[0-9;]*m', '', output)
+            if sess_note:
+                output = sess_note + output
             return success, output
         except Exception as e:
             # LOCALISED failure: log the tool, its args, and the FULL traceback (with file:line) so a
@@ -2902,26 +2993,46 @@ class ToolExecutor:
             timeout=30)
         
         resp = out or err or ""
-        # Parse cookies from cookie jar
-        for line in resp.split("\n"):
-            parts = line.strip().split("\t")
-            if len(parts) >= 7 and not line.startswith("#"):
-                cookie_name = parts[5]
-                cookie_value = parts[6]
-                self._auth_cookies[cookie_name] = cookie_value
-        
+        # Parse cookies into a LOCAL dict first — never commit them to the shared jar until we know the
+        # login actually succeeded, so a failed login (which still issues a fresh UNAUTHENTICATED
+        # session cookie) can't clobber a good session. This is the cookie-clobber bug the DVWA bench
+        # surfaced: an authed scan silently dropped to an unauth session and sqlmap then missed the vuln.
+        captured = self._load_cookie_jar(resp)
+        # Did it work? Fail if the response says so, or if the server bounced us back to the login page.
+        hdr, _h, _c = self._ssh(f"cat {_hj} 2>/dev/null", timeout=10)
+        redirected_to_login = any(
+            self._LOGIN_REDIRECT_RE.search(m)
+            for m in re.findall(r"(?im)^location:\s*(.+)$", hdr or ""))
+        failed = bool(re.search(
+            r"(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)",
+            resp))
+        ok = bool(captured) and not failed and not redirected_to_login
+        had_session = bool(self._auth_cookies)
+
+        if not ok:
+            # Do NOT overwrite a known-good session with an unverified one.
+            if had_session:
+                return False, (
+                    f"Login at {login_url} did not verify "
+                    f"({'redirect->login' if redirected_to_login else 'failure/no cookies'}); "
+                    f"KEEPING the existing authenticated session ({had_session and len(self._auth_cookies)} "
+                    f"cookie(s)) instead of clobbering it.")
+            return False, (f"Login attempted at {login_url} but no valid session was captured "
+                           f"(login likely failed). Check credentials / field names.")
+
+        # Success: commit cookies and remember the creds so the session can be auto-refreshed later.
+        self._auth_cookies.update(captured)
+        self._last_authenticated = True
+        self._auth_login = {"url": login_url, "username": username, "password": password,
+                            "user_field": username_field, "pass_field": password_field}
         # M12: Propagate auth to engine
         if hasattr(self, '_engine_ref') and self._engine_ref:
             self._engine_ref._auth_cookies.update(self._auth_cookies)
             self._engine_ref._auth_headers.update(self._auth_headers)
-        
-        cookies_found = len(self._auth_cookies)
-        result = f"Login attempted at {login_url}\nCookies captured: {cookies_found}\n"
-        if cookies_found > 0:
-            result += f"Cookie names: {', '.join(self._auth_cookies.keys())}\n"
-            result += "Session authenticated. Subsequent requests will include these cookies."
-        else:
-            result += "No session cookies captured. Login may have failed."
+
+        result = (f"Login succeeded at {login_url}\nCookies captured: {len(captured)}\n"
+                  f"Cookie names: {', '.join(captured.keys())}\n"
+                  f"Session authenticated. Subsequent requests will include these cookies.")
         return True, result
 
     # ── API Security Tool Handlers (Phase C) ──
@@ -5871,6 +5982,10 @@ class ToolExecutor:
         if loaded and not failed:
             self._auth_cookies.update(loaded)
             self._last_authenticated = True
+            # Remember creds so the session guard can transparently re-login if it later expires.
+            self._auth_login = {"url": url, "username": username, "password": password,
+                                "user_field": user_field, "pass_field": pass_field,
+                                "extra_data": extra}
             msg = (f"Logged in to {url} as '{username}'. Session cookies captured: {list(loaded.keys())}. "
                    f"ALL subsequent requests are now AUTHENTICATED.")
             if csrf_field:
