@@ -143,3 +143,69 @@ def test_pending_sqli_confirm_skips_confirmed_and_driven():
     e._confirmed_inj_bases = {"http://t/a"}
     e._sqlmap_driven = {"http://t/b"}
     assert e._pending_sqli_confirm() == ""   # a confirmed, b already driven
+
+
+# ─────────────── ORCH-4: deterministic coverage planner ───────────────
+
+def test_form_fields_for_base_collects_all_get_fields():
+    e = _engine()
+    e.kb.parameters_found = [
+        "http://t/vulnerabilities/sqli/?id=1",
+        "http://t/vulnerabilities/sqli/?Submit=1",
+        "http://t/other/?q=1",
+    ]
+    assert e._form_fields_for_base("http://t/vulnerabilities/sqli/") == ["id", "Submit"]
+
+
+def test_build_param_url_includes_companion_fields():
+    e = _engine()
+    url = e._build_param_url("http://t/vulnerabilities/sqli/", "id", ["id", "Submit"])
+    assert url == "http://t/vulnerabilities/sqli/?id=1&Submit=Submit"
+
+
+def test_coverage_worklist_filters_benign_and_builds_companion_cells():
+    e = _engine()
+    e.kb.parameters_found = [
+        "http://t/vulnerabilities/sqli/?id=1",
+        "http://t/vulnerabilities/sqli/?Submit=1",   # companion, not a target
+        "http://t/config/?C=1",                       # Apache sort link, benign target
+        "http://t/vulnerabilities/fi/?page=1",        # LFI-hinted param
+    ]
+    cells = e._coverage_worklist()
+    tools = {(c[0], c[2][2]) for c in cells}
+    # id -> sqli + xss ; page -> sqli + xss + lfi ; benign C filtered out
+    assert ("sqlmap_url", "sqli") in tools
+    assert ("xss_test", "xss") in tools
+    assert ("lfi_test", "lfi") in tools
+    # the sqli cell for id carries the companion Submit field
+    sqli_id = next(c for c in cells if c[2] == (e._norm_base("http://t/vulnerabilities/sqli/"), "id", "sqli"))
+    assert "Submit=Submit" in sqli_id[1]["url"]
+    # no cell targets the benign C param
+    assert not any(c[2][1] == "C" for c in cells)
+
+
+def test_coverage_worklist_post_form_param():
+    e = _engine()
+    e.kb.parameters_found = ["POST http://t/login.php -> username"]
+    cells = e._coverage_worklist()
+    assert ("sqlmap_forms", "sqli-form") in {(c[0], c[2][2]) for c in cells}
+
+
+def test_planner_prioritizes_sqli_and_skips_attempted():
+    e = _engine()
+    e.kb.parameters_found = ["http://t/sqli/?id=1", "http://t/sqli/?Submit=1"]
+    tool, args, key = e._planner_next_action()
+    assert tool == "sqlmap_url" and key[2] == "sqli" and "Submit=Submit" in args["url"]
+    # mark it attempted -> planner moves on to the xss cell
+    e._mark_cov_attempted(key)
+    tool2, _args2, key2 = e._planner_next_action()
+    assert key2[2] == "xss"
+
+
+def test_planner_skips_confirmed_sqli_base():
+    e = _engine()
+    e.kb.parameters_found = ["http://t/sqli/?id=1"]
+    e._confirmed_inj_bases = {e._norm_base("http://t/sqli/")}
+    tool, args, key = e._planner_next_action()
+    # sqli cell skipped (already confirmed) -> first cell offered is xss
+    assert key is None or key[2] != "sqli"
