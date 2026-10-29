@@ -10,6 +10,10 @@ Commands:
   ai         - Interactive AI chat (ask anything, AI decides tools)
   scope      - Scope management (resolve wildcards, probe alive)
   rag-seed   - Seed RAG knowledge base
+  rag-ingest - Ingest files / URLs into RAG
+  rag-ingest-scans - Import historical JSON scan reports into RAG
+  rag-status - Show RAG initialization and collection status
+  rag-query  - Search the local RAG knowledge base
   ai-test    - Test AI provider connectivity
   status     - System status (tools, AI, SSH, features)
   tools      - List available tools
@@ -1052,8 +1056,8 @@ def rag_ingest(
 ):
     """Ingest external knowledge into the RAG knowledge base so the agent retrieves it during scans.
 
-    Feed it pentest methodology, PortSwigger/OSCP notes, advisories or exploit writeups — files,
-    whole directories (.md/.txt/.html/.json), or URLs. This grows the KB beyond the hardcoded seed.
+    Feed it methodology, advisories, or notes — files, directories (.md/.txt/.html/.json/.pdf),
+    or URLs. This grows the KB beyond the hardcoded seed.
 
     Examples:\n
       agenticscanner rag-ingest ./docs/methodology/\n
@@ -1063,16 +1067,115 @@ def rag_ingest(
     rag = RAGSystem()
     rag.initialize()
     if not getattr(rag, "_initialized", False):
-        console.print("[red]RAG unavailable — install chromadb + sentence-transformers (or set RAG_EMBEDDER=cpu).[/red]")
+        console.print(f"[red]RAG unavailable: {rag.stats.get('error', 'initialization failed')}[/red]")
         raise typer.Exit(1)
     total = 0
+    failures = 0
     for src in sources:
         n = rag.ingest_url(src, collection=collection) if src.startswith(("http://", "https://")) \
             else rag.ingest_path(src, collection=collection)
-        console.print(f"  [green]+{n}[/green] chunks from [cyan]{src}[/cyan]")
+        if rag._last_error:
+            failures += 1
+            console.print(f"  [red]Failed[/red] [cyan]{src}[/cyan]: {rag._last_error}")
+        else:
+            console.print(f"  [green]+{n}[/green] chunks from [cyan]{src}[/cyan]")
         total += n
     cnt = rag._collections[collection].count() if collection in rag._collections else 0
     console.print(f"[bold green]Ingested {total} chunks. Collection '{collection}' now holds {cnt} documents.[/bold green]")
+    if failures:
+        raise typer.Exit(1)
+
+
+@app.command(name="rag-ingest-scans")
+def rag_ingest_scans(
+    sources: list[str] = typer.Argument(..., help="JSON scan reports or directories containing reports"),
+):
+    """Import historical JSON scan reports into the searchable RAG scan-results collection."""
+    from agenticscanner.intel.rag import RAGSystem
+
+    rag = RAGSystem()
+    rag.initialize()
+    if not rag._initialized:
+        console.print(f"[red]RAG unavailable: {rag.stats.get('error', 'initialization failed')}[/red]")
+        raise typer.Exit(1)
+
+    reports = []
+    for source in sources:
+        path = Path(source)
+        if path.is_dir():
+            reports.extend(sorted(path.rglob("*.json")))
+        elif path.is_file() and path.suffix.lower() == ".json":
+            reports.append(path)
+        else:
+            console.print(f"[yellow]Skipping unsupported scan report path: {source}[/yellow]")
+
+    if not reports:
+        console.print("[red]No JSON scan reports found in the supplied paths.[/red]")
+        raise typer.Exit(1)
+
+    total = 0
+    failures = 0
+    for report in reports:
+        chunks = rag.ingest_scan_report(str(report))
+        total += chunks
+        if rag._last_error:
+            failures += 1
+            console.print(f"  [red]Failed[/red] [cyan]{report}[/cyan]: {rag._last_error}")
+        else:
+            console.print(f"  [green]+{chunks}[/green] chunks from [cyan]{report}[/cyan]")
+    console.print(
+        f"[bold green]Imported {len(reports)} report(s), {total} chunks. "
+        f"scan_results now holds {rag._collections['scan_results'].count()} chunks.[/bold green]"
+    )
+    if failures:
+        raise typer.Exit(1)
+
+
+@app.command(name="rag-status")
+def rag_status():
+    """Show RAG initialization, embedder, collection counts, and the last query/ingest error."""
+    from agenticscanner.intel.rag import RAGSystem
+
+    rag = RAGSystem()
+    rag.initialize()
+    stats = rag.stats
+    table = Table(title="RAG Status")
+    table.add_column("Property", style="cyan")
+    table.add_column("Value")
+    for key, value in stats.items():
+        table.add_row(str(key), str(value))
+    console.print(table)
+    if stats.get("status") != "active":
+        raise typer.Exit(1)
+
+
+@app.command(name="rag-query")
+def rag_query(
+    question: str = typer.Argument(..., help="Natural-language query"),
+    limit: int = typer.Option(5, "--limit", "-n", min=1, max=20),
+):
+    """Query all non-empty RAG collections and display source-cited matches."""
+    from agenticscanner.intel.rag import RAGSystem
+
+    rag = RAGSystem()
+    rag.initialize()
+    if not rag._initialized:
+        console.print(f"[red]RAG unavailable: {rag.stats.get('error', 'initialization failed')}[/red]")
+        raise typer.Exit(1)
+    results = rag.query_all(question, n_results=limit)
+    if not results:
+        console.print("[yellow]No relevant documents found.[/yellow]")
+        if rag._last_error:
+            console.print(f"[red]{rag._last_error}[/red]")
+        return
+    for collection, entries in results.items():
+        console.print(f"\n[bold cyan]{collection}[/bold cyan]")
+        for entry in entries:
+            metadata = entry.get("metadata") or {}
+            source = metadata.get("title") or metadata.get("source") or "unknown source"
+            page = f", p. {metadata['page']}" if metadata.get("page") else ""
+            console.print(f"[dim]{source}{page} | distance={entry.get('distance')}[/dim]")
+            console.print((entry.get("text") or "").replace("\n", " ")[:500])
 
 
 # Curated, high-value security knowledge corpora (public GitHub repos of markdown) — owner/repo.
@@ -1087,14 +1190,14 @@ _RAG_SOURCES = {
 @app.command(name="rag-fetch")
 def rag_fetch(
     sources: list[str] = typer.Argument(None, help=f"Corpora to fetch: {' '.join(_RAG_SOURCES)} (default: all)"),
-    max_files: int = typer.Option(1500, "--max-files", help="Max markdown files per source (CPU embedding is slow)"),
+    max_files: int = typer.Option(1500, "--max-files", help="Maximum markdown files to ingest per source"),
     refresh: bool = typer.Option(False, "--refresh", help="Re-download the tarball even if cached on disk"),
 ):
     """Download curated security knowledge (HackTricks, PayloadsAllTheThings, OWASP CheatSheets/WSTG)
     and ingest its markdown into RAG — 'download, load, run' in one command. Uses the GitHub tarball
     (NOT git clone) so Windows-invalid filenames in these repos can't break the checkout; only .md
-    files are read (in memory) and embedded. NOTE: embedding is CPU-bound — bound it with --max-files
-    or fetch one source (e.g. `rag-fetch hacktricks --max-files 500`).
+    files are read (in memory) and embedded. Processing time depends on the selected provider and
+    corpus size; bound it with --max-files or fetch one source (e.g. `rag-fetch hacktricks --max-files 500`).
 
     Re-runs are cheap: the tarball is cached under ./rag_corpus (pass --refresh to re-download), and
     files already ingested are skipped (not re-embedded) — so re-running or resuming an interrupted
@@ -1150,8 +1253,8 @@ def rag_fetch(
             console.print(f"[red]{s}: bad archive: {e}[/red]")
             continue
         import time as _time
-        console.print(f"[cyan]{s}: ingesting {len(mds)} markdown files (embedding on CPU is slow — a "
-                      f"large corpus can take 20-40 min; progress + rate shown below)...[/cyan]")
+        console.print(f"[cyan]{s}: ingesting {len(mds)} markdown files (embedding may take a while; "
+                      f"progress + rate shown below)...[/cyan]")
         n = 0
         t0 = _time.time()
         for i, m in enumerate(mds):
@@ -1370,9 +1473,8 @@ def rag_seed(
         rag = RAGSystem()
         rag.initialize()
         if not rag._initialized:
-            console.print("[red]RAG initialization failed. Is Ollama running?[/red]")
-            console.print("[dim]Install: curl -fsSL https://ollama.ai/install.sh | sh[/dim]")
-            console.print("[dim]Then: ollama pull nomic-embed-text[/dim]")
+            console.print(f"[red]RAG initialization failed: {rag.stats.get('error', 'unknown error')}[/red]")
+            console.print("[dim]Install project dependencies, then run `agenticscanner rag-status`.[/dim]")
             raise typer.Exit(1)
 
         rag.seed_knowledge_base()

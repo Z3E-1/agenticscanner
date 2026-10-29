@@ -30,6 +30,7 @@ class AIConfig:
     # Ollama
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "phi3:mini")
+    ollama_num_ctx: int = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
     
     # HuggingFace
     huggingface_api_key: str = os.getenv("HUGGINGFACE_API_KEY", "")
@@ -55,7 +56,7 @@ class AIConfig:
     lmstudio_base_url: str = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     lmstudio_model: str = os.getenv("LMSTUDIO_MODEL", "local-model")
     lmstudio_max_tokens: int = int(os.getenv("LMSTUDIO_MAX_TOKENS", "8192"))
-    lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "32768"))
+    lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "8192"))
     # gpt-oss / reasoning models honor an explicit thinking budget. "low" keeps each turn fast
     # on a modest GPU (medium/high produce long reasoning traces that hit the 300s timeout).
     # Raise to "medium"/"high" when you want deeper reasoning and can afford the latency.
