@@ -27,7 +27,7 @@ AgenticScanner is a fully autonomous AI pentester that combines:
 - **Browser automation** (Playwright-based DOM XSS with console canary, SPA crawling)
 - **NVD CVE intelligence** (technology → known CVE mapping)
 - **WAF detection & adaptive evasion** (9 signatures)
-- **RAG knowledge system** (ChromaDB + nomic-embed-text)
+- **RAG knowledge system** (ChromaDB + consistent local embeddings, with optional Ollama)
 - **Bug bounty platform integration** (HackerOne + BugCrowd APIs)
 - **Professional bug bounty reports** (HTML, Markdown, JSON)
 
@@ -113,6 +113,8 @@ NVD_API_KEY=...               # Faster CVE lookups: https://nvd.nist.gov/develop
 OPENROUTER_API_KEY=...
 HUGGINGFACE_API_KEY=...
 ```
+
+For local models, `OLLAMA_NUM_CTX` controls Ollama's configured context window (default: `4096`); the scan prompt budget is capped against the smallest configured context among available providers. `LMSTUDIO_CTX` supplies the corresponding context setting used for prompt budgeting with LM Studio.
 
 ### 4. Kali VM Setup
 
@@ -214,8 +216,22 @@ agenticscanner resume <session-id>
 agenticscanner status       # AI providers + SSH status
 agenticscanner tools        # List all tools
 agenticscanner rag-seed     # Seed RAG knowledge base
+agenticscanner rag-status   # Check RAG provider and collection counts
+agenticscanner rag-ingest ./knowledge/ # Ingest text, HTML, JSON, or PDF files
+agenticscanner rag-ingest-scans ./scan-reports/ # Import historical JSON reports
+agenticscanner rag-query "technology or vulnerability question" # Search with citations
 agenticscanner ai-test      # Test AI providers
 ```
+
+RAG data is stored locally (override with `RAG_DB_PATH`). PDF ingestion extracts
+selectable text page-by-page and includes page citations; scanned/image-only PDFs
+need OCR before ingestion. `rag-ingest-scans` accepts a JSON report or a directory
+of JSON reports and sanitizes common credentials before storing report summaries.
+RAG uses the local Ollama `nomic-embed-text` model by default, matching the
+HackTricks vectors already in the local database. Use `RAG_EMBEDDER=cpu` only
+when intentionally creating or rebuilding a corpus with sentence-transformers.
+Do not switch providers for an existing collection without deliberately
+rebuilding/re-indexing that collection.
 
 ---
 

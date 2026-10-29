@@ -772,6 +772,14 @@ class ToolExecutor:
                 reqs.append(er)
         return reqs
 
+    @staticmethod
+    def _discovered_request_limit() -> int:
+        try:
+            configured = int(os.getenv("RENDER_CRAWL_MAX_REQUESTS", "120"))
+        except (TypeError, ValueError):
+            configured = 120
+        return max(0, min(configured, 300))
+
     def _ingest_spec_requests(self, reqs: list) -> int:
         """Queue fully-formed API requests (method + url + JSON body) into the web_audit active-scan
         pool (self._discovered_requests -> extra_requests). Scope-guarded, deduped, capped; body
@@ -782,7 +790,7 @@ class ToolExecutor:
         seen = getattr(self, "_discovered_seen", None)
         if seen is None:
             seen = self._discovered_seen = set()
-        cap = int(os.getenv("RENDER_CRAWL_MAX_REQUESTS", "120"))
+        cap = self._discovered_request_limit()
         added = 0
         for r in (reqs or []):
             if not isinstance(r, dict) or len(pool) >= cap:
@@ -1385,7 +1393,7 @@ class ToolExecutor:
         seen = getattr(self, "_discovered_seen", None)
         if seen is None:
             seen = self._discovered_seen = set()
-        cap = int(os.getenv("RENDER_CRAWL_MAX_REQUESTS", "120"))
+        cap = self._discovered_request_limit()
         added = 0
 
         def _add(method, url, body=None, content_type=None, headers=None):
@@ -5472,6 +5480,20 @@ class ToolExecutor:
     def _tool_web_audit(self, args: dict) -> tuple[bool, str]:
         from agenticscanner.scanners.web_audit import run_web_audit_sync
         import random
+
+        def _bool_arg(value, default):
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return value != 0
+            if isinstance(value, str):
+                normalized = value.strip().lower()
+                if normalized in ("true", "1", "yes", "on"):
+                    return True
+                if normalized in ("false", "0", "no", "off"):
+                    return False
+            return default
+
         url = self._validate_url(args.get("url", "")) or self._get_target()
         if not url:
             return False, "ERROR: Invalid URL"
@@ -5479,7 +5501,7 @@ class ToolExecutor:
             url = "http://" + url
         try:
             max_pages = int(args.get("max_pages", 25))
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             max_pages = 25
         max_pages = max(1, min(max_pages, 60))
         # Same stealth + auth posture as _curl so the audit blends in and rides the session.
@@ -5510,20 +5532,120 @@ class ToolExecutor:
         # HTTP crawler can't see on modern/SPA apps, and feed them to the deterministic auditor as
         # extra_requests. Gated by env (default on) + arg; fully best-effort (never fails the audit).
         extra_requests, rc_note = [], ""
-        render = str(args.get("render", os.getenv("WEB_AUDIT_RENDER", "true"))).lower() in ("true", "1", "yes")
+        render = _bool_arg(args.get("render", os.getenv("WEB_AUDIT_RENDER", "true")), True)
         if render:
             try:
                 extra_requests, rc_note = self._render_crawl_endpoints(url, headers=headers)
             except Exception as e:
                 rc_note = f"render-crawl error: {type(e).__name__}"
+
+        # Revalidate queued browser/API discoveries at the audit boundary before forwarding.
+        pool = getattr(self, "_discovered_requests", None)
+        if not isinstance(pool, list):
+            pool = []
+        cap = self._discovered_request_limit()
+        forwarded, forwarded_keys = [], set()
+
+        def _validated_request(request):
+            if not isinstance(request, dict):
+                return None
+            method = request.get("method", "GET")
+            if not isinstance(method, str):
+                return None
+            method = method.strip().upper()
+            if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                return None
+            raw_url = request.get("url")
+            if not isinstance(raw_url, str) or len(raw_url) > 2048:
+                return None
+            validated_url = self._validate_url(raw_url)
+            if not validated_url:
+                return None
+            try:
+                parsed_url = urlparse(validated_url)
+                if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+                    return None
+                scope = getattr(self, "_scope_manager", None)
+                if scope and not scope.is_in_scope(validated_url):
+                    return None
+            except Exception:
+                return None
+
+            body = request.get("body", "") or ""
+            if not isinstance(body, str):
+                return None
+            try:
+                if len(body.encode("utf-8")) > 16384:
+                    return None
+            except UnicodeEncodeError:
+                return None
+            content_type = request.get("content_type", "")
+            if (not isinstance(content_type, str) or len(content_type) > 256
+                    or "\r" in content_type or "\n" in content_type):
+                return None
+            raw_headers = request.get("headers") or {}
+            if not isinstance(raw_headers, dict) or len(raw_headers) > 16:
+                return None
+            safe_headers = {}
+            allowed_headers = {
+                "content-type", "authorization", "x-requested-with", "accept", "cookie",
+                "user-agent", "accept-language",
+            }
+            total_header_bytes = 0
+            for name, value in raw_headers.items():
+                if not isinstance(name, str) or not isinstance(value, str):
+                    return None
+                if (name.lower() not in allowed_headers or len(name) > 128 or len(value) > 4096
+                        or "\r" in value or "\n" in value):
+                    return None
+                try:
+                    total_header_bytes += len(name.encode("utf-8")) + len(value.encode("utf-8"))
+                except UnicodeEncodeError:
+                    return None
+                if total_header_bytes > 8192:
+                    return None
+                safe_headers[name] = value
+            cleaned = {
+                "method": method,
+                "url": validated_url,
+                "body": body,
+                "content_type": content_type,
+                "headers": safe_headers,
+            }
+            key = (method, validated_url.split("#", 1)[0], body)
+            return cleaned, key
+
+        for request in list(pool) + list(extra_requests or []):
+            validated = _validated_request(request)
+            if not validated:
+                continue
+            cleaned, key = validated
+            if key in forwarded_keys:
+                continue
+            if len(forwarded) >= cap:
+                break
+            forwarded_keys.add(key)
+            forwarded.append(cleaned)
+
+        crawl = _bool_arg(args.get("crawl", True), True)
+        time_checks = _bool_arg(args.get("time_checks", True), True)
         try:
             result = run_web_audit_sync(
                 url, oob=oob, proxy=proxy, max_pages=max_pages,
-                headers=headers, time_checks=True, extra_requests=extra_requests)
+                headers=headers, time_checks=time_checks, crawl=crawl,
+                extra_requests=forwarded)
         except Exception as e:
             return False, f"web_audit error: {type(e).__name__}: {e}"
         if result.get("error"):
             return False, f"web_audit error: {result['error']}"
+
+        if pool and forwarded_keys:
+            remaining = []
+            for request in pool:
+                validated = _validated_request(request)
+                if not validated or validated[1] not in forwarded_keys:
+                    remaining.append(request)
+            self._discovered_requests = remaining
 
         findings = result.get("findings", [])
         discovered = result.get("discovered", [])
