@@ -215,6 +215,7 @@ agenticscanner resume <session-id>
 ```bash
 agenticscanner status       # AI providers + SSH status
 agenticscanner tools        # List all tools
+agenticscanner ai           # Interactive assistant; remembers the last 10 turns per session
 agenticscanner rag-seed     # Seed RAG knowledge base
 agenticscanner rag-status   # Check RAG provider and collection counts
 agenticscanner rag-ingest ./knowledge/ # Ingest text, HTML, JSON, or PDF files
@@ -232,6 +233,11 @@ HackTricks vectors already in the local database. Use `RAG_EMBEDDER=cpu` only
 when intentionally creating or rebuilding a corpus with sentence-transformers.
 Do not switch providers for an existing collection without deliberately
 rebuilding/re-indexing that collection.
+
+Inside `agenticscanner ai`, you can ask in natural language to test the SSH connection or inspect
+the remote scanner (for example, "show CPU information"). The assistant can call the SSH tools;
+it displays AI-generated commands and asks for confirmation before running them. Explicit
+`ssh <command>` and `run <command>` chat commands are also available.
 
 ---
 

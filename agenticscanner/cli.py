@@ -70,6 +70,7 @@ from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.prompt import Prompt, Confirm
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich import print as rprint
 
 app = typer.Typer(
@@ -646,53 +647,283 @@ def sessions(
 # AI - Interactive AI chat with tool access
 # ═══════════════════════════════════════════════════════════════
 
+def _build_ai_chat_prompt(
+    history: list[tuple[str, str]],
+    user_input: str,
+    ssh_host: str = "",
+    ssh_configured: bool = False,
+    ssh_connected: bool = False,
+) -> str:
+    """Build a bounded prompt that preserves recent chat context without unrelated tool output."""
+    recent_turns = history[-10:]
+    transcript = []
+    for user_text, assistant_text in recent_turns:
+        transcript.append(f"User: {user_text[:1000]}")
+        transcript.append(f"Assistant: {assistant_text[:1500]}")
+
+    sections = []
+    if transcript:
+        sections.append("Recent conversation:\n" + "\n".join(transcript))
+    if ssh_host:
+        sections.append(
+            f"Scanner SSH host: {ssh_host}. Its operating system is not implied by this address."
+        )
+    sections.append(
+        "SSH executor status: "
+        f"{'configured' if ssh_configured else 'not configured'}; "
+        f"{'connected' if ssh_connected else 'not connected'}."
+    )
+    sections.append(
+        "Available chat tools: test_ssh_connection checks the configured remote scanner; "
+        "ssh_command runs a command there after the user confirms it. Use a tool when the "
+        "user directly asks to inspect or operate the remote scanner."
+    )
+    sections.append(f"Current user message (respond to this directly):\n{user_input[:4000]}")
+    return "\n\n".join(sections)
+
+
+_AI_CHAT_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "test_ssh_connection",
+            "description": "Check whether the configured remote scanner is reachable over SSH and report its system information.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ssh_command",
+            "description": "Run a command on the configured remote scanner only when the user explicitly requested that operation. The user must confirm the exact command before it runs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The exact remote command needed to fulfill the user's request.",
+                    },
+                },
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+
+def _parse_ai_chat_tool_decision(response: str) -> Optional[tuple[str, dict]]:
+    """Parse the JSON tool decision requested from providers without function calling."""
+    text = response.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3].rstrip()
+        if text.lower().startswith("json\n"):
+            text = text[5:]
+    try:
+        decision = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(decision, dict):
+        return None
+    tool_name = decision.get("tool")
+    arguments = decision.get("arguments", {})
+    if tool_name not in {"test_ssh_connection", "ssh_command"} or not isinstance(arguments, dict):
+        return None
+    return tool_name, arguments
+
+
+def _ai_chat_router_response(response: str) -> Optional[str]:
+    """Extract a normal assistant response from the text-only router's JSON response."""
+    text = response.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3].rstrip()
+        if text.lower().startswith("json\n"):
+            text = text[5:]
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(result, dict) and result.get("tool") is None:
+        answer = result.get("response")
+        return answer.strip() if isinstance(answer, str) and answer.strip() else None
+    return None
+
+
+def _infer_ai_chat_tool_decision(user_input: str) -> Optional[tuple[str, dict]]:
+    """Route common remote-machine requests without relying on model tool-call support."""
+    message = user_input.casefold()
+    connection_terms = (
+        "ssh", "connection", "connect", "reach", "ulaş", "bağlan", "bağlantı",
+    )
+    connection_actions = ("test", "check", "kontrol", "den", "dene", "çalışıyor")
+    if any(term in message for term in connection_terms) and any(
+        action in message for action in connection_actions
+    ):
+        return "test_ssh_connection", {}
+
+    process_terms = ("process", "processes", "proccess", "processler", "süreç", "işlem")
+    process_actions = (
+        "running", "working", "active", "show", "list", "check", "what", "which",
+        "çalışan", "çalışıyor", "göster", "listele", "bak",
+    )
+    if any(term in message for term in process_terms) and any(
+        action in message for action in process_actions
+    ):
+        return "ssh_command", {
+            "command": "ps -eo pid,ppid,stat,%cpu,%mem,comm --sort=-%cpu | head -20"
+        }
+
+    connection_list_terms = (
+        "connections", "connection list", "network connection", "active connection",
+        "sockets", "bağlantıları", "bağlantıları listele", "ağ bağlantısı",
+    )
+    if any(term in message for term in connection_list_terms):
+        return "ssh_command", {"command": "ss -tunap"}
+    return None
+
+
+def _execute_ai_chat_tool(
+    tool_name: str,
+    arguments: dict,
+    ssh_executor,
+    tool_executor,
+    confirm=None,
+) -> str:
+    """Execute an approved chat tool and return an observation for the assistant."""
+    if not ssh_executor.is_configured:
+        return "SSH tool failed: the remote scanner is not configured."
+
+    if tool_name == "test_ssh_connection":
+        result = ssh_executor.test_connection()
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    if tool_name != "ssh_command":
+        return f"SSH tool failed: unsupported tool '{tool_name}'."
+
+    command = arguments.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return "SSH tool failed: no valid command was provided."
+    command = command.strip()
+    if len(command) > 1000:
+        return "SSH tool failed: command exceeds the 1000-character limit."
+    if any(ord(char) < 32 or ord(char) == 127 for char in command):
+        return "SSH tool failed: command must be a single line without control characters."
+
+    host = f"{ssh_executor.config.host}:{ssh_executor.config.port}"
+    if confirm is None:
+        answer = Prompt.ask(
+            f"Run this command on remote scanner {escape(host)}?\n{escape(command)} [y/N]",
+            default="n",
+        )
+        approved = answer.strip().casefold() in {"y", "yes"}
+    else:
+        approved = confirm(
+            f"Run this command on remote scanner {escape(host)}?\n{escape(command)}",
+            default=False,
+        )
+    if not approved:
+        return "SSH command was cancelled; it was not executed."
+
+    succeeded, output = tool_executor.execute(
+        "ssh_command",
+        {"command": command, "timeout": 120},
+    )
+    status = "completed" if succeeded else "failed"
+    return f"Remote command {status} (host {host}):\n{output or '(no output)'}"
+
+
+def _remember_ai_chat_turn(
+    history: list[tuple[str, str]],
+    user_input: str,
+    assistant_response: str,
+) -> None:
+    """Keep only a bounded number of concise turns for the lifetime of this chat process."""
+    history.append((user_input[:1000], assistant_response[:1500]))
+    del history[:-10]
+
+
 @app.command(name="ai")
 def ai_chat(
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ):
     """
-    Interactive AI pentester chat. Ask anything, AI decides what tools to use.
+    Interactive assistant chat with scanner commands.
     
-    The AI has access to all 24+ Kali tools and can autonomously run scans,
-    research vulns, execute commands, and analyze results.
+    Ask questions naturally. Use the explicit scan/ssh commands below to run actions.
     
     Quick commands inside chat:\n
       scan <target>  - Start agentic pentest\n
-      ssh <command>  - Run command on Kali VM\n
-      run <command>  - Run command on Kali VM\n
+      ssh <command>  - Run command on the configured remote scanner\n
+      run <command>  - Run command on the configured remote scanner\n
       status         - Show system status\n
       tools          - List available tools\n
       exit           - Quit
     """
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
-    console.print("[bold cyan]Interactive AI Pentester[/bold cyan]")
+    console.print("[bold cyan]Interactive AgenticScanner Assistant[/bold cyan]")
     console.print("[dim]Commands: 'exit', 'status', 'tools', 'scan <target>', 'ssh <cmd>'[/dim]")
-    console.print("[dim]Or just ask anything in natural language.[/dim]\n")
+    console.print("[dim]Ask naturally; recent turns are remembered until you exit.[/dim]\n")
 
     from agenticscanner.ai.provider import ai_provider
     from agenticscanner.tools.ssh_executor import ssh_executor
     
     _ensure_ssh()
 
-    AI_CHAT_SYSTEM = """You are AgenticScanner, an AI pentester assistant in interactive mode.
-You have access to a Kali Linux VM via SSH. The user will ask questions or give tasks.
+    AI_CHAT_SYSTEM = """You are AgenticScanner's conversational assistant.
+Your primary job is to understand and answer the user's latest message, using the recent
+conversation included in the prompt when relevant.
 
-When the user mentions a target or asks to scan/test:
-1. Analyze what they want
-2. Suggest specific commands/tools
-3. Format response clearly
+Conversation behavior:
+- Reply in the language and tone the user uses. For a greeting, greet them back naturally.
+- Answer direct questions directly. If asked what they said earlier, use only the supplied
+  conversation transcript; briefly recall the relevant messages instead of suggesting log searches.
+- Do not repeat SSH, scan, or pentest instructions unless the user asks for them or they are
+  necessary to answer the question.
+- Do not claim to have run a command, checked a target, or observed a system unless that action
+  was actually performed and its result is present in the conversation.
+- When the user asks to check the SSH connection, call `test_ssh_connection`.
+- When the user explicitly asks to inspect or run something on the remote scanner, call
+  `ssh_command` with the simplest suitable command. The CLI will show the exact command and ask
+  the user to confirm before execution. Never tell the user to re-enter an AI-selected command
+  with an `ssh` or `run` prefix.
+- Do not run commands that change or delete data, install software, change accounts or permissions,
+  shut down/reboot systems, or perform offensive scans unless the user explicitly requested that
+  exact operation.
+- After a tool call, base your answer on its returned result. Report failures honestly.
+- Use the SSH executor status supplied in the current prompt to describe the connection accurately.
+  Do not say that a connection succeeded unless its status is connected.
+- The configured SSH destination is a remote scanner host. Do not call it Kali or assume its
+  operating system unless the supplied evidence identifies the OS.
+- If the request is ambiguous, ask one concise clarifying question. Otherwise keep the answer
+  focused and avoid unsolicited menus or follow-up offers.
 
-Available tools on Kali: nmap, nikto, gobuster, sqlmap, nuclei, whatweb, searchsploit, hydra, feroxbuster, subfinder, amass, curl etc.
+The CLI handles explicit `scan <target>`, `ssh <command>`, `status`, and `tools` commands itself.
+Use the available chat tools for explicitly requested remote actions."""
+    AI_CHAT_ROUTER_SYSTEM = """You route a user message to one of the available remote scanner tools.
+Use recent conversation only when needed to interpret the current request.
 
-Quick actions the user can type:
-- 'scan <target>' - starts full agentic pentest
-- 'ssh <command>' or 'run <command>' - executes on Kali directly
-- 'hunt <targets>' - multi-target bug bounty from CLI
+Return exactly one JSON object and no markdown:
+- For a direct request to check whether SSH works or identify the remote machine:
+  {"tool":"test_ssh_connection","arguments":{}}
+- For a direct request to inspect or run something on the remote scanner:
+  {"tool":"ssh_command","arguments":{"command":"<minimal suitable command>"}}
+- Otherwise answer normally in the user's language:
+  {"tool":null,"response":"<concise answer>"}
 
-Respond in the same language the user uses (Turkish/English).
-Be concise but thorough. Suggest specific actionable commands."""
-
+Do not select a tool unless the user asks for an action. Never select commands that change or
+delete data, install software, change accounts or permissions, reboot/shut down systems, or
+perform offensive scans unless the user explicitly requested that exact operation. Commands
+selected for execution are shown to the user for confirmation first."""
+    chat_history: list[tuple[str, str]] = []
     while True:
         try:
             user_input = Prompt.ask("[bold green]You[/bold green]")
@@ -702,9 +933,11 @@ Be concise but thorough. Suggest specific actionable commands."""
                 break
             if user_input.lower() == "status":
                 _show_status()
+                _remember_ai_chat_turn(chat_history, user_input, "Displayed the scanner status.")
                 continue
             if user_input.lower() == "tools":
                 _show_tools()
+                _remember_ai_chat_turn(chat_history, user_input, "Displayed the available tools.")
                 continue
             if not user_input.strip():
                 continue
@@ -724,9 +957,12 @@ Be concise but thorough. Suggest specific actionable commands."""
                     )
                     try:
                         result = asyncio.run(engine.run())
+                        summary = f"Scan completed with {len(result.get('findings', []))} findings."
                         console.print(f"\n[green]Done: {len(result.get('findings', []))} findings[/green]")
+                        _remember_ai_chat_turn(chat_history, user_input, summary)
                     except KeyboardInterrupt:
                         console.print("\n[yellow]Scan interrupted.[/yellow]")
+                        _remember_ai_chat_turn(chat_history, user_input, "The scan was interrupted.")
                     continue
 
             # SSH command: "ssh <cmd>" or "run <cmd>"
@@ -737,22 +973,89 @@ Be concise but thorough. Suggest specific actionable commands."""
                     out, err, code = ssh_executor.execute(cmd, timeout=120)
                     output = out or err or "[dim]No output[/dim]"
                     console.print(output[:5000])
+                    _remember_ai_chat_turn(
+                        chat_history,
+                        user_input,
+                        f"Remote command finished with exit code {code}; output was shown in the console.",
+                    )
                     continue
 
             # AI chat
-            with console.status("[bold cyan]Thinking...[/bold cyan]"):
-                ssh_host = ssh_executor.config.host if ssh_executor.config else '192.168.1.225'
-                context = f"""User: {user_input}
+            ssh_config = ssh_executor.config
+            ssh_host = ssh_config.host if ssh_config else ""
+            context = _build_ai_chat_prompt(
+                chat_history,
+                user_input,
+                ssh_host,
+                ssh_executor.is_configured,
+                ssh_executor.is_connected,
+            )
+            inferred_call = _infer_ai_chat_tool_decision(user_input)
+            selected_tool = inferred_call[0] if inferred_call else None
+            selected_arguments = inferred_call[1] if inferred_call else {}
+            tool_result = {}
 
-SSH Kali VM: {ssh_host}
-Tip: User can type 'ssh <command>' to run directly, or 'scan <target>' for full pentest."""
-
-                response = asyncio.run(ai_provider.chat(
+            if not selected_tool:
+                console.print("[dim]Thinking...[/dim]")
+                tool_result = asyncio.run(ai_provider.chat_with_tools(
                     prompt=context,
                     system_prompt=AI_CHAT_SYSTEM,
+                    tools=_AI_CHAT_TOOL_SCHEMAS,
                 ))
+                tool_calls = tool_result.get("tool_calls", [])
+                if tool_calls:
+                    first_call = tool_calls[0]
+                    selected_tool = first_call.get("name")
+                    selected_arguments = first_call.get("args") or {}
+                    if not isinstance(selected_arguments, dict):
+                        selected_arguments = {}
+                else:
+                    routed_response = asyncio.run(ai_provider.chat(
+                        prompt=context,
+                        system_prompt=AI_CHAT_ROUTER_SYSTEM,
+                    ))
+                    parsed_call = _parse_ai_chat_tool_decision(routed_response)
+                    if parsed_call:
+                        selected_tool, selected_arguments = parsed_call
+                    else:
+                        response = _ai_chat_router_response(routed_response)
+                        if response is None:
+                            content = tool_result.get("content", "")
+                            unparsed_text = f"{content}\n{routed_response}".casefold()
+                            if any(term in unparsed_text for term in (
+                                "i'll run", "i will run", "let me check", "i'll check",
+                                "run a command", "çalıştıracağım", "kontrol edeyim",
+                            )):
+                                response = (
+                                    "The model described an action but did not call a tool. "
+                                    "No remote command was run. Try asking for a specific "
+                                    "remote check again."
+                                )
+                            else:
+                                response = content or routed_response
+
+            if selected_tool:
+                chat_tool_executor = None
+                if selected_tool == "ssh_command":
+                    from agenticscanner.agents._tool_executor import ToolExecutor
+                    chat_tool_executor = ToolExecutor()
+                observation = _execute_ai_chat_tool(
+                    selected_tool,
+                    selected_arguments,
+                    ssh_executor,
+                    chat_tool_executor,
+                )
+                response = observation
+                console.print(
+                    f"\n[bold cyan]Agent:[/bold cyan] {response}\n"
+                    if "cancelled" in observation.casefold() or "failed" in observation.casefold()
+                    else f"\n[bold cyan]Tool result:[/bold cyan]\n{response}\n"
+                )
+                _remember_ai_chat_turn(chat_history, user_input, response)
+                continue
 
             console.print(f"\n[bold cyan]Agent:[/bold cyan] {response}\n")
+            _remember_ai_chat_turn(chat_history, user_input, response)
 
         except KeyboardInterrupt:
             console.print("\n[yellow]Interrupted. Type 'exit' to quit.[/yellow]")
