@@ -1235,3 +1235,106 @@ def test_tool_web_audit_keeps_pool_when_audit_fails(monkeypatch):
     assert not ok and "offline test failure" in output
     assert captured["extra_requests"][0]["url"] == request["url"]
     assert ex._discovered_requests == [request]
+
+
+# ─────────────── session guard / cookie-clobber (bench-surfaced) ───────────────
+
+def _auth_executor(cookies=None):
+    """Executor with the session-guard attrs that __init__ would set (bypassed by object.__new__)."""
+    ex = _executor(cookies=cookies)
+    ex._last_authenticated = False
+    ex._auth_login = {}
+    ex._session_last_checked = 0.0
+    ex._tmp_tag = "test"
+    return ex
+
+
+def test_session_alive_true_on_200():
+    ex = _auth_executor(cookies={"PHPSESSID": "x"})
+    ex._curl = lambda *a, **k: ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>", "", 0)
+    assert ex._session_alive("http://t/vulnerabilities/sqli/") is True
+
+
+def test_session_alive_false_on_login_redirect():
+    ex = _auth_executor(cookies={"PHPSESSID": "x"})
+    ex._curl = lambda *a, **k: ("HTTP/1.1 302 Found\r\nLocation: login.php\r\n\r\n", "", 0)
+    assert ex._session_alive("http://t/vulnerabilities/sqli/") is False
+
+
+def test_session_alive_none_on_non_login_redirect():
+    ex = _auth_executor(cookies={"PHPSESSID": "x"})
+    ex._curl = lambda *a, **k: ("HTTP/1.1 302 Found\r\nLocation: /dashboard\r\n\r\n", "", 0)
+    assert ex._session_alive("http://t/x") is None
+
+
+def test_ensure_session_relogins_on_dead_session():
+    ex = _auth_executor(cookies={"PHPSESSID": "stale"})
+    ex._auth_login = {"url": "http://t/login.php", "username": "admin", "password": "password"}
+    ex._session_alive = lambda url: False
+
+    def fake_login(a):
+        ex._auth_cookies["PHPSESSID"] = "fresh"
+        return True, "logged in"
+    ex._tool_login = fake_login
+
+    note = ex._ensure_session("http://t/vulnerabilities/sqli/")
+    assert "re-logged in" in note.lower()
+    assert ex._last_authenticated is True
+    assert ex._auth_cookies["PHPSESSID"] == "fresh"
+
+
+def test_ensure_session_warns_without_stored_creds():
+    ex = _auth_executor(cookies={"PHPSESSID": "stale"})
+    ex._session_alive = lambda url: False
+    note = ex._ensure_session("http://t/vulnerabilities/sqli/")
+    assert "WARNING" in note and "DEAD" in note
+    assert ex._last_authenticated is False
+
+
+def test_ensure_session_noop_when_unauthenticated():
+    ex = _auth_executor()  # no cookies
+    assert ex._ensure_session("http://t/x") == ""
+
+
+def test_ensure_session_throttled_when_recently_verified():
+    import time as _t
+    ex = _auth_executor(cookies={"PHPSESSID": "x"})
+    ex._last_authenticated = True
+    ex._session_last_checked = _t.monotonic()
+    called = {"n": 0}
+    ex._session_alive = lambda url: called.__setitem__("n", called["n"] + 1)
+    assert ex._ensure_session("http://t/x") == ""
+    assert called["n"] == 0  # skipped the probe
+
+
+def test_login_and_scan_does_not_clobber_good_session_on_failed_login():
+    ex = _auth_executor(cookies={"PHPSESSID": "good", "security": "low"})
+    ex._last_authenticated = True
+
+    def fake_ssh(cmd, timeout=300):
+        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
+            return ("HTTP/1.1 302 Found\r\nLocation: login.php\r\n", "", 0)  # bounced back to login
+        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tNEWUNAUTH\n", "", 0)       # fresh unauth session
+    ex._ssh = fake_ssh
+
+    ok, msg = ex._tool_login_and_scan(
+        {"url": "http://t/login.php", "username": "admin", "password": "wrong"})
+    assert ok is False
+    assert ex._auth_cookies["PHPSESSID"] == "good"  # the good session was NOT clobbered
+    assert "KEEPING" in msg
+
+
+def test_login_and_scan_commits_and_stores_creds_on_success():
+    ex = _auth_executor()  # no existing session
+
+    def fake_ssh(cmd, timeout=300):
+        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
+            return ("HTTP/1.1 302 Found\r\nLocation: index.php\r\n", "", 0)  # not a login page -> success
+        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tAUTHED\n", "", 0)
+    ex._ssh = fake_ssh
+
+    ok, msg = ex._tool_login_and_scan(
+        {"url": "http://t/login.php", "username": "admin", "password": "password"})
+    assert ok is True
+    assert ex._auth_cookies["PHPSESSID"] == "AUTHED"
+    assert ex._auth_login.get("username") == "admin"  # creds stored for later re-login
