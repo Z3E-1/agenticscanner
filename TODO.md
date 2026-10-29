@@ -22,14 +22,24 @@
 
 ---
 
+## Progress log
+- **2026-10-29 — P0 (ORCH-1/2/3) done + merged with the auth-fix (PR #4) + `--login` CLI added.**
+  Verified live on DVWA low: `sqlmap_url`/`sqlmap_forms` now RUN (were 0), the ORCH-1 confirm driver
+  fires, supervisor `STOP` is binding (`BLOCKED: ... STOP curl_get` seen), and with `--login` the
+  session stays alive the whole scan (0 dead-session warnings). **But SQLi is still NOT confirmed** —
+  the gap moved downstream: the (weak) worker sqlmapped the WRONG targets (`/config/?C=N;O=D` Apache
+  sort link, `login.php`) and never the real `/vulnerabilities/sqli/?id=..&Submit=Submit`, then
+  called `finish` early with the worklist unexhausted. → **ORCH-4 is now the critical path** (drive the
+  confirming tools at the REAL endpoint×param cells, include companion form fields, gate `finish`).
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
 |----|-------|----|------|--------|--------|
-| ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [ ] |
-| ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [ ] |
-| ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [ ] |
-| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | P1 | L | [ ] |
+| ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [x] |
+| ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
+| ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
+| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | **P0 now** | L | [ ] |
 | ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
 | EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [ ] |
 | EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
