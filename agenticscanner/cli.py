@@ -489,7 +489,11 @@ def scan(
             ok, msg = engine.executor._tool_login({
                 "url": login_url, "username": login_user, "password": login_pass,
                 "user_field": login_user_field, "pass_field": login_pass_field,
-                "recrawl": "false",
+                # recrawl=true: map the AUTHENTICATED surface right after login so the post-login
+                # vuln endpoints (the app's menu → e.g. /vulnerabilities/*) enter the KB and the
+                # coverage planner (ORCH-4) actually has them as targets. Without this the planner
+                # only ever sees the pre-login surface (login.php) and never the real vulns.
+                "recrawl": "true",
             })
             engine._auth_cookies.update(getattr(engine.executor, "_auth_cookies", {}) or {})
             console.print(f"[cyan]Login {'OK' if ok else 'FAILED'} @ {login_url} "
