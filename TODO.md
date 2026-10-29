@@ -32,6 +32,16 @@
   called `finish` early with the worklist unexhausted. → **ORCH-4 is now the critical path** (drive the
   confirming tools at the REAL endpoint×param cells, include companion form fields, gate `finish`).
 
+- **2026-10-29 (later) — ORCH-4 done; Playwright (INFRA-1) installed on the scan host.** With the
+  coverage planner + `--login recrawl=true` + Playwright, render-crawl now RUNS (was "Playwright not
+  installed") and the full 30-iter budget is used. **SQLi STILL not confirmed** — the blocker is now
+  one layer deeper: render-crawl discovers only ~2 shallow endpoints and the authenticated DVWA menu
+  (`/vulnerabilities/sqli/` …) is NEVER mapped (0 occurrences), so the planner still has no vuln cell
+  to drive. Root cause chain, in order, each fixed revealing the next: ORCH veto/loop → target
+  selection → session lifecycle → post-login recrawl → **authenticated DEEP render-crawl (now the
+  blocker)**. Next: **CRAWL-1** — inject the captured session cookie into the Playwright browser
+  context and crawl the post-login surface to a real depth, so the vuln endpoints enter the KB.
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
@@ -49,8 +59,8 @@
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
-| CRAWL-1 | Non-JS link fallback + explicit reduced-coverage flag when Playwright absent | RC6 | P2 | M | [ ] |
-| INFRA-1 | Install Playwright + wordlists in the bench VM image / bootstrap | RC6 | P2 | S | [ ] |
+| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | **P0 now** | M | [ ] |
+| INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
 
