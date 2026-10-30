@@ -42,6 +42,16 @@
   blocker)**. Next: **CRAWL-1** — inject the captured session cookie into the Playwright browser
   context and crawl the post-login surface to a real depth, so the vuln endpoints enter the KB.
 
+- **2026-10-31 — CRAWL-1 authenticated render-crawl built + proven standalone.** ModernWebScanner now
+  injects the session cookie into the browser context; a direct smoke test (authed, max_pages=18)
+  crawls **18 pages and reaches EVERY DVWA vuln endpoint** (/vulnerabilities/sqli, sqli_blind, exec,
+  fi, upload, csrf, xss_r/s/d, …) and extracts the sqli form (id + Submit). **But the full scan still
+  maps only ~2 pages** — the scan's discovery path (web_audit autorun render-crawl + the "authed
+  re-crawl") isn't using the `--login` session / the proven deep render-crawl at the right point. So
+  the final remaining piece is **wiring**: trigger an authenticated deep render-crawl (ModernWebScanner
+  with cookies, the smoke-tested path) after login and feed its forms/links into the KB so the ORCH-4
+  planner gets the vuln cells. Mechanism done; wiring/timing is the last step. 224 tests green.
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
