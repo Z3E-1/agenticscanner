@@ -4227,13 +4227,19 @@ class ToolExecutor:
         try:
             import asyncio
             import concurrent.futures
-            scanner = ModernWebScanner(headless=True)
+            # CRAWL-1: hand the captured session to the browser so the render-crawl browses the
+            # AUTHENTICATED app (otherwise it loads the login page and never maps the post-login
+            # surface). When authenticated, crawl deeper so the app's menu → vuln endpoints are reached.
+            _ck = dict(self._auth_cookies or {})
+            _hd = dict(self._auth_headers or {})
+            scanner = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+            _max = max(max_pages, 18) if _ck else max_pages
 
             async def _go():
                 page = await scanner.scan_page(url)
                 spa = {}
                 try:
-                    spa = await scanner.crawl_spa(url, max_pages=max_pages)
+                    spa = await scanner.crawl_spa(url, max_pages=_max)
                 except Exception:
                     spa = {}
                 # raw intercepted XHR/fetch (with post bodies) accumulate on the scanner across BOTH
