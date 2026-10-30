@@ -4303,13 +4303,33 @@ class ToolExecutor:
                     f"cookies={'set' if _ck else 'NONE'}")
         _SKIP = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__requestverificationtoken",
                  "authenticity_token", "csrf_token", "csrfmiddlewaretoken", "_token", "xsrf"}
+        # SCOPE: a rendered page links out to third-party sites (DVWA → youtube/irongeek). Never feed
+        # those to the KB — the planner would waste the budget running sqlmap against out-of-scope
+        # hosts. Keep only the target host (or whatever the scope manager allows).
+        import urllib.parse as _up
+        _bhost = _up.urlparse(base).netloc
+        _scope = getattr(self, "_scope", None)
+        def _in_scope(u: str) -> bool:
+            try:
+                h = _up.urlparse(u).netloc
+                if not h or h == _bhost:
+                    return True
+                if _scope is not None:
+                    return bool(_scope.is_in_scope(u))
+                return False
+            except Exception:
+                return False
         added = 0
         for p in (spa.get("pages") or []):
             purl = p.get("url") or ""
+            if purl and not _in_scope(purl):
+                continue
             if purl and purl not in eng.kb.urls_discovered:
                 eng.kb.urls_discovered.append(purl)
             for f in (p.get("forms") or []):
                 action = (f.get("action") or purl).split("#")[0]
+                if action and not _in_scope(action):
+                    continue
                 method = (f.get("method") or "GET").upper()
                 for inp in (f.get("inputs") or []):
                     nm = inp.get("name")
