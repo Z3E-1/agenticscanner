@@ -1,11 +1,10 @@
 """CRAWL-1: the render-crawl browser must carry the captured session so it crawls the
-AUTHENTICATED surface. Pure unit test of the cookie-record conversion (no browser)."""
-import sys
-from unittest.mock import MagicMock
-for _m in ["playwright", "playwright.async_api", "bs4"]:
-    sys.modules.setdefault(_m, MagicMock())
+AUTHENTICATED surface. Pure unit test of the cookie-record conversion (no browser launch).
 
-from agenticscanner.tools.browser_automation import ModernWebScanner  # noqa: E402
+ModernWebScanner imports only stdlib at module load (Playwright is imported lazily inside
+_ensure_browser), so no stubbing is needed — importing the class is safe offline.
+"""
+from agenticscanner.tools.browser_automation import ModernWebScanner
 
 
 def test_cookies_stored_and_converted_to_playwright_records():
