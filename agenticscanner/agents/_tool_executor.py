@@ -6033,11 +6033,28 @@ class ToolExecutor:
         page, _, _ = self._ssh(f"curl -s -c {jar} -b {jar} {self._sanitize_shell_arg(url)}", timeout=20)
         csrf_field, csrf_val = self._extract_csrf(page or "")
 
-        # 2) Build the POST body (URL-encoded), including the CSRF token if found.
+        # 2) Build the POST body from the WHOLE login form, not just user/pass/token. Many apps gate
+        # login on the submit button being present (e.g. DVWA checks isset($_POST['Login'])): omit it
+        # and the server silently ignores the POST → the session stays UNauthenticated while the login
+        # still "looks" ok. So submit every field of the login <form> (submit buttons + hidden fields),
+        # with the credentials + CSRF token overriding the matching names. General companion-field fix.
         import urllib.parse as _up
-        parts = [f"{user_field}={_up.quote(username)}", f"{pass_field}={_up.quote(password)}"]
+        fields: dict = {}
+        _fm = re.search(r'<form\b[^>]*>(.*?)</form>', page or "", re.I | re.S)
+        _scope = _fm.group(1) if _fm else (page or "")
+        for _im in re.finditer(r'<(?:input|button)\b([^>]*)>', _scope, re.I):
+            _a = _im.group(1)
+            _nm = re.search(r'\bname=["\']([^"\']+)["\']', _a, re.I)
+            if not _nm:
+                continue
+            _vl = re.search(r'\bvalue=["\']([^"\']*)["\']', _a, re.I)
+            fields[_nm.group(1)] = _vl.group(1) if _vl else ""
+        # credentials + token take precedence over the scraped placeholder values
+        fields[user_field] = username
+        fields[pass_field] = password
         if csrf_field and csrf_val:
-            parts.append(f"{csrf_field}={_up.quote(csrf_val)}")
+            fields[csrf_field] = csrf_val
+        parts = [f"{_up.quote(k)}={_up.quote(str(v))}" for k, v in fields.items()]
         if extra:
             parts.append(extra)
         data = "&".join(parts)
@@ -6053,6 +6070,11 @@ class ToolExecutor:
         loaded = self._load_cookie_jar(jar_txt or "")
         body = (out or "") + (err or "")
         failed = bool(re.search(r'(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)', body))
+        # Don't over-report success: if the response (after following redirects) STILL serves a
+        # password field, the login did not take — the server re-rendered the login form. Treat that
+        # as failure so the session guard / caller knows the session is not authenticated.
+        if not failed and re.search(r'type=["\']password["\']', body, re.I):
+            failed = True
         if loaded and not failed:
             self._auth_cookies.update(loaded)
             self._last_authenticated = True
