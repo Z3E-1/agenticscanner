@@ -652,12 +652,14 @@ class AgenticPentestEngine(ExploitationMixin):
                 "You get a situation map (with a RETROSPECTIVE of recent thought→action→result and a "
                 "COVERAGE line of what has NOT been tried) and reply with a SHORT, direct course-correction "
                 "the worker must follow NEXT (max 4 sentences). Name the EXACT endpoint+param and the EXACT "
-                "tool. RULES: (1) If the worker is LOOPING/STUCK on one tool, break the loop — 'STOP <tool>' "
-                "+ the single next action. (2) Drive BREADTH: if a param's SQLi/vuln is already recorded, do "
+                "tool. RULES: (1) If the worker is LOOPING/STUCK on a READ-ONLY tool (fetch_page/curl_get) "
+                "or on an ALREADY-CONFIRMED param, break the loop — 'STOP <tool>' + the single next action. "
+                "(2) Drive BREADTH: if a param's SQLi/vuln is ALREADY CONFIRMED (recorded as a finding), do "
                 "NOT re-order sqlmap on it — move to a NOT-YET-TRIED vuln class from COVERAGE (SSRF/XXE/LFI/"
-                "IDOR/open-redirect/JWT/upload) or MANUAL testing (curl_get/curl_post with a hand-crafted "
-                "payload). (3) Only tell it to sqlmap a param that is NEW and unconfirmed. (4) No preamble, "
-                "no disclaimers."
+                "IDOR/open-redirect/JWT/upload). (3) A param that LOOKS injectable but is NOT yet CONFIRMED "
+                "MUST be confirmed with sqlmap_url (GET) or sqlmap_forms/sqlmap_post (form/POST) EXACTLY "
+                "ONCE — NEVER 'STOP' a confirming tool on an unconfirmed param; that one run is the goal. "
+                "(4) No preamble, no disclaimers."
             )
         try:
             situation = self._build_supervisor_map()
@@ -695,6 +697,22 @@ class AgenticPentestEngine(ExploitationMixin):
                 if tool:
                     self._supervisor_directive = {"tool": tool, "url": url, "param": param, "raw": directive[:200]}
                     self._supervisor_deviation = 0
+                # ORCH-2: a 'STOP <tool>' clause becomes a BINDING block for the next 3 iterations
+                # (the dispatcher refuses the tool), so a stuck tool actually stops — instead of the
+                # worker reading advisory text and looping anyway. A confirming tool on an unconfirmed
+                # param is exempt (ORCH-1), enforced in _stop_block_message.
+                try:
+                    known = set(re.findall(r'(\w+)\{', AVAILABLE_TOOLS))
+                    mstop = re.search(r"stop\s+([^.\n]*)", directive, re.IGNORECASE)
+                    stop_tools = {w for w in re.findall(r"\w+", mstop.group(1))
+                                  if w in known} if mstop else set()
+                    if stop_tools:
+                        blk = getattr(self, "_stop_blocked", {})
+                        for t in stop_tools:
+                            blk[t] = self.iteration + 3
+                        self._stop_blocked = blk
+                except Exception:
+                    pass
         except Exception as e:
             logger.debug(f"[Supervisor] error: {e}")
 
@@ -773,6 +791,212 @@ class AgenticPentestEngine(ExploitationMixin):
             self._force_this_action = True          # bypass the duplicate guards for this forced run
             return want_tool, forced
         return action, action_input
+
+    # ── P0 orchestration guards (ORCH-1/2/3) ──────────────────────────────────
+    # The deterministic tools that CONFIRM an injection. They must be allowed to run once per
+    # unconfirmed injectable param — never vetoed by a supervisor STOP or an anti-loop pivot
+    # (ORCH-1). DVWA bench showed sqlmap_url ran 0× because the supervisor kept STOPping it.
+    _CONFIRM_TOOLS = {"sqlmap_url", "sqlmap_forms", "sqlmap_post"}
+
+    @staticmethod
+    def _norm_base(url: str) -> str:
+        """Normalize a URL to scheme://host/path (lowercased, no query, no trailing slash) so
+        Default.aspx vs default.aspx vs ?a=1 all collapse to ONE key (ORCH-3)."""
+        try:
+            return (url or "").split("?")[0].split("#")[0].rstrip("/").lower()
+        except Exception:
+            return (url or "").lower()
+
+    def _is_confirm_protected(self, action: str, action_input: dict) -> bool:
+        """A confirming tool on a base whose injection is NOT yet confirmed is protected: it must
+        be allowed to run so the vuln can be confirmed (ORCH-1)."""
+        if action not in self._CONFIRM_TOOLS:
+            return False
+        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
+        return bool(base) and base not in getattr(self, "_confirmed_inj_bases", set())
+
+    def _readonly_cap_hit(self, action: str, action_input: dict) -> str:
+        """ORCH-3: hard cap on read-only churn. fetch_page/curl_get on the SAME normalized base-path
+        more than SCAN_URL_FETCH_CAP (default 3) times is refused with a pivot message — this kills
+        the root-URL fetch_page loop that burned ~half the iteration budget in the bench."""
+        if action not in ("fetch_page", "curl_get"):
+            return ""
+        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
+        if not base.startswith("http"):
+            return ""
+        hits = getattr(self, "_readonly_hits", {})
+        hits[base] = hits.get(base, 0) + 1
+        self._readonly_hits = hits
+        try:
+            cap = int(os.getenv("SCAN_URL_FETCH_CAP", "3"))
+        except Exception:
+            cap = 3
+        if hits[base] > max(1, cap):
+            return (f"BLOCKED: {action} has already read {base} {hits[base]-1}× — it is exhausted. "
+                    f"Do NOT fetch it again. Pivot to an UNTESTED endpoint/param and run a vuln check "
+                    f"(sqlmap_url/sqli_probe/xss_test/lfi_test/...) on it.")
+        return ""
+
+    def _stop_block_message(self, action: str, action_input: dict) -> str:
+        """ORCH-2: a supervisor 'STOP <tool>' is binding for a few iterations. A STOP-blocked tool is
+        refused (caller substitutes/pivots), EXCEPT a confirming tool on an unconfirmed param (ORCH-1
+        wins — confirmation must never be blocked)."""
+        blocked = getattr(self, "_stop_blocked", {})
+        exp = blocked.get(action)
+        if not exp or self.iteration > exp:
+            return ""
+        if self._is_confirm_protected(action, action_input):
+            return ""  # never block a first confirmation
+        return (f"BLOCKED: the supervisor issued STOP {action}; it is suspended until iteration {exp}. "
+                f"Run the supervisor's next action or a DIFFERENT vuln check / endpoint instead.")
+
+    def _note_tool_outcome(self, action: str, success: bool, output: str, action_input: dict) -> None:
+        """Track confirmation state from tool output so ORCH-1 protection + anti-loop routing are
+        driven by FACTS: a confirmed injection, or a candidate worth confirming."""
+        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
+        if not base:
+            return
+        out = output or ""
+        confirmed_re = re.search(
+            r"is vulnerable|identified the following injection|is\s+'?\w+'?\s+injectable|"
+            r"resumed the following injection point|Parameter:\s*'?\w+'?\s*\((?:GET|POST)",
+            out, re.IGNORECASE)
+        if action in self._CONFIRM_TOOLS and success and confirmed_re:
+            s = getattr(self, "_confirmed_inj_bases", set()); s.add(base); self._confirmed_inj_bases = s
+        # sqli_probe / web_audit flagged this base as a SQLi candidate worth a confirming run
+        if re.search(r"candidate|likely .*injectab|possible SQL|differs|boolean", out, re.IGNORECASE) \
+                and base not in getattr(self, "_confirmed_inj_bases", set()):
+            c = getattr(self, "_sqli_candidates", set()); c.add(base); self._sqli_candidates = c
+        # ORCH-4: mark the coverage cell this tool just exercised so the planner doesn't re-drive it.
+        _cls = {"sqlmap_url": "sqli", "sqlmap_forms": "sqli-form", "sqlmap_post": "sqli",
+                "sqli_probe": "sqli", "xss_test": "xss", "dalfox_xss": "xss",
+                "lfi_test": "lfi", "commix_test": "cmdi"}.get(action)
+        if _cls:
+            param = str(action_input.get("param") or "")
+            if _cls == "sqli-form":
+                self._mark_cov_attempted((base, "", "sqli-form"))
+            else:
+                self._mark_cov_attempted((base, param, _cls))
+
+    def _pending_sqli_confirm(self) -> str:
+        """ORCH-1 positive driver: a param-URL for a SQLi candidate that is still unconfirmed and has
+        not yet had a sqlmap_url confirming run, or '' if none. Turns a blocked/wasted iteration into
+        the confirmation the supervisor kept vetoing."""
+        cands = getattr(self, "_sqli_candidates", set())
+        confirmed = getattr(self, "_confirmed_inj_bases", set())
+        driven = getattr(self, "_sqlmap_driven", set())
+        for cbase in list(cands):
+            if cbase in confirmed or cbase in driven:
+                continue
+            url = next((u for u in list(getattr(self.kb, "urls_discovered", []))
+                        if self._norm_base(u) == cbase and "?" in u), "")
+            if not url:
+                url = cbase + "?id=1"
+            sc = getattr(self, "_scope", None)
+            try:
+                if sc is not None and not sc.is_in_scope(url):
+                    continue
+            except Exception:
+                pass
+            return url
+        return ""
+
+    # ── ORCH-4: deterministic coverage planner (endpoint × param × vuln-class) ──────────────────
+    # Params the worker must NOT treat as an injection TARGET (Apache mod_autoindex sort links and
+    # pure submit buttons) — but which MUST be sent as COMPANION fields so the app's handler actually
+    # runs (DVWA's sqli needs id AND Submit=Submit; testing id alone hits the "click submit" page and
+    # sqlmap reports 'not injectable'). This is the general cause of the bench's confirmation misses.
+    _BENIGN_TARGET_PARAMS = {"c", "o", "s", "submit", "btng", "btnk", "btnsubmit", "go", "login", "send"}
+    _LFI_PARAM_HINTS = {"page", "file", "path", "doc", "include", "template", "view", "load", "read", "dir", "folder", "lang"}
+    _CMDI_PARAM_HINTS = {"cmd", "exec", "command", "ip", "host", "ping", "run", "do", "func", "query"}
+
+    @staticmethod
+    def _companion_value(name: str) -> str:
+        n = name.lower()
+        if "submit" in n or n in ("go", "send", "login"):
+            return "Submit" if "submit" in n else name
+        return "1"
+
+    def _form_fields_for_base(self, base: str) -> list[str]:
+        """All GET field names discovered for a base path (from kb.parameters_found entries
+        '{base}?{name}=...'), so a confirming run can send the WHOLE form, not one field."""
+        nb = self._norm_base(base)
+        fields: list[str] = []
+        for p in list(getattr(self.kb, "parameters_found", [])):
+            if "->" in p or p.startswith("POST "):
+                continue
+            if "?" not in p:
+                continue
+            b, _, q = p.partition("?")
+            if self._norm_base(b) != nb:
+                continue
+            nm = q.split("=")[0]
+            if nm and nm not in fields:
+                fields.append(nm)
+        return fields
+
+    def _build_param_url(self, base: str, target: str, fields: list[str]) -> str:
+        """base?target=1&<each companion field>=<benign value> — the full form with the injection
+        seed in `target` and benign values in every sibling field."""
+        parts = [f"{target}=1"]
+        for f in fields:
+            if f == target:
+                continue
+            parts.append(f"{f}={self._companion_value(f)}")
+        return f"{base.split('?')[0]}?" + "&".join(parts)
+
+    def _coverage_worklist(self) -> list:
+        """Deterministic (tool, args, cov_key) cells over the discovered REAL params × vuln-class.
+        GET params → sqlmap_url/xss_test (+lfi/cmdi by name); POST form params → sqlmap_forms."""
+        cells = []
+        seen_get: set = set()
+        for p in list(getattr(self.kb, "parameters_found", [])):
+            # POST form param -> sqlmap_forms on the action URL
+            if p.startswith("POST ") and "->" in p:
+                action_url = p[5:].split(" -> ")[0].strip()
+                key = (self._norm_base(action_url), "", "sqli-form")
+                cells.append(("sqlmap_forms", {"target": action_url}, key))
+                continue
+            if "?" not in p:
+                continue
+            base, _, q = p.partition("?")
+            nm = q.split("=")[0]
+            if not nm or nm.lower() in self._BENIGN_TARGET_PARAMS:
+                continue
+            nb = self._norm_base(base)
+            if (nb, nm) in seen_get:
+                continue
+            seen_get.add((nb, nm))
+            fields = self._form_fields_for_base(base)
+            url = self._build_param_url(base, nm, fields)
+            cells.append(("sqlmap_url", {"url": url, "param": nm}, (nb, nm, "sqli")))
+            cells.append(("xss_test", {"url": url, "param": nm}, (nb, nm, "xss")))
+            if nm.lower() in self._LFI_PARAM_HINTS:
+                cells.append(("lfi_test", {"url": url, "param": nm}, (nb, nm, "lfi")))
+            if nm.lower() in self._CMDI_PARAM_HINTS:
+                cells.append(("commix_test", {"url": url, "param": nm}, (nb, nm, "cmdi")))
+        return cells
+
+    def _planner_next_action(self):
+        """ORCH-4: the next UNATTEMPTED coverage cell as (tool, args), or (None, None). sqli first,
+        then xss, then lfi/cmdi (worklist order). Confirmed cells are skipped."""
+        attempted = getattr(self, "_cov_attempted", set())
+        confirmed = getattr(self, "_confirmed_inj_bases", set())
+        # Priority: sqli cells before xss before lfi/cmdi.
+        order = {"sqli": 0, "sqli-form": 0, "xss": 1, "lfi": 2, "cmdi": 3}
+        for tool, args, key in sorted(self._coverage_worklist(), key=lambda c: order.get(c[2][2], 9)):
+            if key in attempted:
+                continue
+            # a GET sqli cell whose base is already confirmed adds nothing
+            if key[2] == "sqli" and key[0] in confirmed:
+                continue
+            return tool, args, key
+        return None, None, None
+
+    def _mark_cov_attempted(self, key) -> None:
+        if not key:
+            return
+        s = getattr(self, "_cov_attempted", set()); s.add(key); self._cov_attempted = s
 
     def _break_loop(self, action: str, action_input: dict) -> tuple[str, dict]:
         """#1 anti-loop: small models fixate on ONE endpoint even when it yields nothing.
@@ -3011,6 +3235,21 @@ ITER: {self.iteration}/{self.max_iterations}
         """
         # Finish
         if action == "finish":
+            # ORCH-4: gate an early finish — if high-value coverage cells (sqli/xss/lfi/cmdi on REAL
+            # params) are still untested and the budget isn't spent, run the next one instead of
+            # finishing. Bounded (≤10 gates) so a genuinely-exhausted scan still terminates.
+            _nt, _na, _nk = self._planner_next_action()
+            _gated = getattr(self, "_finish_gated_count", 0)
+            if _nt and self.iteration < (self.max_iterations - 1) and _gated < 10:
+                self._finish_gated_count = _gated + 1
+                self._mark_cov_attempted(_nk)
+                print(f"\n[ORCH-4] finish gated ({_gated + 1}/10) — untested coverage cell remains: "
+                      f"{_nt} {_na.get('url') or _na.get('target')}")
+                self._last_observation = (
+                    f"NOT finishing yet — an untested high-value endpoint remains. Running {_nt} on "
+                    f"{_na.get('url') or _na.get('target')} first.")
+                self._force_this_action = True
+                return False, False, _nt, _na
             print(f"\n[+] FINISHED: {action_input.get('summary', '')}")
             return True, False, action, action_input
 
@@ -3849,6 +4088,25 @@ ITER: {self.iteration}/{self.max_iterations}
                 action, action_input = self._enforce_supervisor(action, action_input)
                 action, action_input = self._break_loop(action, action_input)  # #1 anti-loop
 
+                # ORCH-2/ORCH-3: binding STOP block + read-only churn cap. A blocked iteration is not
+                # wasted: if a SQLi candidate is still unconfirmed, force the sqlmap_url confirming run
+                # (ORCH-1) the supervisor kept vetoing; otherwise skip and let the worker pivot.
+                if not self._force_this_action:
+                    _blk = self._stop_block_message(action, action_input) or self._readonly_cap_hit(action, action_input)
+                    if _blk:
+                        # ORCH-4: don't waste the blocked iteration — drive the next untested coverage
+                        # cell (confirming tool at a REAL endpoint×param with its companion form fields).
+                        _nt, _na, _nk = self._planner_next_action()
+                        if _nt:
+                            self._mark_cov_attempted(_nk)
+                            print(f"\n[ORCH-4] {action} blocked — driving coverage cell: {_nt} {_na.get('url') or _na.get('target')}")
+                            action, action_input = _nt, _na
+                            self._force_this_action = True
+                        else:
+                            print(f"\n[!] {_blk}")
+                            self._last_observation = _blk
+                            continue
+
                 should_break, should_continue, action, action_input = await self._handle_action_routing(action, action_input)
                 if should_break:
                     break
@@ -3896,6 +4154,12 @@ ITER: {self.iteration}/{self.max_iterations}
                 exec_start = time.time()
                 success, output = self.executor.execute(action, action_input)
                 self._force_this_action = False  # forced-run guard bypass applies to one run only
+                # ORCH-1: learn confirmation/candidate state from this tool's output so the guards +
+                # the sqli-confirm driver act on facts (a confirmed injection, or a candidate to confirm).
+                try:
+                    self._note_tool_outcome(action, success, output, action_input)
+                except Exception as _e:
+                    logger.debug(f"[ORCH _note_tool_outcome] {_e}")
                 exec_time = time.time() - exec_start
                 self.kb.record_action(action, action_input)
 

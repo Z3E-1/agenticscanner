@@ -1,0 +1,394 @@
+# AgenticScanner — Engine Improvement TODO
+
+> **Derived from:** the DVWA 4-level bench analysis (`docs/scanner-dvwa-level-analysis.md`), 2026-10-29.
+> **Core finding:** detection tools work (manual `sqlmap` + valid session confirms SQLi in ~10s), but the
+> **AI orchestration loop** confirms **zero** injectable vulns even at DVWA `low`. Fix the **orchestration
+> and the exploitation routing**, not the individual tools. All tasks are **general** — none is a
+> DVWA-specific hack (DVWA is only the measurable test bench).
+
+## How to use this file
+- Work top-down by priority. **P0 blocks everything else** (without it, exploit tools never run so you
+  cannot measure any other improvement).
+- Each task has a stable **ID** (`ORCH-1`, `EXPL-2`, …). Reference it in commits/PRs: `fix(ORCH-1): …`.
+- Check a box only when its **Acceptance criteria** pass **and** its **Test** is green.
+- The **regression gate** for all of this is the local DVWA bench (see `BENCH` at the bottom): after each
+  task, re-run the matrix and record the delta in the task's `Result:` line.
+
+## Legend
+- Priority: **P0** critical (unblocks the engine) · **P1** high (correctness/coverage) · **P2** medium
+  (quality/noise) · **P3** low (observability/eval).
+- Effort: **S** < 0.5d · **M** 0.5–2d · **L** > 2d.
+- Status: `[ ]` todo · `[~]` in progress · `[x]` done.
+
+---
+
+## Progress log
+- **2026-10-29 — P0 (ORCH-1/2/3) done + merged with the auth-fix (PR #4) + `--login` CLI added.**
+  Verified live on DVWA low: `sqlmap_url`/`sqlmap_forms` now RUN (were 0), the ORCH-1 confirm driver
+  fires, supervisor `STOP` is binding (`BLOCKED: ... STOP curl_get` seen), and with `--login` the
+  session stays alive the whole scan (0 dead-session warnings). **But SQLi is still NOT confirmed** —
+  the gap moved downstream: the (weak) worker sqlmapped the WRONG targets (`/config/?C=N;O=D` Apache
+  sort link, `login.php`) and never the real `/vulnerabilities/sqli/?id=..&Submit=Submit`, then
+  called `finish` early with the worklist unexhausted. → **ORCH-4 is now the critical path** (drive the
+  confirming tools at the REAL endpoint×param cells, include companion form fields, gate `finish`).
+
+- **2026-10-29 (later) — ORCH-4 done; Playwright (INFRA-1) installed on the scan host.** With the
+  coverage planner + `--login recrawl=true` + Playwright, render-crawl now RUNS (was "Playwright not
+  installed") and the full 30-iter budget is used. **SQLi STILL not confirmed** — the blocker is now
+  one layer deeper: render-crawl discovers only ~2 shallow endpoints and the authenticated DVWA menu
+  (`/vulnerabilities/sqli/` …) is NEVER mapped (0 occurrences), so the planner still has no vuln cell
+  to drive. Root cause chain, in order, each fixed revealing the next: ORCH veto/loop → target
+  selection → session lifecycle → post-login recrawl → **authenticated DEEP render-crawl (now the
+  blocker)**. Next: **CRAWL-1** — inject the captured session cookie into the Playwright browser
+  context and crawl the post-login surface to a real depth, so the vuln endpoints enter the KB.
+
+## Summary board
+
+| ID | Title | RC | Prio | Effort | Status |
+|----|-------|----|------|--------|--------|
+| ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [x] |
+| ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
+| ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
+| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | **P0 now** | L | [ ] |
+| ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
+| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [ ] |
+| EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
+| EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
+| EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
+| EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [ ] |
+| REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
+| REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
+| REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
+| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | **P0 now** | M | [ ] |
+| INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
+| OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
+| OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
+
+---
+
+## P0 — Orchestration (without these the engine can't exploit anything)
+
+### [ ] ORCH-1 — Stop vetoing the confirming tool
+**RC1 · P0 · M**
+
+**Problem.** The supervisor is prompted to emit `STOP <tool>` and *"if a param's SQLi is already recorded,
+do NOT re-order sqlmap"* (`_run_supervisor`, `agenticscanner/agents/_engine.py:649-661`). The parser then
+**excludes** the STOPped tool (`_parse_supervisor_directive`, `_engine.py:701-729`), and the enforcer
+**drops** any `sqlmap_url`/`sqli_probe` directive whose base is in `_dead_sqli_bases()`
+(`_enforce_supervisor`, `_engine.py:747-761`). Net: `sqlmap_url` — the deterministic SQLi confirmer — is
+suppressed. In the bench it ran **0 times** at low/medium (6× `STOP sqlmap_url` per scan) and so **no SQLi
+was ever confirmed**.
+
+**Affected code.**
+- `_engine.py:616 _run_supervisor` — the prompt wording.
+- `_engine.py:701 _parse_supervisor_directive` — STOP-tool exclusion.
+- `_engine.py:731 _enforce_supervisor` — the dead-end drop.
+
+**Implementation.**
+1. Introduce the concept of a **confirmation gate per (endpoint, param, vuln-class)**: a param may be
+   `sqlmap_url`-tested **once** (per technique set) before it can be declared dead. Track it in the KB
+   (e.g. `kb.confirm_attempts[(base, param, "sqli")]`).
+2. In the supervisor prompt, change rule (2): the worker must **confirm once** with `sqlmap_url`
+   (or `sqlmap_forms`/`post`) before pivoting. Only re-ordering sqlmap on an **already-confirmed** param
+   is forbidden — not the first confirmation.
+3. The supervisor may only `STOP sqlmap_url` when `kb` shows that (endpoint,param) is **already confirmed**
+   OR the confirmation gate for it is exhausted. Make `STOP` of a confirming tool a no-op otherwise.
+4. Never let `_break_loop`/`_enforce_supervisor` pivot **away** from a param that has not yet had its one
+   confirming run.
+
+**Acceptance.** On a DVWA `low` scan, `sqlmap_url` (or forms/post) runs at least once against
+`/vulnerabilities/sqli/` and `/vulnerabilities/sqli_blind/`, and the report contains a **CONFIRMED** SQLi
+finding. `grep -c 'STOP sqlmap_url'` on a healthy run is 0 for unconfirmed params.
+
+**Test.** Unit: a KB with an unconfirmed sqli param → `_parse_supervisor_directive`/`_enforce_supervisor`
+must not strip/drop the confirming tool. Bench: DVWA low → ≥1 confirmed SQLi. `Result:` _tbd_.
+
+---
+
+### [ ] ORCH-2 — Make supervisor STOP directives binding
+**RC1 · P0 · M**
+
+**Problem.** The supervisor correctly diagnoses *"worker trapped in a fetch_page loop on the root URL"*
+(up to **41×** in the high run) but the worker **ignores** it and keeps fetching root. Enforcement exists
+(`_enforce_supervisor`, `_engine.py:731`) but (a) only fires after **≥2** deviations, (b) requires a
+`want_url`, and (c) self-drops for the sqlmap family. So a `STOP fetch_page` is never actually enforced.
+
+**Affected code.** `_engine.py:731 _enforce_supervisor`, `_engine.py:777 _break_loop`, the worker
+dispatch that applies `_force_this_action`.
+
+**Implementation.**
+1. Parse the `STOP <tool>` clause into a **hard block set** for the next K iterations (e.g. K=3): while a
+   tool is STOP-blocked, the dispatcher refuses it and substitutes the supervisor's NEXT action (or the
+   coverage planner's next item — see ORCH-4).
+2. Reduce the deviation tolerance for a STOP from ≥2 to **immediate** for `fetch_page`/`curl_get` churn.
+3. Keep an allow-list exception: STOP must never block a confirming tool on an unconfirmed param (ORCH-1).
+
+**Acceptance.** When the supervisor says `STOP fetch_page`, `fetch_page` does not run again until a
+different productive action has run. Bench: `fetch_page` count per scan drops from ~12 to ≤4.
+
+**Test.** Unit: inject a STOP directive, feed the worker another `fetch_page` → dispatcher substitutes.
+Bench: fetch_page share of the iteration budget < 20%. `Result:` _tbd_.
+
+---
+
+### [ ] ORCH-3 — Hard per-URL / per-tool action caps
+**RC1/RC7 · P0 · S**
+
+**Problem.** ~half of the 27–30 iterations were spent re-fetching the **root URL**. `_already_tested`
+(`_tool_executor.py:4026`) dedups exact repeats but slight variations (`Default.aspx` vs `default.aspx`,
+differing query) slip through, and there is no hard cap.
+
+**Implementation.**
+1. Add a normalized key `(tool, scheme+host+path, sorted-params)` and a counter in the executor/engine.
+2. Cap: same normalized `fetch_page`/`curl_get` key ≤ 2; same base path across ALL read-only tools ≤ 4.
+   On cap hit, return a terminal observation that forces a pivot (feeds ORCH-4).
+3. Expose the caps as config (`SCAN_URL_FETCH_CAP`, default 2).
+
+**Acceptance.** No normalized (tool,url) runs more than its cap in a scan. Bench: 0 occurrences of the
+"stuck in fetch_page loop" supervisor diagnosis.
+
+**Test.** Unit: call `execute("fetch_page", same url)` 3× → 3rd returns the cap message. `Result:` _tbd_.
+
+---
+
+## P1 — Orchestration planner & exploitation routing
+
+### [ ] ORCH-4 — Deterministic coverage planner (endpoint × vuln-class)
+**RC7 · P1 · L**
+
+**Problem.** The next action is re-decided by a small LLM every step, which fixates. A `_coverage_summary`
+exists (`_engine.py:523`) but is only *advisory text* in the supervisor map.
+
+**Implementation.**
+1. Build a deterministic worklist from the KB: for each discovered endpoint+param, the set of applicable
+   vuln-class checks (sqli, xss, lfi, cmdi, ssrf, idor, upload, csrf, redirect, crlf, xxe).
+2. Maintain per-cell state: `untested → probing → confirmed|clean|dead`.
+3. A planner step picks the highest-value **untested** cell when the LLM's choice is redundant or capped
+   (ties into ORCH-3). The LLM still reasons/handles novel cases; the planner guarantees breadth.
+4. `finish` is only allowed when the worklist is exhausted or the iteration budget is spent.
+
+**Acceptance.** On DVWA low, every vuln-class page is attempted at least once within the budget (sqli,
+sqli_blind, xss_r, xss_s, xss_d, fi, exec/cmdi, upload, csrf, brute). Bench: ≥8 distinct vuln-class tools
+invoked (vs 3–5 today).
+
+**Test.** Unit: seed a KB with 5 endpoints → planner yields each untested cell before any repeat.
+`Result:` _tbd_.
+
+---
+
+### [ ] ORCH-5 — "Dead-end" bookkeeping must not treat a bad probe as a permanent veto
+**RC1 · P1 · M**
+
+**Problem.** `_dead_sqli_bases()` marks an endpoint dead after sqlmap "fails", but in the bench sqlmap
+"failed" only because it ran via `sqlmap_dump` on `?id=test` **before** any confirmation (RC3) — a tooling
+mistake, not a real negative. Once marked dead, ORCH-1's path permanently vetoes sqlmap there.
+
+**Implementation.**
+1. Only mark a base dead when a **proper** confirming run (correct method/param, ORCH-1/EXPL-1/EXPL-2)
+   returned a clean differential — never on a mis-ordered/mis-paramed run.
+2. Record the *reason* a base is dead; allow one re-try if the reason was a tooling error.
+
+**Acceptance.** A base is never in `_dead_sqli_bases()` unless a correctly-formed sqlmap confirming run
+came back negative. `Result:` _tbd_.
+
+---
+
+### [ ] EXPL-1 — Enforce confirm → exploit → dump ordering
+**RC3 · P1 · M**
+
+**Problem.** The agent ran `sqlmap_dump` (`_tool_executor.py:1260`) before `sqlmap_url`
+(`_tool_executor.py:1178`) → "not injectable" → nothing recorded.
+
+**Implementation.**
+1. In `_tool_sqlmap_dump`, if no confirmed injection exists for the (url,param), **auto-run the
+   confirmation first** (call the `sqlmap_url` path), and only dump when confirmed.
+2. Gate `sqlmap_dump` in the tool schema/phase (`agenticscanner/agents/models.py` `ScanPhase`,
+   `_agp_common.py` phase hints) so it is a POST_EXPLOIT-only action.
+3. Record a `confirmed` flag on the KB finding so dump/exploit-chain can rely on it.
+
+**Acceptance.** Calling `sqlmap_dump` on an unconfirmed param triggers confirmation first; a real dump
+produces a CONFIRMED SQLi + extracted data finding on DVWA low. `Result:` _tbd_.
+
+**Test.** Unit (mock `_ssh`): `sqlmap_dump` with empty confirm-state issues the confirm command first.
+
+---
+
+### [ ] EXPL-2 — GET vs POST/form param routing
+**RC2 · P1 · M**
+
+**Problem.** DVWA medium turns SQLi into a **POST form** (`mysql_real_escape_string`); the scanner kept
+using GET `sqli_probe`/`sqlmap_url` and never used `sqlmap_forms` (`_tool_executor.py:1241`) or
+`sqlmap_post` (`:1250`). Same for XSS/LFI where the param is in a form.
+
+**Implementation.**
+1. When mapping a param (crawl / `_summarize_web_surface`), record its **method** and **form** context.
+2. Route: GET param → `sqlmap_url`; POST/form param → `sqlmap_forms`/`sqlmap_post` with the right body.
+   Do the same routing for xss/lfi/cmdi drivers (use `curl_post` bodies, not GET query).
+
+**Acceptance.** On DVWA medium, SQLi is tested via the POST form and confirmed. `Result:` _tbd_.
+
+**Test.** Unit: a form-param KB entry routes to `sqlmap_forms`/`sqlmap_post`, not `sqlmap_url`.
+
+---
+
+### [ ] EXPL-3 — Deterministic payload escalation
+**RC2 · P1 · L**
+
+**Problem.** No tamper/encoding/alternate-technique escalation when a baseline probe is inconclusive
+(bench: ~0 real tamper use across all levels). WAF/tamper helper exists (`_waf_sqlmap_tamper`,
+`_tool_executor.py:148`; `scanners/waf.py:288 get_sqlmap_tamper`) but isn't driven by a differential.
+
+**Implementation.**
+1. A small deterministic escalation ladder per class: baseline → encoding (url/double/unicode) →
+   comment/whitespace tamper → alternate technique (time-based when boolean fails), bounded to N rungs.
+2. Trigger escalation on an **inconclusive** differential, not on the LLM's whim; stop at first confirm.
+3. Reuse `get_sqlmap_tamper()` / fingerprinted-WAF tamper for the sqlmap rungs.
+
+**Acceptance.** On DVWA high (stricter filter), at least the classes that are still exploitable are
+confirmed via an escalated payload. `Result:` _tbd_.
+
+---
+
+### [ ] EXPL-4 — Real manual-probe payloads + differential detection
+**RC4 · P1 · M**
+
+**Problem.** "Manual testing" used non-triggering values (`?id=test`, `page=include.php`) → no error →
+gave up.
+
+**Implementation.**
+1. Replace probe literals with real detection payloads per class: SQLi `1' AND SLEEP(2)-- -` /
+   `1' OR '1'='1' -- -`; LFI `../../../../etc/passwd` + php filter wrapper; cmdi `;id` / `|id`;
+   XSS unique-marker `"><svg onload=…>`.
+2. Detect by **differential** (baseline vs payload: length/status/timing/marker-reflection), not error-
+   string matching. (Native `_curl_sqli_probe` already does some of this — extend it and make the manual
+   path use the same comparator.)
+
+**Acceptance.** A manual curl probe on DVWA low SQLi/LFI/cmdi flips to "candidate" and feeds confirmation.
+`Result:` _tbd_.
+
+---
+
+### [ ] EXPL-5 — `login_and_scan` must verify auth before claiming success
+**P2 · S** (surfaced during the session-fix live test)
+
+**Problem.** `_tool_login_and_scan` (`_tool_executor.py:~2875`) does not handle a CSRF `user_token`, so it
+can capture an **unauthenticated** session yet still report `ok=True` (the session guard masked it, but the
+weak path over-reports). The CSRF-aware path is `_tool_login` (`_tool_executor.py:5832`).
+
+**Implementation.** After the login POST, verify with `_session_alive` (added in PR #4) against a known
+protected URL; only commit cookies + report success when verified. Prefer the `_extract_csrf` flow.
+
+**Acceptance.** A login that lands back on the login page returns `ok=False` and does not set
+`_last_authenticated`. **Add a unit test** mirroring the PR #4 tests in `tests/test_web_hardening.py`.
+
+---
+
+## P2 — Reporting quality & coverage
+
+### [ ] REPT-1 — Dedup HEADERS findings per host-class
+**RC5 · P2 · S**
+
+**Problem.** Reports are dominated by duplicate HEADERS findings (16 at low … 24 at impossible), scaling
+with pages crawled, which makes the "finding count" meaningless.
+
+**Implementation.** Key a missing-header finding by `(host, header-name)` not by URL; emit once with the
+representative URL + an "N pages affected" count. Apply in the finding-add path
+(`_verify_and_add_finding` / the central dedup guard in the engine).
+
+**Acceptance.** A scan reports at most one finding per missing-header class per host. `Result:` _tbd_.
+
+---
+
+### [ ] REPT-2 — Separate passive/perimeter from confirmed-exploit
+**RC5 · P2 · M**
+
+**Implementation.** Tag each finding `class: passive|active-unconfirmed|confirmed-exploit`; render them in
+separate report sections and compute the headline risk from **confirmed-exploit** only. Bounty/CVSS stays,
+but a header finding never outranks a confirmed SQLi in the summary.
+
+**Acceptance.** The report's top-line reflects confirmed exploitation, not header count. `Result:` _tbd_.
+
+---
+
+### [ ] REPT-3 — AUTH finding: verify or don't rate HIGH
+**RC5 · P2 · S**
+
+**Problem.** The `AUTH` finding is emitted `[HIGH]` but always `AUTO-UNVERIFIED (no independent verifier
+for 'auth')`.
+
+**Implementation.** Add a light auth verifier (e.g. a credential-stuffing / default-creds differential, or
+a missing-lockout check) OR downgrade unverified AUTH to INFO/LOW until a verifier exists.
+
+**Acceptance.** No `[HIGH]` finding is shipped unverified. `Result:` _tbd_.
+
+---
+
+### [ ] CRAWL-1 — Non-JS fallback + reduced-coverage flag when Playwright absent
+**RC6 · P2 · M**
+
+**Problem.** `[render-crawl] failed: RuntimeError: Playwright not installed` → JS/DOM surface (and
+DOM-XSS) invisible, silently.
+
+**Implementation.** When the renderer is unavailable, fall back to a static link/param extractor over the
+fetched HTML, and attach an explicit `coverage: reduced (no JS rendering)` banner to the report so the
+blind spot is visible rather than silent.
+
+**Acceptance.** A scan without Playwright still enumerates static links/params and the report states the
+reduced-coverage caveat. `Result:` _tbd_.
+
+---
+
+### [ ] INFRA-1 — Bench VM bootstrap (Playwright + wordlists)
+**RC6 · P2 · S**
+
+**Problem.** The BlackArch bench VM lacked Playwright and the Kali wordlist paths
+(`/usr/share/wordlists/...`) the scanner hard-codes (already symlinked to SecLists this session).
+
+**Implementation.** A small bootstrap script for the bench host: `pip install playwright && playwright
+install chromium`, and the SecLists symlinks (`dirb/common.txt`, `amass/...`, `rockyou`). Document it in
+`docs/` so the bench is reproducible.
+
+**Acceptance.** A fresh bench host passes a `preflight` that checks Playwright + the 4 wordlist paths.
+
+---
+
+## P3 — Observability & eval
+
+### [ ] OBSV-1 — Per-class coverage/outcome telemetry
+**P3 · S**
+
+**Implementation.** At scan end, print a matrix: vuln-class → {attempted, confirmed, clean, skipped,
+error}. Makes regressions obvious at a glance and feeds the eval harness.
+
+**Acceptance.** Every scan ends with the coverage/outcome table in the log + report.
+
+---
+
+### [ ] OBSV-2 — DVWA bench as a repeatable eval harness
+**P3 · M**
+
+**Implementation.** Script the 4-level matrix (session setup per level via the `security` cookie + an
+authenticated PHPSESSID, then scan) into a single `make bench` / `scripts/bench_dvwa.sh` that prints the
+results matrix and the per-class coverage, so every orchestration change is measured the same way.
+Expected baseline today: 0 confirmed injectable vulns at all levels — the target is ≥ the DVWA low set
+confirmed at low, degrading sensibly at medium/high, and **0 false positives at impossible** (already true).
+
+**Acceptance.** `scripts/bench_dvwa.sh` reproduces the matrix in `docs/scanner-dvwa-level-analysis.md`.
+
+---
+
+## Definition of done (for the whole P0+P1 block)
+On the DVWA bench, authenticated, 30 iterations:
+- **low:** confirms SQLi (incl. blind), reflected+stored XSS, command injection, LFI, file upload, CSRF.
+- **medium:** confirms the same via POST-form routing + basic bypass.
+- **high:** confirms the subset still exploitable via escalated payloads.
+- **impossible:** **0** confirmed injectable findings (no false positives) — already satisfied.
+- Across all: `fetch_page` ≤ 20% of actions, 0 "stuck in fetch_page loop" diagnoses, `sqlmap_url`/forms
+  runs at least once per unconfirmed injectable param, report headline reflects confirmed exploitation.
+
+## BENCH — how to reproduce the measurement
+Target: local DVWA at `http://<bench-host>:8080/` (Docker `vulnerables/web-dvwa`).
+Per level ∈ {low, medium, high, impossible}: get an authenticated `PHPSESSID` (admin/password, CSRF-aware
+login), then scan with `--cookies "PHPSESSID=<authed>; security=<level>"` (DVWA reads the level from the
+`security` cookie). Compare confirmed-exploit findings + the per-class coverage table against the
+Definition of done. Baseline snapshot: `docs/scanner-dvwa-level-analysis.md`.

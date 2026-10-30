@@ -293,6 +293,11 @@ def scan(
     session_id: str = typer.Option("", "--session", "-s", help="Custom session ID"),
     cookies: str = typer.Option("", "--cookies", help="Auth cookies: 'key1=val1; key2=val2'"),
     auth_header: str = typer.Option("", "--auth-header", help="Auth header: 'Authorization: Bearer xxx'"),
+    login_url: str = typer.Option("", "--login-url", help="Login form URL — logs in (CSRF-aware) at scan start and STORES creds so the session auto-relogins if it expires mid-scan"),
+    login_user: str = typer.Option("", "--login-user", help="Username for --login-url"),
+    login_pass: str = typer.Option("", "--login-pass", help="Password for --login-url"),
+    login_user_field: str = typer.Option("username", "--login-user-field", help="Login form username field name"),
+    login_pass_field: str = typer.Option("password", "--login-pass-field", help="Login form password field name"),
     scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
     language: str = typer.Option("", "--language", "--lang", help="Report language: tr, en, de, fr, es, ja, zh"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip authorization confirmation"),
@@ -475,7 +480,27 @@ def scan(
             engine._auth_headers[k.strip()] = v.strip()
             engine.executor._auth_headers[k.strip()] = v.strip()
             console.print(f"[cyan]Auth header set: {k.strip()}[/cyan]")
-    
+
+    # Credential login: establish the session AND store creds so the session guard can transparently
+    # RE-LOGIN if the app expires/drops the session mid-scan (the --cookies-only path cannot — a stale
+    # cookie just dies). CSRF-aware via the executor's _tool_login.
+    if login_url and login_user:
+        try:
+            ok, msg = engine.executor._tool_login({
+                "url": login_url, "username": login_user, "password": login_pass,
+                "user_field": login_user_field, "pass_field": login_pass_field,
+                # recrawl=true: map the AUTHENTICATED surface right after login so the post-login
+                # vuln endpoints (the app's menu → e.g. /vulnerabilities/*) enter the KB and the
+                # coverage planner (ORCH-4) actually has them as targets. Without this the planner
+                # only ever sees the pre-login surface (login.php) and never the real vulns.
+                "recrawl": "true",
+            })
+            engine._auth_cookies.update(getattr(engine.executor, "_auth_cookies", {}) or {})
+            console.print(f"[cyan]Login {'OK' if ok else 'FAILED'} @ {login_url} "
+                          f"(creds stored for auto-relogin): {msg[:120]}[/cyan]")
+        except Exception as e:
+            console.print(f"[yellow]Login step error: {e}[/yellow]")
+
     # C10: Extra scope targets
     if scope and engine._scope:
         extra = [s.strip() for s in scope.split(",") if s.strip()]
