@@ -52,6 +52,16 @@
   with cookies, the smoke-tested path) after login and feed its forms/links into the KB so the ORCH-4
   planner gets the vuln cells. Mechanism done; wiring/timing is the last step. 224 tests green.
 
+- **2026-10-31 (wiring) — render-crawl → KB ingest PROVEN standalone; in-scan firing is the last detail.**
+  `_ingest_render_crawl_forms` (authenticated ModernWebScanner) run standalone with a valid session
+  **adds 34 KB params including `/vulnerabilities/sqli/?id=1` + `?Submit=1`, sqli_blind, exec(ip),
+  csrf, brute** — exactly the cells the ORCH-4 planner needs. Wired into `_post_auth_recrawl`, but the
+  same call returned **0** inside the live `--login` scan (browser launch/session/timing in the CLI
+  login path — needs added logging to pin). So: every component is proven (authed render-crawl → KB →
+  planner → companion sqlmap); the only open item is making the ingest actually fire in-scan. Next:
+  add crawl-result logging to `_ingest_render_crawl_forms`, confirm the CLI `--login` session is
+  menu-authenticated at ingest time, re-bench.
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |

@@ -4293,9 +4293,14 @@ class ToolExecutor:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 spa = pool.submit(asyncio.run, _go()).result(timeout=150)
         except Exception as e:
-            logger.debug(f"[render-crawl ingest] {e}")
+            logger.warning(f"[render-crawl ingest] crawl failed ({type(e).__name__}: {str(e)[:80]}) — "
+                           f"cookies={'set' if _ck else 'NONE'}")
             return 0
 
+        _pages = spa.get("pages") or []
+        _nforms = sum(len(p.get("forms") or []) for p in _pages)
+        logger.info(f"[render-crawl ingest] authed crawl of {base}: {len(_pages)} page(s), {_nforms} form(s), "
+                    f"cookies={'set' if _ck else 'NONE'}")
         _SKIP = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__requestverificationtoken",
                  "authenticity_token", "csrf_token", "csrfmiddlewaretoken", "_token", "xsrf"}
         added = 0
