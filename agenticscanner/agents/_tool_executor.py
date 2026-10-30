@@ -4254,6 +4254,69 @@ class ToolExecutor:
         extra = self._render_crawl_to_extra(page, spa, headers, raw_api_calls=raw)
         return extra, f"render-crawl: {len(extra)} dynamic endpoint(s)/form(s) discovered"
 
+    def _ingest_render_crawl_forms(self, base: str, max_pages: int = 18) -> int:
+        """CRAWL-1 wiring: run the AUTHENTICATED deep render-crawl (the proven path — it reaches the
+        full post-login menu) and fold every discovered form's fields into the KB as testable params,
+        so the ORCH-4 coverage planner gets real vuln cells (/vulnerabilities/sqli/?id=1 …). The
+        curl-based crawler misses the post-login menu here; the headless browser following the rendered
+        links does not. Returns the number of param entries added. Best-effort, never raises."""
+        if ModernWebScanner is None or not base:
+            return 0
+        eng = getattr(self, "_engine_ref", None)
+        if not eng or not hasattr(eng, "kb"):
+            return 0
+        try:
+            import asyncio, concurrent.futures
+            _ck = dict(self._auth_cookies or {})
+            _hd = dict(self._auth_headers or {})
+            sc = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+
+            async def _go():
+                try:
+                    await sc.scan_page(base)
+                except Exception:
+                    pass
+                spa = {}
+                try:
+                    spa = await sc.crawl_spa(base, max_pages=max_pages)
+                except Exception:
+                    spa = {}
+                try:
+                    if sc._browser:
+                        await sc._browser.close()
+                    if sc._playwright:
+                        await sc._playwright.stop()
+                except Exception:
+                    pass
+                return spa
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                spa = pool.submit(asyncio.run, _go()).result(timeout=150)
+        except Exception as e:
+            logger.debug(f"[render-crawl ingest] {e}")
+            return 0
+
+        _SKIP = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__requestverificationtoken",
+                 "authenticity_token", "csrf_token", "csrfmiddlewaretoken", "_token", "xsrf"}
+        added = 0
+        for p in (spa.get("pages") or []):
+            purl = p.get("url") or ""
+            if purl and purl not in eng.kb.urls_discovered:
+                eng.kb.urls_discovered.append(purl)
+            for f in (p.get("forms") or []):
+                action = (f.get("action") or purl).split("#")[0]
+                method = (f.get("method") or "GET").upper()
+                for inp in (f.get("inputs") or []):
+                    nm = inp.get("name")
+                    if not nm or nm.lower() in _SKIP:
+                        continue
+                    pe = (f"{action.split('?')[0]}?{nm}=1" if method == "GET"
+                          else f"POST {action} -> {nm}")
+                    if pe not in eng.kb.parameters_found:
+                        eng.kb.parameters_found.append(pe)
+                        added += 1
+        return added
+
     def _browser_preflight(self, url: str) -> Optional[str]:
         """Return an actionable message if the browser (local Playwright) cannot be
         used for ``url``, else None. Routes the agent to the Kali-based curl tools
@@ -6047,9 +6110,17 @@ class ToolExecutor:
             if not base:
                 return ""
             ok, out = self._tool_crawl_and_extract_params({"url": base, "max_pages": max_pages})
-            if ok and out:
-                first = out.splitlines()[0] if out else ""
-                return f"\n[authed re-crawl] {first} Authenticated params are now in the KB — test them."
+            first = out.splitlines()[0] if (ok and out) else ""
+            # CRAWL-1: the curl crawler can miss the JS/post-login menu; also run the proven
+            # AUTHENTICATED deep render-crawl (headless browser) and fold its forms into the KB.
+            rc_added = 0
+            try:
+                rc_added = self._ingest_render_crawl_forms(base, max_pages=max(max_pages, 18))
+            except Exception as _re:
+                logger.debug(f"[post-auth render-crawl] {_re}")
+            if first or rc_added:
+                return (f"\n[authed re-crawl] {first} render-crawl added {rc_added} authenticated "
+                        f"form-param(s) to the KB — test them.")
         except Exception as _e:
             logger.debug(f"[post-auth recrawl] {_e}")
         return ""
