@@ -209,3 +209,32 @@ def test_planner_skips_confirmed_sqli_base():
     tool, args, key = e._planner_next_action()
     # sqli cell skipped (already confirmed) -> first cell offered is xss
     assert key is None or key[2] != "sqli"
+
+
+# ─────────────── ORCH-4 scope filtering (out-of-scope never driven) ───────────────
+
+def test_cell_in_scope_filters_foreign_host_when_target_set():
+    e = _engine()
+    e.target = "http://192.168.190.131:8080/"
+    assert e._cell_in_scope("http://192.168.190.131:8080/vulnerabilities/sqli/?id=1") is True
+    assert e._cell_in_scope("https://www.youtube.com/watch?v=1") is False
+    assert e._cell_in_scope("http://www.irongeek.com/i.php?page=1") is False
+
+
+def test_cell_in_scope_allows_when_unconfigured():
+    e = _engine()  # no target, no scope
+    assert e._cell_in_scope("http://t/x?id=1") is True
+
+
+def test_coverage_worklist_drops_out_of_scope_params():
+    e = _engine()
+    e.target = "http://192.168.190.131:8080/"
+    e.kb.parameters_found = [
+        "http://192.168.190.131:8080/vulnerabilities/sqli/?id=1",
+        "https://www.youtube.com/watch?v=1",
+        "http://www.irongeek.com/i.php?page=1",
+    ]
+    cells = e._coverage_worklist()
+    hosts = {c[2][0] for c in cells}
+    assert any("192.168.190.131" in h for h in hosts)
+    assert not any("youtube" in h or "irongeek" in h for h in hosts)
