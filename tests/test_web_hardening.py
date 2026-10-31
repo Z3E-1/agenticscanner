@@ -1338,3 +1338,28 @@ def test_login_and_scan_commits_and_stores_creds_on_success():
     assert ok is True
     assert ex._auth_cookies["PHPSESSID"] == "AUTHED"
     assert ex._auth_login.get("username") == "admin"  # creds stored for later re-login
+
+
+# ─────────────── REPT-1: per-host dedup of perimeter (headers/info) findings ───────────────
+
+def _hdr_finding(url):
+    return Finding(id="F", severity="low", category="headers",
+                   title=f"HEADERS - {url}", description="missing security headers",
+                   evidence="", url=url, tool_used="web_audit")
+
+
+def test_headers_findings_collapse_to_one_per_host():
+    eng = _real_engine()
+    assert eng._verify_and_add_finding(_hdr_finding("http://t/a"), "web_audit", {}, "") is True   # kept
+    assert eng._verify_and_add_finding(_hdr_finding("http://t/b"), "web_audit", {}, "") is False  # merged
+    assert eng._verify_and_add_finding(_hdr_finding("http://t/c"), "web_audit", {}, "") is False  # merged
+    hdr = [f for f in eng.kb.findings if (f.category or "") == "headers"]
+    assert len(hdr) == 1
+    assert "(3 pages)" in hdr[0].title
+
+
+def test_headers_findings_separate_per_host():
+    eng = _real_engine()
+    eng._verify_and_add_finding(_hdr_finding("http://t/a"), "web_audit", {}, "")
+    assert eng._verify_and_add_finding(_hdr_finding("http://other/x"), "web_audit", {}, "") is True
+    assert len([f for f in eng.kb.findings if (f.category or "") == "headers"]) == 2

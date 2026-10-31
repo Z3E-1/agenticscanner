@@ -1616,6 +1616,31 @@ ITER: {self.iteration}/{self.max_iterations}
                            for f in self.kb.findings):
                 logger.info(f"[dedup] merged {_cat} on {_ep} (already recorded)")
                 return False
+        # (3b) REPT-1: missing-security-header / generic info-disclosure / CSP findings are a
+        #      SITE-WIDE property, not a per-page bug. Keep ONE per (category, host) and bump an
+        #      "(N pages)" count on the representative finding instead of emitting a near-identical
+        #      row for every crawled URL (the report used to carry 16–24 duplicate HEADERS rows,
+        #      drowning the real confirmed-exploit findings).
+        if _cat in ("headers", "info_disclosure", "csp"):
+            try:
+                _host = urlparse(finding.url or "").netloc
+            except Exception:
+                _host = ""
+            for f in self.kb.findings:
+                if (f.category or "").lower() != _cat:
+                    continue
+                try:
+                    if urlparse(f.url or "").netloc != _host:
+                        continue
+                except Exception:
+                    continue
+                # Count lives in the title suffix so it is robust even if Finding uses __slots__.
+                _m = re.search(r"\((\d+) pages?\)\s*$", f.title or "")
+                _n = (int(_m.group(1)) if _m else 1) + 1
+                _base = re.sub(r"\s*\(\d+ pages?\)\s*$", "", f.title or "")
+                f.title = f"{_base} ({_n} pages)"
+                logger.info(f"[dedup REPT-1] merged {_cat} on host {_host or '?'} → {_n} pages")
+                return False
 
         # #1: attach a concrete, reproducible PoC to every finding we keep.
         try:
