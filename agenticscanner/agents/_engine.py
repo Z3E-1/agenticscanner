@@ -945,21 +945,53 @@ class AgenticPentestEngine(ExploitationMixin):
             parts.append(f"{f}={self._companion_value(f)}")
         return f"{base.split('?')[0]}?" + "&".join(parts)
 
+    def _cell_in_scope(self, url: str) -> bool:
+        """The planner must NEVER drive a tool at an out-of-scope host. A rendered/linked page pulls in
+        third-party URLs (youtube, irongeek, CDNs) that leak into the KB via several extraction paths;
+        this is the single gate that keeps the coverage planner on the authorized target regardless of
+        how a param got into the KB."""
+        try:
+            import urllib.parse as _up
+            host = _up.urlparse(url).netloc
+            if not host:
+                return True
+            tgt = str(getattr(self, "target", "") or "")
+            thost = _up.urlparse(tgt if tgt.startswith("http") else "http://" + tgt).netloc
+            if thost and host == thost:
+                return True
+            sc = getattr(self, "_scope", None)
+            if sc is not None:
+                try:
+                    return bool(sc.is_in_scope(url))
+                except Exception:
+                    return False
+            # Neither a target host nor a scope manager is configured → cannot determine scope, so
+            # don't filter (unconfigured/test use). A real scan always has a target, so a differing
+            # host with no scope manager is treated as out-of-scope above.
+            return not thost
+        except Exception:
+            return False
+
     def _coverage_worklist(self) -> list:
         """Deterministic (tool, args, cov_key) cells over the discovered REAL params × vuln-class.
-        GET params → sqlmap_url/xss_test (+lfi/cmdi by name); POST form params → sqlmap_forms."""
+        GET params → sqlmap_url/xss_test (+lfi/cmdi by name); POST form params → sqlmap_forms.
+        Out-of-scope params are dropped (the planner never attacks a third-party host)."""
         cells = []
         seen_get: set = set()
         for p in list(getattr(self.kb, "parameters_found", [])):
             # POST form param -> sqlmap_forms on the action URL
             if p.startswith("POST ") and "->" in p:
                 action_url = p[5:].split(" -> ")[0].strip()
+                if not self._cell_in_scope(action_url):
+                    continue
                 key = (self._norm_base(action_url), "", "sqli-form")
                 cells.append(("sqlmap_forms", {"target": action_url}, key))
                 continue
             if "?" not in p:
                 continue
             base, _, q = p.partition("?")
+            if not self._cell_in_scope(base):
+                continue
             nm = q.split("=")[0]
             if not nm or nm.lower() in self._BENIGN_TARGET_PARAMS:
                 continue
