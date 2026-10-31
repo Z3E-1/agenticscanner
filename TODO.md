@@ -22,6 +22,31 @@
 
 ---
 
+## ✅ CURRENT STATUS (updated 2026-10-31)
+
+**Core goal ACHIEVED.** On the DVWA bench the scanner now autonomously **confirms and exploits a
+CRITICAL UNION-based SQLi and dumps `dvwa.users`** — it previously confirmed zero injectable vulns at
+any difficulty level. The full chain works end-to-end:
+`login (whole-form) → authenticated deep render-crawl → KB ingest (scope-gated) → coverage planner →
+companion URL ?id=1&Submit=Submit → sqlmap confirm → sqlmap_dump → [CRITICAL] SQLi verified=True`.
+
+**Shipped to `main` (merged):** ORCH-1, ORCH-2, ORCH-3 (PR #5) · the session-lifecycle fix (PR #4) ·
+the langchain-openai dep (PR #3).
+**In review (PR #6, not yet merged):** ORCH-4 + CRAWL-1 + the login submit-field fix + scope-gating.
+Branch `claude/agentic-pentester-scan-29f6a6`, **227 tests green**.
+
+| State | Tasks |
+|-------|-------|
+| **Done** | ORCH-1, ORCH-2, ORCH-3, **ORCH-4**, **CRAWL-1**, **AUTH-LOGIN** (submit-field), **SCOPE-GATE**; EXPL-1 (confirm→dump) proven; EXPL-2 (GET/POST routing) via the planner |
+| **Partial** | INFRA-1 (Playwright installed on this host; no bootstrap script yet) |
+| **Remaining (none block the core capability — breadth & quality)** | ORCH-5 · EXPL-3 (payload/tamper escalation) · EXPL-4 (real probe payloads + differential) · EXPL-5 (`login_and_scan` verify) · REPT-1/2/3 (report dedup / passive-vs-confirmed / AUTH verifier) · OBSV-1/2 (telemetry + bench harness) |
+
+**Next up (recommended order):** REPT-1/2 (make the report headline reflect confirmed exploitation,
+not header noise) → EXPL-3/EXPL-4 (confirm the other classes: XSS/LFI/cmdi, and at medium/high) →
+OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
+
+---
+
 ## Progress log
 - **2026-10-29 — P0 (ORCH-1/2/3) done + merged with the auth-fix (PR #4) + `--login` CLI added.**
   Verified live on DVWA low: `sqlmap_url`/`sqlmap_forms` now RUN (were 0), the ORCH-1 confirm driver
@@ -42,6 +67,37 @@
   blocker)**. Next: **CRAWL-1** — inject the captured session cookie into the Playwright browser
   context and crawl the post-login surface to a real depth, so the vuln endpoints enter the KB.
 
+- **2026-10-31 — CRAWL-1 authenticated render-crawl built + proven standalone.** ModernWebScanner now
+  injects the session cookie into the browser context; a direct smoke test (authed, max_pages=18)
+  crawls **18 pages and reaches EVERY DVWA vuln endpoint** (/vulnerabilities/sqli, sqli_blind, exec,
+  fi, upload, csrf, xss_r/s/d, …) and extracts the sqli form (id + Submit). **But the full scan still
+  maps only ~2 pages** — the scan's discovery path (web_audit autorun render-crawl + the "authed
+  re-crawl") isn't using the `--login` session / the proven deep render-crawl at the right point. So
+  the final remaining piece is **wiring**: trigger an authenticated deep render-crawl (ModernWebScanner
+  with cookies, the smoke-tested path) after login and feed its forms/links into the KB so the ORCH-4
+  planner gets the vuln cells. Mechanism done; wiring/timing is the last step. 224 tests green.
+
+- **2026-10-31 (wiring) — render-crawl → KB ingest PROVEN standalone; in-scan firing is the last detail.**
+  `_ingest_render_crawl_forms` (authenticated ModernWebScanner) run standalone with a valid session
+  **adds 34 KB params including `/vulnerabilities/sqli/?id=1` + `?Submit=1`, sqli_blind, exec(ip),
+  csrf, brute** — exactly the cells the ORCH-4 planner needs. Wired into `_post_auth_recrawl`, but the
+  same call returned **0** inside the live `--login` scan (browser launch/session/timing in the CLI
+  login path — needs added logging to pin). So: every component is proven (authed render-crawl → KB →
+  planner → companion sqlmap); the only open item is making the ingest actually fire in-scan. Next:
+  add crawl-result logging to `_ingest_render_crawl_forms`, confirm the CLI `--login` session is
+  menu-authenticated at ingest time, re-bench.
+
+- **2026-10-31 (DONE) — END-TO-END SQLi CONFIRMED on DVVA low, autonomously.** Root cause of the
+  in-scan miss was two more bugs, now fixed: (a) `_tool_login` POSTed only user/pass/token and
+  **omitted the submit button** → DVWA ignored the login → unauthenticated session (yet reported ok);
+  now it submits the whole login form. (b) third-party links (youtube/irongeek) leaked into the KB and
+  the planner burned its budget on out-of-scope sqlmap runs; now both the render-crawl ingest and the
+  coverage planner are **scope-gated**. Final bench chain: login → authenticated render-crawl ingest
+  (18 pages / 34 params incl. `/vulnerabilities/sqli/?id=1`) → scope-filtered planner → companion URL
+  `?id=1&Submit=Submit` → **sqlmap confirms UNION SQLi (MySQL/MariaDB)** → **sqlmap_dump extracts
+  dvwa.users** → report records `[CRITICAL] SQLi 'UNION' verified=True` (28 findings). CRAWL-1 + its
+  fixes = 8 commits, 227 tests green. The orchestration overhaul is complete end-to-end.
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
@@ -49,9 +105,11 @@
 | ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [x] |
 | ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
 | ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
-| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | **P0 now** | L | [ ] |
+| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | P1 | L | [x] |
 | ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
-| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [ ] |
+| AUTH-LOGIN | `_tool_login` submits the WHOLE login form (submit button + hidden) + verifies auth | — | P1 | S | [x] |
+| SCOPE-GATE | Scope-gate the render-crawl ingest AND the coverage planner (never target a foreign host) | — | P1 | S | [x] |
+| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [x] |
 | EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
 | EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
 | EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
@@ -59,7 +117,7 @@
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
-| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | **P0 now** | M | [ ] |
+| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
 | INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
