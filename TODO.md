@@ -80,7 +80,7 @@
 | ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [x] |
 | ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
 | ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
-| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | **P0 now** | L | [ ] |
+| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | P1 | L | [x] |
 | ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
 | EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [ ] |
 | EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
@@ -90,7 +90,7 @@
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
-| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | **P0 now** | M | [ ] |
+| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
 | INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
