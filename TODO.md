@@ -62,6 +62,17 @@
   add crawl-result logging to `_ingest_render_crawl_forms`, confirm the CLI `--login` session is
   menu-authenticated at ingest time, re-bench.
 
+- **2026-10-31 (DONE) — END-TO-END SQLi CONFIRMED on DVVA low, autonomously.** Root cause of the
+  in-scan miss was two more bugs, now fixed: (a) `_tool_login` POSTed only user/pass/token and
+  **omitted the submit button** → DVWA ignored the login → unauthenticated session (yet reported ok);
+  now it submits the whole login form. (b) third-party links (youtube/irongeek) leaked into the KB and
+  the planner burned its budget on out-of-scope sqlmap runs; now both the render-crawl ingest and the
+  coverage planner are **scope-gated**. Final bench chain: login → authenticated render-crawl ingest
+  (18 pages / 34 params incl. `/vulnerabilities/sqli/?id=1`) → scope-filtered planner → companion URL
+  `?id=1&Submit=Submit` → **sqlmap confirms UNION SQLi (MySQL/MariaDB)** → **sqlmap_dump extracts
+  dvwa.users** → report records `[CRITICAL] SQLi 'UNION' verified=True` (28 findings). CRAWL-1 + its
+  fixes = 8 commits, 227 tests green. The orchestration overhaul is complete end-to-end.
+
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
