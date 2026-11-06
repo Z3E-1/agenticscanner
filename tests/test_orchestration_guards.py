@@ -103,7 +103,8 @@ def test_stop_block_never_blocks_unconfirmed_confirming_tool():
 def test_stop_block_does_block_confirming_tool_once_confirmed():
     e = _engine(iteration=5)
     e._stop_blocked = {"sqlmap_url": 7}
-    e._confirmed_inj_bases = {"http://t/vulnerabilities/sqli"}
+    args = {"url": "http://t/vulnerabilities/sqli/?id=1"}
+    e._note_tool_outcome("sqlmap_url", True, "Parameter: id (GET)", args)
     assert "BLOCKED" in e._stop_block_message("sqlmap_url", {"url": "http://t/vulnerabilities/sqli/?id=1"})
 
 
@@ -112,7 +113,7 @@ def test_stop_block_does_block_confirming_tool_once_confirmed():
 def test_is_confirm_protected():
     e = _engine()
     assert e._is_confirm_protected("sqlmap_url", {"url": "http://t/?id=1"}) is True
-    e._confirmed_inj_bases = {"http://t"}
+    e._note_tool_outcome("sqlmap_url", True, "Parameter: id (GET)", {"url": "http://t/?id=1"})
     assert e._is_confirm_protected("sqlmap_url", {"url": "http://t/?id=1"}) is False
     assert e._is_confirm_protected("fetch_page", {"url": "http://t/?id=1"}) is False
 
@@ -191,6 +192,60 @@ def test_coverage_worklist_post_form_param():
     assert ("sqlmap_forms", "sqli-form") in {(c[0], c[2][2]) for c in cells}
 
 
+def test_planner_adds_transport_and_template_classes():
+    e = _engine()
+    e.kb.parameters_found = ["http://t/preview?url=1"]
+    categories = {c[2][2] for c in e._coverage_worklist()}
+    assert {"sqli", "xss", "ssti", "nosqli", "crlf", "ssrf", "redirect"} <= categories
+
+
+def test_post_command_cell_retains_companions_and_deduplicates_form():
+    e = _engine()
+    e.kb.parameters_found = ["POST http://t/exec -> ip", "POST http://t/exec -> Submit"]
+    cells = e._coverage_worklist()
+    assert sum(c[0] == "sqlmap_forms" for c in cells) == 1
+    command = next(c for c in cells if c[0] == "cmdi_test")
+    assert command[1] == {"url": "http://t/exec", "param": "ip",
+                           "method": "POST", "data": "Submit=Submit"}
+
+
+def test_post_extension_does_not_schedule_foreign_hosts():
+    e = _engine()
+    e.target = "http://t/"
+    e.kb.parameters_found = ["POST http://foreign/exec -> ip"]
+    assert e._coverage_worklist() == []
+
+
+def test_post_command_uses_captured_values_including_csrf():
+    from urllib.parse import parse_qs
+    e = _engine()
+    e.kb.parameters_found = ["POST http://t/exec -> ip"]
+    e._coverage_forms = {("POST", "http://t/exec"): {
+        "ip": "127.0.0.1", "csrf_token": "a+b&c", "Submit": "Run", "optional": ""}}
+    args = next(c[1] for c in e._coverage_worklist() if c[0] == "cmdi_test")
+    assert parse_qs(args["data"], keep_blank_values=True) == {
+        "csrf_token": ["a+b&c"], "Submit": ["Run"], "optional": [""]}
+
+
+def test_planner_respects_same_host_scope_exclusion():
+    e = _engine()
+    e.target = "http://t/"
+    e._scope = types.SimpleNamespace(is_in_scope=lambda url: "/excluded" not in url)
+    e.kb.parameters_found = ["http://t/excluded?id=1", "POST http://t/excluded -> ip"]
+    assert not e._coverage_worklist()
+
+
+def test_post_planner_schedules_native_detectors_with_body():
+    e = _engine()
+    e.kb.parameters_found = ["POST http://t/preview -> url"]
+    e._coverage_forms = {("POST", "http://t/preview"): {"url": "https://example.org", "csrf": "token"}}
+    cells = e._coverage_worklist()
+    assert {"xss-post", "ssti-post", "nosqli-post", "crlf-post", "ssrf-post", "redirect-post"} <= {c[2][2] for c in cells}
+    for tool, args, key in cells:
+        if key[2].endswith("-post"):
+            assert args["method"] == "POST" and "csrf=token" in args["data"]
+
+
 def test_planner_prioritizes_sqli_and_skips_attempted():
     e = _engine()
     e.kb.parameters_found = ["http://t/sqli/?id=1", "http://t/sqli/?Submit=1"]
@@ -202,13 +257,27 @@ def test_planner_prioritizes_sqli_and_skips_attempted():
     assert key2[2] == "xss"
 
 
-def test_planner_skips_confirmed_sqli_base():
+def test_planner_skips_only_the_confirmed_sqli_input():
     e = _engine()
     e.kb.parameters_found = ["http://t/sqli/?id=1"]
-    e._confirmed_inj_bases = {e._norm_base("http://t/sqli/")}
+    e._note_tool_outcome("sqlmap_url", True, "Parameter: id (GET)", {"url": "http://t/sqli/?id=1"})
     tool, args, key = e._planner_next_action()
     # sqli cell skipped (already confirmed) -> first cell offered is xss
     assert key is None or key[2] != "sqli"
+
+
+def test_failed_dump_and_timeout_do_not_veto_other_sqli_inputs():
+    e = _engine()
+    args = {"url": "http://t/sqli?id=1", "param": "id"}
+    clean = "all tested parameters do not appear to be injectable"
+    e._note_tool_outcome("sqlmap_dump", False, clean, args)
+    e._note_tool_outcome("sqlmap_url", False, f"connection timed out\n{clean}", args)
+    assert e._dead_sqli_bases() == set()
+    e._note_tool_outcome("sqlmap_url", False, clean, args)
+    assert e._dead_sqli_bases() == {"http://t/sqli"}
+    assert not e._is_confirm_protected("sqlmap_url", args)
+    assert e._is_confirm_protected("sqlmap_url", {"url": "http://t/sqli?sort=1", "param": "sort"})
+    assert e._is_confirm_protected("sqlmap_post", {**args, "data": "id=1"})
 
 
 # ─────────────── ORCH-4 scope filtering (out-of-scope never driven) ───────────────

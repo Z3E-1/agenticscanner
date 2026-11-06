@@ -493,32 +493,31 @@ class AgenticPentestEngine(ExploitationMixin):
             except Exception:
                 pass
 
-    def _dead_sqli_bases(self) -> set:
-        """Endpoints where SQLi is ALREADY confirmed+recorded AND sqlmap has been tried >=2x without
-        escalating — re-ordering sqlmap/sqli there is pure loop fuel (the brokencrystals death-loop:
-        17/23 iters re-running sqlmap on /api/config?awsBucket=1 that web_audit had already VERIFIED).
-        Used to stop BOTH the supervisor re-fixating and _enforce_supervisor force-dragging back."""
+    def _sqlmap_cell(self, action: str, args: dict):
+        """Resolve a targeted confirmation without guessing between multiple fields."""
+        from urllib.parse import parse_qsl, urlsplit
+        if action not in ("sqlmap_url", "sqlmap_post"):
+            return None
+        url = str(args.get("url") or args.get("target") or "")
         try:
-            sqli_bases = {(getattr(f, "url", "") or "").split("?")[0].rstrip("/").lower()
-                          for f in getattr(self.kb, "findings", [])
-                          if (getattr(f, "category", "") or "").lower() in ("sqli", "sql_injection", "nosql_injection")}
-            sqli_bases.discard("")
-            attempts: dict = {}
-            # Count sqlmap/sqli attempts from BOTH lists — a "not injectable" sqlmap run returns
-            # success=False and is recorded in failed_actions, NOT actions_taken, so the failed runs
-            # (the very signal of a dead end) would be invisible if we only read actions_taken.
-            for a in (list(getattr(self.kb, "actions_taken", []))
-                      + list(getattr(self.kb, "failed_actions", []))):
-                if a.get("tool", "") in ("sqlmap_url", "sqlmap_dump", "sqli_probe"):
-                    args = a.get("args") or {}
-                    u = args.get("url", "") if isinstance(args, dict) else str(args)
-                    m = re.search(r"https?://[^\s'\"]+", u)
-                    b = (m.group(0) if m else u).split("?")[0].rstrip("/").lower()
-                    if b.startswith("http"):
-                        attempts[b] = attempts.get(b, 0) + 1
-            return {b for b in sqli_bases if attempts.get(b, 0) >= 2}
-        except Exception:
-            return set()
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        method = "POST" if action == "sqlmap_post" else "GET"
+        body = str(args.get("data") or "") if method == "POST" else parsed.query
+        names = {name for name, _ in parse_qsl(body, keep_blank_values=True)}
+        param = str(args.get("param") or "")
+        if not param and len(names) == 1:
+            param = next(iter(names))
+        if param not in names:
+            return None
+        return method, url, param, body
+
+    def _dead_sqli_bases(self) -> set:
+        """Endpoints with an explicitly negative confirmation, for advisory display."""
+        return {self._norm_base(cell[1]) for cell in getattr(self, "_negative_sqlmap_cells", {})}
 
     def _coverage_summary(self) -> str:
         """What has and — crucially — has NOT been tried. Surfaces the tunnel-vision the user called
@@ -574,15 +573,12 @@ class AgenticPentestEngine(ExploitationMixin):
                     f"\n*** ALERT: the worker is STUCK IN A LOOP — it called '{top}' {n} times in the "
                     f"last {len(tools)} actions and is NOT progressing. Your #1 job is to BREAK the loop: "
                     f"tell it to STOP '{top}' and run the exact next concrete action.")
-        # DEAD ENDS: endpoints whose SQLi is confirmed+recorded and sqlmap can't escalate — telling the
-        # worker to re-exploit them is exactly what created the death-loop. Surface them so the
-        # supervisor pivots instead of re-ordering sqlmap forever.
         dead = self._dead_sqli_bases()
         dead_str = ""
         if dead:
-            dead_str = ("\n*** CONFIRMED & EXHAUSTED (SQLi/NoSQLi already PROVEN + recorded, sqlmap cannot "
-                        "escalate — do NOT order sqlmap/sqli/xss on these again; PIVOT to SSRF / XXE / path "
-                        "traversal / file upload / auth-JWT, or a NEW endpoint): " + ", ".join(sorted(dead)))
+            dead_str = ("\n*** SQLi checks returned negative for specific tested inputs on: "
+                        + ", ".join(sorted(dead)) + ". Other inputs and vulnerability classes remain eligible.")
+
         # COVERAGE (what has NOT been tried — the tunnel-vision the user flagged) + RETROSPECTIVE
         # (recent thought→action→result, so the supervisor reasons about WHY it stalled, not just that
         # a tool repeated). This is the "geri dönük analiz" — richer input = smarter course-correction.
@@ -763,19 +759,10 @@ class AgenticPentestEngine(ExploitationMixin):
             return action, action_input
         self._supervisor_deviation = getattr(self, "_supervisor_deviation", 0) + 1
         if self._supervisor_deviation >= 2 and want_url:
-            # NEVER force sqlmap/sqli/xss back onto an endpoint whose injection is already confirmed and
-            # where sqlmap has repeatedly failed — that IS the death-loop. Drop the directive and steer
-            # the worker to pivot instead of enforcing another wasted run.
-            if want_tool in ("sqlmap_url", "sqlmap_dump", "sqli_probe", "xss_test") and \
-                    base(want_url) in self._dead_sqli_bases():
-                logger.info(f"[Supervisor] dropped dead-end directive {want_tool} {want_url} (confirmed+exhausted)")
+            cell = self._sqlmap_cell(want_tool, {"url": want_url, "param": d.get("param")})
+            if cell in getattr(self, "_negative_sqlmap_cells", {}):
                 self._supervisor_directive = None
                 self._supervisor_deviation = 0
-                self._operator_guidance.append(
-                    f"[ANTI-LOOP] Injection on {base(want_url)} is CONFIRMED and sqlmap cannot escalate it — "
-                    f"do NOT re-run sqlmap/sqli/xss there. Pivot to a DIFFERENT vuln class "
-                    f"(SSRF / XXE / path traversal / file upload / auth-JWT) or a new endpoint.")
-                self._operator_guidance = self._operator_guidance[-8:]
                 return action, action_input
             # Provide BOTH url and target — some tools read 'target' (nuclei/nikto/gobuster),
             # others 'url' (sqlmap/xss/fetch_page). The old code only set 'url', so a forced
@@ -812,8 +799,11 @@ class AgenticPentestEngine(ExploitationMixin):
         be allowed to run so the vuln can be confirmed (ORCH-1)."""
         if action not in self._CONFIRM_TOOLS:
             return False
-        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
-        return bool(base) and base not in getattr(self, "_confirmed_inj_bases", set())
+        cell = self._sqlmap_cell(action, action_input)
+        if cell is None:
+            return bool(action_input.get("url") or action_input.get("target"))
+        return (cell not in getattr(self, "_positive_sqlmap_cells", set())
+                and cell not in getattr(self, "_negative_sqlmap_cells", {}))
 
     def _readonly_cap_hit(self, action: str, action_input: dict) -> str:
         """ORCH-3: hard cap on read-only churn. fetch_page/curl_get on the SAME normalized base-path
@@ -857,12 +847,24 @@ class AgenticPentestEngine(ExploitationMixin):
         if not base:
             return
         out = output or ""
+        cell = self._sqlmap_cell(action, action_input)
         confirmed_re = re.search(
             r"is vulnerable|identified the following injection|is\s+'?\w+'?\s+injectable|"
             r"resumed the following injection point|Parameter:\s*'?\w+'?\s*\((?:GET|POST)",
             out, re.IGNORECASE)
         if action in self._CONFIRM_TOOLS and success and confirmed_re:
             s = getattr(self, "_confirmed_inj_bases", set()); s.add(base); self._confirmed_inj_bases = s
+            if cell is not None:
+                positive = getattr(self, "_positive_sqlmap_cells", set())
+                positive.add(cell)
+                self._positive_sqlmap_cells = positive
+                getattr(self, "_negative_sqlmap_cells", {}).pop(cell, None)
+        elif cell is not None and re.search(
+                r"all tested parameters do not appear to be injectable", out, re.I
+        ) and not re.search(r"timed out|connection refused|unable to connect|missing parameter|not present|blocked|skipped", out, re.I):
+            negative = getattr(self, "_negative_sqlmap_cells", {})
+            negative[cell] = "sqlmap completed without finding an injectable parameter"
+            self._negative_sqlmap_cells = negative
         # sqli_probe / web_audit flagged this base as a SQLi candidate worth a confirming run
         if re.search(r"candidate|likely .*injectab|possible SQL|differs|boolean", out, re.IGNORECASE) \
                 and base not in getattr(self, "_confirmed_inj_bases", set()):
@@ -870,9 +872,13 @@ class AgenticPentestEngine(ExploitationMixin):
         # ORCH-4: mark the coverage cell this tool just exercised so the planner doesn't re-drive it.
         _cls = {"sqlmap_url": "sqli", "sqlmap_forms": "sqli-form", "sqlmap_post": "sqli",
                 "sqli_probe": "sqli", "xss_test": "xss", "dalfox_xss": "xss",
-                "lfi_test": "lfi", "commix_test": "cmdi"}.get(action)
+                "lfi_test": "lfi", "commix_test": "cmdi", "cmdi_test": "cmdi",
+                "ssti_test": "ssti", "nosqli_test": "nosqli", "crlf_test": "crlf",
+                "ssrf_test": "ssrf", "open_redirect_test": "redirect"}.get(action)
         if _cls:
             param = str(action_input.get("param") or "")
+            if _cls != "sqli-form" and str(action_input.get("method", "GET")).upper() == "POST":
+                _cls += "-post"
             if _cls == "sqli-form":
                 self._mark_cov_attempted((base, "", "sqli-form"))
             else:
@@ -957,14 +963,14 @@ class AgenticPentestEngine(ExploitationMixin):
                 return True
             tgt = str(getattr(self, "target", "") or "")
             thost = _up.urlparse(tgt if tgt.startswith("http") else "http://" + tgt).netloc
-            if thost and host == thost:
-                return True
             sc = getattr(self, "_scope", None)
             if sc is not None:
                 try:
                     return bool(sc.is_in_scope(url))
                 except Exception:
                     return False
+            if thost and host == thost:
+                return True
             # Neither a target host nor a scope manager is configured → cannot determine scope, so
             # don't filter (unconfigured/test use). A real scan always has a target, so a differing
             # host with no scope manager is treated as out-of-scope above.
@@ -986,6 +992,40 @@ class AgenticPentestEngine(ExploitationMixin):
                     continue
                 key = (self._norm_base(action_url), "", "sqli-form")
                 cells.append(("sqlmap_forms", {"target": action_url}, key))
+                from urllib.parse import urlencode
+                param = p.split("->", 1)[1].strip()
+                from agenticscanner.agents._tool_executor import _param_is_anti_csrf
+                if not param or param.lower() in self._BENIGN_TARGET_PARAMS or _param_is_anti_csrf(param):
+                    continue
+                captured = getattr(self, "_coverage_forms", {}).get(("POST", action_url))
+                source = getattr(self, "_coverage_form_sources", {}).get(action_url)
+                source_args = {"form_source": source} if source else {}
+                companions = dict(captured or {})
+                if captured is not None:
+                    cells = [c for c in cells if c[2] != key]
+                    cells.append(("sqlmap_post", {"url": action_url, "param": param,
+                                  "method": "POST", "data": urlencode(companions), **source_args},
+                                  (self._norm_base(action_url), param, "sqli-post")))
+                if captured is None:
+                    prefix = f"POST {action_url} -> "
+                    for entry in self.kb.parameters_found:
+                        if entry.startswith(prefix):
+                            name = entry[len(prefix):].strip()
+                            companions[name] = "Submit" if name.lower() == "submit" else "1"
+                tools = [("xss_test", "xss"), ("ssti_test", "ssti"), ("crlf_test", "crlf"), ("nosqli_test", "nosqli")]
+                if param.lower() in self._LFI_PARAM_HINTS:
+                    tools.append(("lfi_test", "lfi"))
+                if param.lower() in self._CMDI_PARAM_HINTS:
+                    tools.append(("cmdi_test", "cmdi"))
+                if param.lower() in {"url", "uri", "src", "dest", "next", "redirect", "callback"}:
+                    tools.extend([("ssrf_test", "ssrf"), ("open_redirect_test", "redirect")])
+                for tool, category in tools:
+                    body = dict(companions)
+                    if tool == "cmdi_test":
+                        body.pop(param, None)
+                    cells.append((tool, {"url": action_url, "param": param, "method": "POST",
+                                  "data": urlencode(body), **source_args},
+                                  (self._norm_base(action_url), param, category + "-post")))
                 continue
             if "?" not in p:
                 continue
@@ -1003,24 +1043,36 @@ class AgenticPentestEngine(ExploitationMixin):
             url = self._build_param_url(base, nm, fields)
             cells.append(("sqlmap_url", {"url": url, "param": nm}, (nb, nm, "sqli")))
             cells.append(("xss_test", {"url": url, "param": nm}, (nb, nm, "xss")))
+            for tool, category in (("ssti_test", "ssti"), ("nosqli_test", "nosqli"),
+                                   ("crlf_test", "crlf")):
+                cells.append((tool, {"url": url, "param": nm}, (nb, nm, category)))
+            if nm.lower() in {"url", "uri", "link", "src", "dest", "destination", "redirect", "next", "return", "callback"}:
+                for tool, category in (("ssrf_test", "ssrf"), ("open_redirect_test", "redirect")):
+                    cells.append((tool, {"url": url, "param": nm}, (nb, nm, category)))
             if nm.lower() in self._LFI_PARAM_HINTS:
                 cells.append(("lfi_test", {"url": url, "param": nm}, (nb, nm, "lfi")))
             if nm.lower() in self._CMDI_PARAM_HINTS:
                 cells.append(("commix_test", {"url": url, "param": nm}, (nb, nm, "cmdi")))
-        return cells
+        # Multiple fields in one POST form share the SQLi form cell.
+        return list({cell[2]: cell for cell in cells}.values())
 
     def _planner_next_action(self):
         """ORCH-4: the next UNATTEMPTED coverage cell as (tool, args), or (None, None). sqli first,
         then xss, then lfi/cmdi (worklist order). Confirmed cells are skipped."""
         attempted = getattr(self, "_cov_attempted", set())
-        confirmed = getattr(self, "_confirmed_inj_bases", set())
         # Priority: sqli cells before xss before lfi/cmdi.
-        order = {"sqli": 0, "sqli-form": 0, "xss": 1, "lfi": 2, "cmdi": 3}
-        for tool, args, key in sorted(self._coverage_worklist(), key=lambda c: order.get(c[2][2], 9)):
+        order = {"sqli": 0, "sqli-form": 0, "xss": 1, "lfi": 2, "cmdi": 3,
+                 "ssti": 4, "nosqli": 5, "ssrf": 6, "redirect": 7, "crlf": 8}
+        from collections import Counter
+        counts = Counter(k[2].removesuffix("-post") for k in attempted)
+        def priority(cell):
+            category = cell[2][2].removesuffix("-post")
+            return counts[category], order.get(category, 9)
+        for tool, args, key in sorted(self._coverage_worklist(), key=priority):
             if key in attempted:
                 continue
-            # a GET sqli cell whose base is already confirmed adds nothing
-            if key[2] == "sqli" and key[0] in confirmed:
+            cell = self._sqlmap_cell(tool, args)
+            if cell in getattr(self, "_positive_sqlmap_cells", set()) or cell in getattr(self, "_negative_sqlmap_cells", {}):
                 continue
             return tool, args, key
         return None, None, None
@@ -3297,10 +3349,10 @@ ITER: {self.iteration}/{self.max_iterations}
             # finishing. Bounded (≤10 gates) so a genuinely-exhausted scan still terminates.
             _nt, _na, _nk = self._planner_next_action()
             _gated = getattr(self, "_finish_gated_count", 0)
-            if _nt and self.iteration < (self.max_iterations - 1) and _gated < 10:
+            if _nt and self.iteration < (self.max_iterations - 1):
                 self._finish_gated_count = _gated + 1
                 self._mark_cov_attempted(_nk)
-                print(f"\n[ORCH-4] finish gated ({_gated + 1}/10) — untested coverage cell remains: "
+                print(f"\n[ORCH-4] finish gated ({_gated + 1}) — untested coverage cell remains: "
                       f"{_nt} {_na.get('url') or _na.get('target')}")
                 self._last_observation = (
                     f"NOT finishing yet — an untested high-value endpoint remains. Running {_nt} on "
@@ -4332,6 +4384,7 @@ ITER: {self.iteration}/{self.max_iterations}
             "interrupted": self._interrupted,
             "session_id": self.session_id,
             "engine_version": "v7.2",
+            "coverage_warnings": list(getattr(self, "_coverage_warnings", [])),
             "knowledge_base": {
                 "technologies": [strip_ansi(t) for t in self.kb.technologies],
                 "open_ports": self.kb.open_ports,

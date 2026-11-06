@@ -29,7 +29,7 @@ import json
 import logging
 import re
 import urllib.parse as _url
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from typing import Optional
 
@@ -52,7 +52,8 @@ INJECTABLE_HEADERS = ("User-Agent", "Referer", "X-Forwarded-For", "X-Forwarded-H
 # state blobs; injecting just breaks them and wastes the budget).
 SKIP_FIELDS = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__eventtarget",
                "__eventargument", "__viewstateencrypted", "__requestverificationtoken",
-               "__prm", "__async", "authenticity_token", "csrf_token", "csrfmiddlewaretoken"}
+               "__prm", "__async", "authenticity_token", "csrf_token", "csrfmiddlewaretoken",
+               "user_token", "_token", "csrf", "xsrf_token", "_csrf"}
 
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -66,20 +67,23 @@ class Request:
     headers: dict = field(default_factory=dict)
     body: Optional[str] = None            # raw body (form-encoded or JSON string)
     content_type: str = ""                # 'form' | 'json' | '' (GET)
+    file_fields: tuple[str, ...] = ()
+    form_source: str = ""
 
     def key(self) -> str:
         """Dedup key — method + path + sorted param NAMES (values ignored)."""
         p = _url.urlparse(self.url)
         qnames = sorted(k for k, _ in _url.parse_qsl(p.query, keep_blank_values=True))
         bnames = []
-        if self.body and self.content_type == "form":
+        if self.body and self.content_type in ("form", "multipart"):
             bnames = sorted(k for k, _ in _url.parse_qsl(self.body, keep_blank_values=True))
         elif self.body and self.content_type == "json":
             try:
-                bnames = sorted(json.loads(self.body).keys())
+                bnames = sorted(path for path, _ in _json_leaves(json.loads(self.body)))
             except Exception:
                 bnames = ["<json>"]
-        return f"{self.method} {p.scheme}://{p.netloc}{p.path}?{','.join(qnames)}|{','.join(bnames)}"
+        return (f"{self.method} {p.scheme}://{p.netloc}{p.path}?{','.join(qnames)}"
+                f"|{self.content_type}:{','.join(bnames)}|files:{','.join(sorted(self.file_fields))}")
 
 
 @dataclass
@@ -113,7 +117,8 @@ class InsertionPoint:
         new_val = (self.original + value) if mode == "append" else value
         r = Request(method=self.base.method, url=self.base.url,
                     headers=dict(self.base.headers), body=self.base.body,
-                    content_type=self.base.content_type)
+                    content_type=self.base.content_type, file_fields=self.base.file_fields,
+                    form_source=self.base.form_source)
         if self.kind == "query":
             p = _url.urlparse(r.url)
             pairs = _url.parse_qsl(p.query, keep_blank_values=True)
@@ -127,7 +132,7 @@ class InsertionPoint:
                     segs[i] = _url.quote(new_val, safe="")
                     break
             r.url = p._replace(path="/".join(segs)).geturl()
-        elif self.kind == "body" and r.content_type == "form":
+        elif self.kind == "body" and r.content_type in ("form", "multipart"):
             pairs = _url.parse_qsl(r.body or "", keep_blank_values=True)
             pairs = [(k, new_val if k == self.name else v) for k, v in pairs]
             r.body = _url.urlencode(pairs)
@@ -236,7 +241,7 @@ def enumerate_insertion_points(req: Request, include_headers: bool = True) -> li
     p = _url.urlparse(req.url)
     for k, v in _url.parse_qsl(p.query, keep_blank_values=True):
         points.append(InsertionPoint("query", k, req, v))
-    if req.body and req.content_type == "form":
+    if req.body and req.content_type in ("form", "multipart"):
         for k, v in _url.parse_qsl(req.body, keep_blank_values=True):
             if k.lower() not in SKIP_FIELDS:
                 points.append(InsertionPoint("body", k, req, v))
@@ -358,11 +363,15 @@ class _LinkFormParser(HTMLParser):
             self.links.append(a.get("src") or a.get("href"))
         elif tag == "form":
             self._cur = {"action": a.get("action", ""), "method": (a.get("method") or "get").lower(),
-                         "inputs": {}}
+                         "enctype": (a.get("enctype") or "").lower(), "inputs": [], "file_fields": []}
         elif tag in ("input", "textarea", "select") and self._cur is not None:
             name = a.get("name")
-            if name:
-                self._cur["inputs"][name] = a.get("value", "test")
+            kind = (a.get("type") or "").lower()
+            if name and kind == "file" and "disabled" not in a:
+                self._cur["file_fields"].append(name)
+            if (name and "disabled" not in a and kind not in ("file", "reset", "button")
+                    and (kind not in ("radio", "checkbox") or "checked" in a)):
+                self._cur["inputs"].append((name, a.get("value", "on" if kind in ("radio", "checkbox") else "")))
 
     def handle_endtag(self, tag):
         if tag == "form" and self._cur is not None:
@@ -385,14 +394,18 @@ def parse_links_and_forms(base_url: str, html: str) -> tuple[list[str], list[Req
     forms: list[Request] = []
     for f in parser.forms:
         action = _url.urljoin(base_url, f["action"] or base_url)
-        inputs = f["inputs"] or {"q": "test"}
+        inputs = f["inputs"] or ([] if f["file_fields"] else [("q", "test")])
         if f["method"] == "post":
-            forms.append(Request(method="POST", url=action, content_type="form",
+            multipart = f["enctype"] == "multipart/form-data"
+            forms.append(Request(method="POST", url=action,
+                                 content_type="multipart" if multipart else "form",
                                  body=_url.urlencode(inputs),
-                                 headers={"Content-Type": "application/x-www-form-urlencoded"}))
+                                 file_fields=tuple(f["file_fields"]) if multipart else (),
+                                 form_source=base_url,
+                                 headers={} if multipart else {"Content-Type": "application/x-www-form-urlencoded"}))
         else:
             u = _url.urlparse(action)
-            merged = _url.parse_qsl(u.query, keep_blank_values=True) + list(inputs.items())
+            merged = _url.parse_qsl(u.query, keep_blank_values=True) + inputs
             forms.append(Request(method="GET", url=u._replace(query=_url.urlencode(merged)).geturl()))
     return links, forms
 
@@ -453,6 +466,7 @@ class HttpClient:
         self._sem = None
         self._throttle_until = 0.0     # monotonic time until which all probes back off (429 adaptive)
         self._retry_429 = 3            # retries per request when the target rate-limits (429)
+        self._form_lock = asyncio.Lock()
 
     async def __aenter__(self):
         import asyncio
@@ -472,6 +486,41 @@ class HttpClient:
             await self._client.aclose()
 
     async def send(self, req: Request, follow_redirects: Optional[bool] = None) -> Response:
+        if req.method == "POST" and req.form_source and req.content_type in ("form", "multipart"):
+            pairs = _url.parse_qsl(req.body or "", keep_blank_values=True)
+            protected = {name for name, _ in pairs if name.lower() in SKIP_FIELDS}
+            if protected:
+                # Keep each refresh and its submission together for single-use tokens.
+                async with self._form_lock:
+                    return await self._send(req, follow_redirects, protected)
+        return await self._send(req, follow_redirects)
+
+    async def _refresh_form(self, req: Request, protected: set[str]) -> Optional[str]:
+        source, target = _url.urlsplit(req.form_source), _url.urlsplit(req.url)
+        if source.scheme not in ("http", "https") or (source.scheme, source.netloc) != (target.scheme, target.netloc):
+            return None
+        headers = {name: value for name, value in req.headers.items()
+                   if name.lower() not in ("content-type", "content-length")}
+        response = await self._client.get(req.form_source, headers=headers, follow_redirects=False)
+        if response.status_code != 200:
+            return None
+        pairs = _url.parse_qsl(req.body or "", keep_blank_values=True)
+        expected = sorted(name for name, _ in pairs)
+        _, forms = parse_links_and_forms(req.form_source, response.text)
+        matches = []
+        for form in forms:
+            action = _url.urlsplit(form.url)
+            if (form.method != req.method or form.content_type != req.content_type
+                    or action[:3] != target[:3] or form.file_fields != req.file_fields):
+                continue
+            fresh = _url.parse_qsl(form.body or "", keep_blank_values=True)
+            if sorted(name for name, _ in fresh) == expected:
+                matches.append({name: value for name, value in fresh if name in protected})
+        if len(matches) != 1 or not protected.issubset(matches[0]):
+            return None
+        return _url.urlencode([(name, matches[0].get(name, value)) for name, value in pairs])
+
+    async def _send(self, req: Request, follow_redirects: Optional[bool], protected=None) -> Response:
         import asyncio as _aio
         import time as _t
         import httpx
@@ -479,6 +528,15 @@ class HttpClient:
             headers = dict(self.default_headers)
             headers.update(req.headers or {})
             kw = {} if follow_redirects is None else {"follow_redirects": follow_redirects}
+            if req.content_type == "multipart":
+                headers = {k: v for k, v in headers.items()
+                           if k.lower() not in ("content-type", "content-length")}
+            else:
+                if req.body and not any(k.lower() == "content-type" for k in headers):
+                    if req.content_type == "json":
+                        headers["Content-Type"] = "application/json"
+                    elif req.content_type == "form":
+                        headers["Content-Type"] = "application/x-www-form-urlencoded"
             attempts = 0
             while True:
                 # Honor an active adaptive throttle: once the target starts rate-limiting, ALL in-flight
@@ -488,10 +546,22 @@ class HttpClient:
                     await _aio.sleep(min(_wait, 5.0))
                 t0 = _t.perf_counter()
                 try:
+                    body = req.body
+                    if protected:
+                        body = await self._refresh_form(req, protected)
+                        if body is None:
+                            return Response(url=req.url, error="Could not refresh protected form fields")
+                    if req.content_type == "multipart":
+                        kw["files"] = [(name, (None, value)) for name, value in
+                                       _url.parse_qsl(body or "", keep_blank_values=True)]
+                        kw["files"].extend((name, ("scanner-probe.txt", b"agenticscanner form probe\n", "text/plain"))
+                                           for name in req.file_fields)
+                    else:
+                        kw["content"] = body.encode() if body else None
+                    t0 = _t.perf_counter()
                     resp = await self._client.request(
                         req.method, req.url,
                         headers=headers,
-                        content=(req.body.encode() if req.body else None),
                         **kw,
                     )
                     # RATE-LIMIT backoff: a 429 is throttling, NOT a real result — comparing a 200 to a
@@ -604,7 +674,7 @@ class Crawler:
             # on a JS body is harmless (no HTML tags), and harvest_endpoints then mines the JS strings.
             if resp.status and resp.text and ("html" in ctype or "xml" in ctype or "json" in ctype
                                               or "javascript" in ctype or "ecmascript" in ctype or not ctype):
-                links, forms = parse_links_and_forms(norm, resp.text)
+                links, forms = parse_links_and_forms(resp.url or norm, resp.text)
                 # Also harvest bare URLs from the body: RSS/XML/JSON put endpoints in TEXT nodes
                 # (e.g. <link>http://.../ReadNews.aspx?id=0</link>), not in href attributes.
                 links += re.findall(r'https?://[^\s"\'<>()]+', resp.text or "")
@@ -614,6 +684,11 @@ class Crawler:
                 api_set = set(api_links)
                 links += api_links
                 for fr in forms:
+                    try:
+                        if _url.urlsplit(fr.url).netloc != seed_host:
+                            continue
+                    except ValueError:
+                        continue
                     if fr.key() not in seen_reqkeys:
                         seen_reqkeys.add(fr.key())
                         sm.requests.append(fr)
@@ -1945,8 +2020,8 @@ class ActiveAuditor:
                 parts.append(f"{k}={_url.quote(v, safe='')}")
         if not replaced:
             parts.append(f"{ip.name}={raw_value}")
-        return Request(method=ip.base.method, url=p._replace(query="&".join(parts)).geturl(),
-                       headers=dict(ip.base.headers), body=ip.base.body, content_type=ip.base.content_type)
+        return replace(ip.base, url=p._replace(query="&".join(parts)).geturl(),
+                       headers=dict(ip.base.headers))
 
     async def _send_evasive(self, ip: "InsertionPoint", suffix: str):
         """Send `original+suffix`; if the response looks WAF-BLOCKED, RETRY with encoded/obfuscated
@@ -3791,6 +3866,8 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 rq = Request(method=(er.get("method") or "POST").upper(), url=er["url"],
                              body=er.get("body", "") or "",
                              content_type=er.get("content_type", "json"),
+                             file_fields=tuple(er.get("file_fields") or ()),
+                             form_source=er.get("form_source", ""),
                              headers=er.get("headers", {}) or {})
                 sm.requests.append(rq)
             except Exception:

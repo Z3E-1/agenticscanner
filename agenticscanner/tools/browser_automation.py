@@ -295,11 +295,12 @@ class ModernWebScanner:
         """Capture outgoing requests."""
         url = request.url
         if self._is_api_call(url, request.resource_type):
+            body = request.post_data
             self.api_calls.append({
                 "url": url,
                 "method": request.method,
                 "resource_type": request.resource_type,
-                "post_data": request.post_data[:500] if request.post_data else None,
+                "post_data": body if body and len(body.encode("utf-8")) <= 16384 else None,
                 "headers": dict(request.headers),
             })
 
@@ -329,8 +330,16 @@ class ModernWebScanner:
             return Array.from(document.querySelectorAll('form')).map(form => ({
                 action: form.action || '',
                 method: form.method || 'GET',
+                enctype: form.enctype,
+                file_fields: Array.from(form.elements).filter(inp =>
+                    inp.name && inp.type === 'file' && !inp.matches(':disabled')
+                ).map(inp => inp.name),
                 id: form.id || '',
-                inputs: Array.from(form.querySelectorAll('input, textarea, select')).map(inp => ({
+                inputs: Array.from(form.elements).filter(inp =>
+                    inp.name && !inp.matches(':disabled') &&
+                    !['file', 'reset', 'button', 'image'].includes(inp.type) &&
+                    (!['radio', 'checkbox'].includes(inp.type) || inp.checked)
+                ).map(inp => ({
                     name: inp.name || '',
                     type: inp.type || 'text',
                     value: inp.value || '',

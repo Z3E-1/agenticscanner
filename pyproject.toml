@@ -58,3 +58,6 @@ agenticscanner = "agenticscanner.cli:app"
 
 [tool.setuptools.packages.find]
 include = ["agenticscanner*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

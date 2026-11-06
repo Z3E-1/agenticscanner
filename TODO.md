@@ -1,5 +1,78 @@
 # AgenticScanner — Engine Improvement TODO
 
+## Verification update — 2026-11-06
+
+### Implementation follow-up
+
+- Current regression suite: **251 passed**.
+- The deterministic HTTP auditor refreshes protected form fields on the
+  same-origin source page immediately before each URL-encoded or multipart
+  submission. It keeps the probe value and companion fields, serializes refresh
+  and submission for single-use tokens, and skips POST if refresh fails.
+  Native POST probes now refresh captured form tokens as well. Sqlmap receives
+  the token field and source URL for POST confirmation and extraction.
+- ORCH-5 now records negative sqlmap confirmations for the exact method, URL,
+  parameter and body. Failed dumps, transport errors and missing parameters
+  do not count as clean results or veto another input. A connection failure
+  during GET/POST confirmation gets one immediate retry.
+- Multipart file inputs discovered in static or rendered forms receive a small
+  generated text fixture. The transport test verifies the filename, bytes,
+  duplicate text fields and CSRF value in the encoded HTTP request.
+
+- JSON capture now keeps complete bodies up to 16 KiB and distinguishes nested
+  field shapes at the same endpoint. The deterministic web auditor sends captured
+  JSON and multipart text fields using their matching HTTP encoding.
+- Multipart regression coverage inspects the encoded HTTP request and verifies
+  duplicate fields, CSRF values, and mutation of the chosen text field. Replaying
+  arbitrary captured multipart bodies remains open.
+- SQL dump dedup now distinguishes request method, POST body and parameter.
+  A failed confirmation leaves the dump eligible for a later attempt, and cached
+  confirmation for one parameter cannot authorize extraction for another.
+
+- Regression suite: **244 passed**. Includes actual native-detector request tests
+  for POST XSS, LFI, SSTI, CRLF and redirect (offline transport, no external target).
+- POST planner now schedules SQLi using captured bodies, XSS, SSTI, NoSQL,
+  CRLF, and parameter-appropriate LFI, command injection, SSRF and redirect.
+- Shared form transport preserves original query, encoded payloads, duplicate
+  companion fields, blank values and captured CSRF fields. Form actions resolve
+  relative to the page and retain the source for token refresh.
+- SQL dump now requires positive confirmation evidence before database enumeration;
+  GET confirmation evidence is reusable and POST extraction retains the body.
+- Same-host exclusions now take precedence over the host shortcut in both planner
+  and render-crawl ingestion. Planner rotates between classes and no longer allows
+  early finish merely because ten finish requests occurred.
+- Renderer failures add an explicit reduced-coverage observation and JSON report
+  warning. Static HTTP audit remains available.
+- Still unverified/incomplete: live DVWA acceptance matrix, raw multipart replay,
+  live sqlmap token refresh validation, full per-cell lifecycle/retry policy, persisted
+  form metadata, browser fallback banner in every report format, and the remaining
+  historical completion criteria. These are not covered by the passing test count.
+
+The initial checkpoint below is historical; the follow-up above supersedes it.
+
+The historical completion labels below are not acceptance-test certification.
+Consolidated working branch: `codex/consolidate-planner`, based on `229ac2c`
+(GitHub main changes plus the previously unmerged REPT-1 commit).
+Original branches and worktrees are preserved.
+
+- Regression suite after initial consolidation and planner changes: **232 passed**.
+- ORCH-4 remains **partial**: GET planning now includes SQLi, XSS, LFI, command
+  injection, SSTI, NoSQL, CRLF, SSRF and redirect checks (some selected by parameter
+  hints). Full coverage states, fairness and remaining classes still need work.
+- EXPL-2 remains **partial**: POST form SQLi and native command-injection routing
+  are scheduled; full POST support for other detectors is not yet verified.
+  Legacy KB form records retain names only, so companion values are still inferred;
+  preserving actual values/CSRF tokens is required before calling this complete.
+- EXPL-1 remains **partial**: dump ordering needs an explicit confirmation guard.
+- CRAWL-1 remains **partial**: authenticated crawl wiring exists; reduced-coverage
+  reporting and end-to-end fallback verification remain outstanding.
+- Live DVWA matrix was **not run** in this verification. Unit tests do not prove
+  recall, authentication success or a production false-positive rate.
+- PR #6 is already merged; the historical "in review" statement below is stale.
+
+Test discovery is restricted to `tests/`, preventing historical `test_output.txt`
+from being collected as a doctest. Other worktrees were not deleted.
+
 > **Derived from:** the DVWA 4-level bench analysis (`docs/scanner-dvwa-level-analysis.md`), 2026-10-29.
 > **Core finding:** detection tools work (manual `sqlmap` + valid session confirms SQLi in ~10s), but the
 > **AI orchestration loop** confirms **zero** injectable vulns even at DVWA `low`. Fix the **orchestration

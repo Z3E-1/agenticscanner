@@ -17,8 +17,74 @@ from urllib.parse import urlparse, parse_qsl, unquote
 import pytest
 
 from agenticscanner.scanners.web_audit import (
-    ActiveAuditor, Request, Response, InsertionPoint,
+    ActiveAuditor, HttpClient, Request, Response, InsertionPoint,
+    enumerate_insertion_points, parse_links_and_forms,
 )
+
+
+def test_multipart_form_mutation_reaches_http_transport():
+    import httpx
+    from email import policy
+    from email.parser import BytesParser
+
+    html = """
+        <form action="/upload" method="post" enctype="multipart/form-data">
+          <input name="title" value="original"><input name="tag" value="one">
+          <input name="tag" value="two"><input type="file" name="upload">
+          <input type="hidden" name="csrf_token" value="abc+123">
+        </form>
+    """
+    _, forms = parse_links_and_forms("http://lab.test/page", html)
+    request = forms[0]
+    point = next(p for p in enumerate_insertion_points(request) if p.name == "title")
+
+    async def run():
+        calls = []
+        def receive(req):
+            calls.append(req.method)
+            if req.method == "GET":
+                assert req.url.path == "/page"
+                return httpx.Response(200, text=html.replace("abc+123", "fresh+token"))
+            envelope = b"Content-Type: " + req.headers["content-type"].encode() + b"\r\n\r\n"
+            message = BytesParser(policy=policy.default).parsebytes(envelope + req.content)
+            parts = list(message.iter_parts())
+            fields = [(part.get_param("name", header="content-disposition"), part.get_payload())
+                      for part in parts if not part.get_filename()]
+            assert fields == [("title", "changed"), ("tag", "one"), ("tag", "two"), ("csrf_token", "fresh+token")]
+            assert parts[-1].get_param("name", header="content-disposition") == "upload"
+            assert parts[-1].get_filename() == "scanner-probe.txt"
+            assert parts[-1].get_payload(decode=True) == b"agenticscanner form probe\n"
+            assert req.method == "POST" and req.url.path == "/upload"
+            return httpx.Response(200)
+
+        client = HttpClient(default_headers={"content-type": "application/json"})
+        client._sem = asyncio.Semaphore(1)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as transport:
+            client._client = transport
+            assert (await client.send(point.mutate("changed"))).status == 200
+            assert calls == ["GET", "POST"]
+
+    asyncio.run(run())
+
+
+def test_protected_form_does_not_submit_stale_token_if_refresh_fails():
+    import httpx
+    request = Request("POST", "http://lab.test/submit", body="csrf=stale&q=probe",
+                      content_type="form", form_source="http://lab.test/form")
+
+    async def run():
+        def receive(req):
+            assert req.method == "GET"
+            return httpx.Response(302, headers={"Location": "http://outside.test/login"})
+
+        client = HttpClient()
+        client._sem = asyncio.Semaphore(1)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as transport:
+            client._client = transport
+            response = await client.send(request)
+            assert response.status == 0 and "refresh" in response.error
+
+    asyncio.run(run())
 
 PASSWD = ("root:x:0:0:root:/root:/bin/bash\n"
           "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"

@@ -973,6 +973,7 @@ def test_sqli_test_skips_anti_csrf_param():
 
 def test_sqlmap_dump_runs_once_per_url():
     ex = _executor(cookies={"sid": "1"})
+    ex._tool_sqlmap_url = MagicMock(return_value=(True, "Parameter: id (GET)"))
     calls = {"n": 0}
 
     def fake_ssh(cmd, timeout=300):
@@ -986,6 +987,94 @@ def test_sqlmap_dump_runs_once_per_url():
     ok2, out2 = ex._tool_sqlmap_dump({"url": "http://t/p.php?id=1"})   # same URL again
     assert "skipped" in out2.lower()
     assert calls["n"] == first          # NO extra sqlmap runs on the repeat
+
+
+def test_form_probe_preserves_encoding_query_and_companions():
+    ex = _executor()
+    ex._curl = MagicMock(return_value=("ok", "", 0))
+    args = {"url": "http://t/form?route=edit", "param": "name", "method": "POST",
+            "data": "name=original&token=a%2Bb&tag=one&tag=two&empty="}
+    ex._form_probe_curl(args, "http://t/form?route=edit&name=%252e%252e", follow=False)
+    ex._curl.assert_called_once_with("http://t/form?route=edit", follow=False,
+        method="POST", data="token=a%2Bb&tag=one&tag=two&empty=&name=%252e%252e")
+
+
+def test_form_probe_baseline_retains_original_value():
+    ex = _executor()
+    ex._curl = MagicMock(return_value=("ok", "", 0))
+    args = {"url": "http://t/form", "param": "name", "method": "POST", "data": "name=Alice&csrf=token"}
+    ex._form_probe_curl(args, args["url"])
+    assert ex._curl.call_args.kwargs["data"] == "csrf=token&name=Alice"
+
+
+def test_native_probe_refreshes_token_without_reencoding_payload():
+    ex = _executor()
+    ex._scope_manager = None
+    page = '<form method="post" action="/submit"><input name="csrf" value="new+token"></form>'
+    ex._curl = MagicMock(side_effect=[(page, "", 0), ("ok", "", 0)])
+    args = {"url": "http://t/submit", "form_source": "http://t/form", "param": "name",
+            "method": "POST", "data": "name=old&csrf=stale&tag=a&tag=b"}
+    ex._form_probe_curl(args, "http://t/submit?name=%252e")
+    assert ex._curl.call_args_list[0].args == ("http://t/form",)
+    assert ex._curl.call_args.kwargs["data"] == "csrf=new%2Btoken&tag=a&tag=b&name=%252e"
+    flags = ex._sqlmap_csrf_flags(args, args["data"])
+    assert "--csrf-token=" in flags and "--csrf-url=" in flags and "http://t/form" in flags
+
+
+def test_dump_does_not_extract_after_negative_confirmation():
+    ex = _executor()
+    ex._tool_sqlmap_url = MagicMock(return_value=(False, "not injectable"))
+    ex._ssh = MagicMock()
+    ok, output = ex._tool_sqlmap_dump({"url": "http://t/?id=1"})
+    assert not ok and "blocked" in output.lower()
+    ex._ssh.assert_not_called()
+    assert not ex._dumped_urls
+
+
+def test_dump_confirmation_precedes_extraction():
+    ex = _executor()
+    calls = []
+    def confirm(args):
+        calls.append("confirm")
+        return True, "Parameter: id (GET)"
+    ex._tool_sqlmap_url = confirm
+    ex._ssh = lambda *a, **k: (calls.append("extract") or "", "", 0)
+    ex._tool_sqlmap_dump({"url": "http://t/?id=1"})
+    assert calls[0] == "confirm" and "extract" in calls[1:]
+
+
+def test_post_dump_cannot_reuse_confirmation_for_a_different_parameter():
+    ex = _executor()
+    url = "http://t/form"
+    data = "id=1&sort=name"
+    ex._sqlmap_proofs = {("POST", url, data, "id"): "Parameter: id (POST)"}
+    ex._tool_sqlmap_post = MagicMock(return_value=(False, "sort is not injectable"))
+    ex._ssh = MagicMock()
+    args = {"url": url, "method": "POST", "data": data, "param": "sort"}
+    ok, _ = ex._tool_sqlmap_dump(args)
+    assert not ok
+    ex._tool_sqlmap_post.assert_called_once_with(args)
+    ex._ssh.assert_not_called()
+
+
+@pytest.mark.parametrize("tool", ["lfi_test", "ssti_test", "xss_test", "crlf_test", "open_redirect_test"])
+def test_native_detector_posts_payloads_and_preserves_session_form(tool):
+    from urllib.parse import parse_qs
+    ex = _executor(cookies={"session": "local-test"})
+    calls = []
+    def transport(url, **kwargs):
+        calls.append((url, kwargs))
+        return "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nstatic safe response", "", 0
+    ex._curl = transport
+    getattr(ex, "_tool_" + tool)({"url": "http://t/form", "method": "POST", "param": "value",
+                                 "data": "value=original&csrf=abc%2B123&Submit=Send"})
+    assert calls
+    for url, kwargs in calls:
+        assert url == "http://t/form"
+        assert kwargs["method"] == "POST"
+        body = parse_qs(kwargs["data"], keep_blank_values=True)
+        assert body["csrf"] == ["abc+123"] and body["Submit"] == ["Send"]
+        assert len(body["value"]) == 1
 
 
 def test_central_guard_drops_sqli_on_anti_csrf_param():
@@ -1040,6 +1129,13 @@ def test_sqlmap_url_hard_dedup_blocks_repeat():
     ok2, out2 = ex._tool_sqlmap_url({"url": "http://t/vulnerabilities/fi/?page=x", "param": "page"})
     assert "skipped" in out2.lower()
     assert calls["n"] == first          # no extra sqlmap run
+
+
+def test_sqlmap_connection_failure_retries_once():
+    ex = _executor()
+    ex._ssh = MagicMock(side_effect=[("", "connection reset", 1), ("Parameter: id (GET)", "", 0)])
+    assert ex._run_sqlmap_confirmation("sqlmap test command", 60) == ("Parameter: id (GET)", "", 0)
+    assert ex._ssh.call_count == 2
 
 
 def test_already_tested_normalizes_and_dedups():
@@ -1139,6 +1235,22 @@ def test_render_crawl_to_extra_builds_requests():
 def test_render_crawl_to_extra_empty_safe():
     assert ToolExecutor._render_crawl_to_extra({}, {}, None) == []
     assert ToolExecutor._render_crawl_to_extra(None, None, None) == []
+
+
+def test_render_crawl_retains_distinct_json_shapes_and_deep_multipart_forms():
+    raw = [
+        {"method": "POST", "url": "http://t/api", "post_data": '{"filter":{"id":1}}'},
+        {"method": "POST", "url": "http://t/api", "post_data": '{"filter":{"name":"x"}}'},
+    ]
+    spa = {"pages": [{"url": "http://t/deep/page", "forms": [{
+        "action": "../upload", "method": "POST", "enctype": "multipart/form-data",
+        "inputs": [{"name": "tag", "value": "a"}, {"name": "tag", "value": "b"},
+                   {"name": "empty", "value": ""}],
+    }]}]}
+    requests = ToolExecutor._render_crawl_to_extra({}, spa, raw_api_calls=raw)
+    assert [r["body"] for r in requests if r["content_type"] == "json"] == [r["post_data"] for r in raw]
+    multipart = next(r for r in requests if r["content_type"] == "multipart")
+    assert multipart["url"] == "http://t/upload" and multipart["body"] == "tag=a&tag=b&empty="
 
 
 def _stub_web_audit_call(monkeypatch, ex, result=None):
