@@ -4,7 +4,11 @@
 
 ### Implementation follow-up
 
-- Current regression suite: **252 passed**.
+- Current regression suite: **253 passed**.
+- OBSV-1 adds planner coverage by vulnerability class to the scan log and JSON
+  report. The JSON also includes each planned endpoint and parameter. SQLi
+  outcomes match the exact request, and an unverified finding does not count as
+  confirmed coverage.
 - EXPL-5 routes `login_and_scan` through the CSRF-aware login flow. Candidate
   cookies are committed only after a successful same-origin verification GET
   to a supplied protected URL or the login redirect. Login redirects and
@@ -190,13 +194,13 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 | EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
 | EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
 | EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
-| EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [ ] |
+| EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [x] |
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
 | CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
 | INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
-| OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
+| OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [x] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
 
 ---
@@ -489,7 +493,7 @@ install chromium`, and the SecLists symlinks (`dirb/common.txt`, `amass/...`, `r
 
 ## P3 — Observability & eval
 
-### [ ] OBSV-1 — Per-class coverage/outcome telemetry
+### [x] OBSV-1 — Per-class coverage/outcome telemetry
 **P3 · S**
 
 **Implementation.** At scan end, print a matrix: vuln-class → {attempted, confirmed, clean, skipped,

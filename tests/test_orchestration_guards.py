@@ -266,6 +266,30 @@ def test_planner_skips_only_the_confirmed_sqli_input():
     assert key is None or key[2] != "sqli"
 
 
+def test_coverage_outcomes_report_untested_clean_and_confirmed_cells():
+    e = _engine()
+    e.kb.parameters_found = ["http://t/sqli/?id=1"]
+    cells = e._coverage_worklist()
+    sqli = next(c for c in cells if c[2][2] == "sqli")
+    xss = next(c for c in cells if c[2][2] == "xss")
+    e._mark_cov_attempted(sqli[2])
+    e._note_tool_outcome("sqlmap_url", False, "all tested parameters do not appear to be injectable",
+                         {"url": sqli[1]["url"], "param": "id"})
+    outcomes = {row["class"]: row["outcome"] for row in e._coverage_outcomes()}
+    assert outcomes["sqli"] == "clean"
+    assert outcomes["xss"] == "untested"
+    e._note_tool_outcome("xss_test", True, "[!!!] XSS CONFIRMED", xss[1])
+    finding = types.SimpleNamespace(url=xss[1]["url"], category="xss", verified=False)
+    e._record_verified_coverage("xss_test", xss[1], [finding])
+    assert next(row for row in e._coverage_outcomes() if row["class"] == "xss")["outcome"] == "attempted"
+    finding.verified = True
+    e._record_verified_coverage("xss_test", xss[1], [finding])
+    e.kb.parameters_found.append("http://t/sqli/?sort=1")
+    xss_by_param = {row["parameter"]: row["outcome"]
+                    for row in e._coverage_outcomes() if row["class"] == "xss"}
+    assert xss_by_param == {"id": "confirmed", "sort": "untested"}
+
+
 def test_failed_dump_and_timeout_do_not_veto_other_sqli_inputs():
     e = _engine()
     args = {"url": "http://t/sqli?id=1", "param": "id"}

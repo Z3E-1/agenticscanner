@@ -869,20 +869,46 @@ class AgenticPentestEngine(ExploitationMixin):
         if re.search(r"candidate|likely .*injectab|possible SQL|differs|boolean", out, re.IGNORECASE) \
                 and base not in getattr(self, "_confirmed_inj_bases", set()):
             c = getattr(self, "_sqli_candidates", set()); c.add(base); self._sqli_candidates = c
-        # ORCH-4: mark the coverage cell this tool just exercised so the planner doesn't re-drive it.
-        _cls = {"sqlmap_url": "sqli", "sqlmap_forms": "sqli-form", "sqlmap_post": "sqli",
+        key = self._coverage_action_key(action, action_input)
+        if key:
+            skipped = re.search(r"^\s*(?:\[\*\]\s+)?(?:\w+\s+)?SKIPPED\b", out, re.I)
+            outcome = "skipped" if skipped else ("attempted" if success else "error")
+            if not skipped:
+                self._mark_cov_attempted(key)
+            self._record_coverage_result(key, outcome)
+
+    def _coverage_action_key(self, action: str, args: dict):
+        category = {"sqlmap_url": "sqli", "sqlmap_forms": "sqli-form", "sqlmap_post": "sqli",
                 "sqli_probe": "sqli", "xss_test": "xss", "dalfox_xss": "xss",
                 "lfi_test": "lfi", "commix_test": "cmdi", "cmdi_test": "cmdi",
                 "ssti_test": "ssti", "nosqli_test": "nosqli", "crlf_test": "crlf",
                 "ssrf_test": "ssrf", "open_redirect_test": "redirect"}.get(action)
-        if _cls:
-            param = str(action_input.get("param") or "")
-            if _cls != "sqli-form" and str(action_input.get("method", "GET")).upper() == "POST":
-                _cls += "-post"
-            if _cls == "sqli-form":
-                self._mark_cov_attempted((base, "", "sqli-form"))
-            else:
-                self._mark_cov_attempted((base, param, _cls))
+        base = self._norm_base(str(args.get("url") or args.get("target") or ""))
+        if not category or not base:
+            return None
+        if category == "sqli-form":
+            return base, "", category
+        if action == "sqlmap_post" or str(args.get("method", "GET")).upper() == "POST":
+            category += "-post"
+        sqlmap_cell = self._sqlmap_cell(action, args)
+        return base, sqlmap_cell[2] if sqlmap_cell else str(args.get("param") or ""), category
+
+    def _record_coverage_result(self, key, outcome: str) -> None:
+        results = getattr(self, "_coverage_results", {})
+        previous = results.get(key)
+        if previous != "confirmed" and not (outcome == "skipped" and previous):
+            results[key] = outcome
+        self._coverage_results = results
+
+    def _record_verified_coverage(self, action: str, args: dict, findings) -> None:
+        key = self._coverage_action_key(action, args)
+        if not key:
+            return
+        category = key[2].removesuffix("-post")
+        category = {"cmdi": "rce", "redirect": "open_redirect"}.get(category, category)
+        if any(f.verified and f.category.lower() == category and self._norm_base(f.url) == key[0]
+               for f in findings):
+            self._record_coverage_result(key, "confirmed")
 
     def _pending_sqli_confirm(self) -> str:
         """ORCH-1 positive driver: a param-URL for a SQLi candidate that is still unconfirmed and has
@@ -1081,6 +1107,25 @@ class AgenticPentestEngine(ExploitationMixin):
         if not key:
             return
         s = getattr(self, "_cov_attempted", set()); s.add(key); self._cov_attempted = s
+
+    def _coverage_outcomes(self) -> list[dict]:
+        """Export the deterministic planner's per-cell outcome for the scan report."""
+        results = getattr(self, "_coverage_results", {})
+        confirmed = getattr(self, "_positive_sqlmap_cells", set())
+        negative = getattr(self, "_negative_sqlmap_cells", {})
+        result = []
+        for tool, args, key in self._coverage_worklist():
+            base, param, category = key
+            sqlmap_cell = self._sqlmap_cell(tool, args)
+            if sqlmap_cell in confirmed:
+                outcome = "confirmed"
+            elif sqlmap_cell in negative:
+                outcome = "clean"
+            else:
+                outcome = results.get(key, "untested")
+            result.append({"endpoint": base, "parameter": param, "class": category,
+                           "tool": tool, "outcome": outcome})
+        return result
 
     def _break_loop(self, action: str, action_input: dict) -> tuple[str, dict]:
         """#1 anti-loop: small models fixate on ONE endpoint even when it yields nothing.
@@ -3568,8 +3613,10 @@ ITER: {self.iteration}/{self.max_iterations}
                     if isinstance(result, Exception):
                         combined_output.append(f"--- {t_name} [FAILED] ---\nError: {result}")
                         all_success = False
+                        self._note_tool_outcome(t_name, False, str(result), t_args)
                     else:
                         t_ok, t_out = result
+                        self._note_tool_outcome(t_name, t_ok, t_out, t_args)
                         combined_output.append(f"--- {t_name} [{'OK' if t_ok else 'FAIL'}] ---\n{t_out[:1500]}")
                         if not t_ok:
                             all_success = False
@@ -3578,7 +3625,9 @@ ITER: {self.iteration}/{self.max_iterations}
                         if self._waf:
                             self._waf.analyze_response(out)
                         self._extract_knowledge(t_name, t_args, out)
+                        before = len(self.kb.findings)
                         self._auto_detect_findings(t_name, t_args, out)
+                        self._record_verified_coverage(t_name, t_args, self.kb.findings[before:])
                     self.kb.record_action(t_name, t_args)
                 exec_time = time.time() - exec_start
                 full_output = "\n".join(combined_output)
@@ -3697,7 +3746,9 @@ ITER: {self.iteration}/{self.max_iterations}
             if self._waf.status.is_blocking and self._waf.status.block_count > _before:
                 print(f"[WAF] Block! Mode: {self._waf.status.evasion_mode}")
         self._extract_knowledge(action, action_input, output)
+        before = len(self.kb.findings)
         self._auto_detect_findings(action, action_input, output)
+        self._record_verified_coverage(action, action_input, self.kb.findings[before:])
         self._last_observation = self._summarize_observation(action, output)
 
         # #9: collect any background recon jobs (nikto/nuclei) that finished this turn, and
@@ -4385,6 +4436,7 @@ ITER: {self.iteration}/{self.max_iterations}
             "session_id": self.session_id,
             "engine_version": "v7.2",
             "coverage_warnings": list(getattr(self, "_coverage_warnings", [])),
+            "coverage_outcomes": self._coverage_outcomes(),
             "knowledge_base": {
                 "technologies": [strip_ansi(t) for t in self.kb.technologies],
                 "open_ports": self.kb.open_ports,
@@ -4406,6 +4458,23 @@ ITER: {self.iteration}/{self.max_iterations}
             "actions_failed": len(self.kb.failed_actions),
             "action_log": self.kb.actions_taken,
         }
+
+        coverage_summary: dict[str, dict[str, int]] = {}
+        for row in report["coverage_outcomes"]:
+            counts = coverage_summary.setdefault(row["class"], {})
+            outcome = row["outcome"]
+            counts[outcome] = counts.get(outcome, 0) + 1
+        report["coverage_summary"] = coverage_summary
+        outcomes = ("attempted", "confirmed", "clean", "skipped", "error", "untested")
+        coverage_lines = ["[Coverage] Class | " + " | ".join(outcomes)]
+        for category, counts in sorted(coverage_summary.items()):
+            coverage_lines.append("[Coverage] " + category + " | " +
+                                  " | ".join(str(counts.get(outcome, 0)) for outcome in outcomes))
+        if not coverage_summary:
+            coverage_lines.append("[Coverage] No planner cells discovered")
+        for line in coverage_lines:
+            print(line)
+            logger.info(line)
 
         # M10/C14: Compliance mapping
         try:
