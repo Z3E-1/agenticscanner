@@ -4,7 +4,10 @@
 
 ### Implementation follow-up
 
-- Current regression suite: **253 passed**.
+- Current regression suite: **258 passed**.
+- OBSV-2 now has a four-level benchmark runner. It verifies a fresh DVWA
+  session per level and saves the scan reports, logs and `matrix.json`.
+  The authenticated live matrix is still pending.
 - OBSV-1 adds planner coverage by vulnerability class to the scan log and JSON
   report. The JSON also includes each planned endpoint and parameter. SQLi
   outcomes match the exact request, and an unverified finding does not count as
@@ -201,7 +204,7 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 | CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
 | INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [x] |
-| OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
+| OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [~] |
 
 ---
 
@@ -503,7 +506,7 @@ error}. Makes regressions obvious at a glance and feeds the eval harness.
 
 ---
 
-### [ ] OBSV-2 — DVWA bench as a repeatable eval harness
+### [~] OBSV-2 — DVWA bench as a repeatable eval harness
 **P3 · M**
 
 **Implementation.** Script the 4-level matrix (session setup per level via the `security` cookie + an
@@ -513,6 +516,7 @@ Expected baseline today: 0 confirmed injectable vulns at all levels — the targ
 confirmed at low, degrading sensibly at medium/high, and **0 false positives at impossible** (already true).
 
 **Acceptance.** `scripts/bench_dvwa.sh` reproduces the matrix in `docs/scanner-dvwa-level-analysis.md`.
+The runner is implemented and the offline regression tests pass. A fresh run against a live DVWA instance remains pending.
 
 ---
 
@@ -527,6 +531,21 @@ On the DVWA bench, authenticated, 30 iterations:
 
 ## BENCH — how to reproduce the measurement
 Target: local DVWA at `http://<bench-host>:8080/` (Docker `vulnerables/web-dvwa`).
+
+From the project root, with the scanner environment active:
+
+```sh
+python -m scripts.bench_dvwa http://127.0.0.1:8080/
+```
+
+`sh scripts/bench_dvwa.sh <target>` runs the same command. The default is 30
+iterations per level. Set `DVWA_USERNAME` and `DVWA_PASSWORD` for non-default
+lab credentials and use `--provider` to pin the scanner provider. Results land
+in a fresh subdirectory of `reports/dvwa-bench/`, with one log and report per
+level and a shared `matrix.json`. A level that cannot authenticate or produce a
+completed report is recorded as an error, and the command exits nonzero after
+trying all four levels.
+
 Per level ∈ {low, medium, high, impossible}: get an authenticated `PHPSESSID` (admin/password, CSRF-aware
 login), then scan with `--cookies "PHPSESSID=<authed>; security=<level>"` (DVWA reads the level from the
 `security` cookie). Compare confirmed-exploit findings + the per-class coverage table against the

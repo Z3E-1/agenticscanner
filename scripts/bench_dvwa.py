@@ -1,0 +1,155 @@
+"""Run the scanner against all four security levels of an authorized DVWA lab."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from collections import Counter
+from datetime import datetime
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
+from uuid import uuid4
+
+import httpx
+
+from agenticscanner.scanners.web_audit import parse_links_and_forms
+
+
+LEVELS = ("low", "medium", "high", "impossible")
+INJECTABLE = {
+    "sqli", "sql_injection", "xss", "rce", "cmdi", "command_injection",
+    "lfi", "rfi", "file_upload", "csrf",
+}
+
+
+def login_form(url, html):
+    _, forms = parse_links_and_forms(url, html)
+    for form in forms:
+        if form.method != "POST" or form.content_type != "form":
+            continue
+        fields = parse_qsl(form.body or "", keep_blank_values=True)
+        if {"username", "password"}.issubset(name for name, _ in fields):
+            return form.url, fields
+    return None
+
+
+def authenticate(client, base, level, username, password):
+    login = urljoin(base, "login.php")
+    protected = urljoin(base, "vulnerabilities/sqli/")
+    page = client.get(login)
+    page.raise_for_status()
+    form = login_form(login, page.text)
+    if not form:
+        raise ValueError("DVWA login form was not found")
+    action, fields = form
+    if urlsplit(action)[:2] != urlsplit(base)[:2]:
+        raise ValueError("Login form points to another origin")
+    credentials = {"username": username, "password": password}
+    body = urlencode([(name, credentials.get(name, value)) for name, value in fields])
+    result = client.post(action, content=body,
+                         headers={"Content-Type": "application/x-www-form-urlencoded"})
+    if result.status_code not in (200, 302, 303):
+        raise ValueError(f"DVWA login returned HTTP {result.status_code}")
+    session = client.cookies.get("PHPSESSID")
+    if not session or any(not char.isascii() or not (char.isalnum() or char in ",-") for char in session):
+        raise ValueError("DVWA did not return a valid session ID")
+    cookies = f"PHPSESSID={session}; security={level}"
+    check = client.get(protected, headers={"Cookie": cookies})
+    if check.status_code != 200 or login_form(protected, check.text):
+        raise ValueError("DVWA session could not access the protected SQLi page")
+    return cookies
+
+
+def summarize(report):
+    findings = report["findings"]
+    classes = Counter(f["category"] for f in findings
+                      if f.get("verified") is True and f.get("category") in INJECTABLE)
+    return {
+        "findings": len(findings),
+        "confirmed": sum(classes.values()),
+        "confirmed_classes": dict(classes),
+        "actions_ok": report["actions_taken"],
+        "actions_failed": report["actions_failed"],
+        "coverage": report.get("coverage_summary", {}),
+    }
+
+
+def run_level(args, base, level, directory):
+    with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+        cookies = authenticate(client, base, level, args.username, args.password)
+    directory.mkdir()
+    session_id = f"dvwa-{level}-{uuid4().hex[:10]}"
+    command = [
+        sys.executable, "-m", "agenticscanner.cli", "scan", base,
+        "--iterations", str(args.iterations), "--output", str(directory),
+        "--session", session_id, "--cookies", cookies, "--yes", "--no-rag",
+    ]
+    if args.provider:
+        command += ["--provider", args.provider]
+    started = time.monotonic()
+    try:
+        run = subprocess.run(command, capture_output=True, timeout=args.timeout)
+        output = run.stdout + b"\n" + run.stderr
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or b"") + b"\n" + (error.stderr or b"")
+        run = None
+    sid = cookies.split(";", 1)[0].split("=", 1)[1]
+    log = output.decode("utf-8", errors="replace").replace(sid, "[SESSION REDACTED]")
+    (directory / "scan.log").write_text(log, encoding="utf-8")
+    if run is None or run.returncode:
+        message = "Scan timed out" if run is None else f"Scanner exited with code {run.returncode}"
+        raise ValueError(f"{message}. See {directory / 'scan.log'}")
+    for path in sorted(directory.glob("agentic_report_*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report.get("session_id") == session_id and not report.get("interrupted"):
+            return {"level": level, "seconds": round(time.monotonic() - started, 1),
+                    "report": str(path), **summarize(report)}
+    raise ValueError(f"No completed report for this session. See {directory / 'scan.log'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", help="Base URL of the authorized DVWA lab")
+    parser.add_argument("--username", default=os.environ.get("DVWA_USERNAME", "admin"))
+    parser.add_argument("--iterations", type=int, default=30)
+    parser.add_argument("--timeout", type=int, default=1800, help="Seconds per scan")
+    parser.add_argument("--provider", default="")
+    parser.add_argument("--output", type=Path, default=Path("reports/dvwa-bench"))
+    args = parser.parse_args()
+    args.password = os.environ.get("DVWA_PASSWORD", "password")
+    parsed = urlsplit(args.target)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
+            or parsed.query or parsed.fragment):
+        parser.error("target must be an HTTP(S) base URL without credentials, query, or fragment")
+    if min(args.iterations, args.timeout) < 1:
+        parser.error("iterations and timeout must be positive")
+    base = args.target.rstrip("/") + "/"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    root = (args.output / f"{stamp}-{uuid4().hex[:6]}").resolve()
+    root.mkdir(parents=True)
+    rows = []
+    for level in LEVELS:
+        print(f"[{level}] Running benchmark", flush=True)
+        try:
+            rows.append(run_level(args, base, level, root / level))
+        except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
+            rows.append({"level": level, "error": str(error)})
+        (root / "matrix.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+
+    print("\nLevel | Seconds | Findings | Confirmed | Actions ok/fail")
+    for row in rows:
+        if "error" in row:
+            print(f"{row['level']} | ERROR: {row['error']}")
+            continue
+        print(f"{row['level']} | {row['seconds']} | {row['findings']} | {row['confirmed']} | "
+              f"{row['actions_ok']}/{row['actions_failed']}")
+        for category, counts in sorted(row["coverage"].items()):
+            print(f"  {category}: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+    print(f"Matrix: {root / 'matrix.json'}")
+    return int(any("error" in row for row in rows))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
