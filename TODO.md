@@ -4,7 +4,11 @@
 
 ### Implementation follow-up
 
-- Current regression suite: **251 passed**.
+- Current regression suite: **252 passed**.
+- EXPL-5 routes `login_and_scan` through the CSRF-aware login flow. Candidate
+  cookies are committed only after a successful same-origin verification GET
+  to a supplied protected URL or the login redirect. Login redirects and
+  rendered password forms are rejected, including when they return HTTP 200.
 - The deterministic HTTP auditor refreshes protected form fields on the
   same-origin source page immediately before each URL-encoded or multipart
   submission. It keeps the probe value and companion fields, serializes refresh
@@ -399,7 +403,7 @@ gave up.
 
 ---
 
-### [ ] EXPL-5 — `login_and_scan` must verify auth before claiming success
+### [x] EXPL-5 — `login_and_scan` must verify auth before claiming success
 **P2 · S** (surfaced during the session-fix live test)
 
 **Problem.** `_tool_login_and_scan` (`_tool_executor.py:~2875`) does not handle a CSRF `user_token`, so it

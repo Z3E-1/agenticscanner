@@ -1424,9 +1424,11 @@ def test_login_and_scan_does_not_clobber_good_session_on_failed_login():
     ex._last_authenticated = True
 
     def fake_ssh(cmd, timeout=300):
-        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
+        if cmd.startswith("cat "):
+            return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tNEWUNAUTH\n", "", 0)
+        if " -d " in cmd:
             return ("HTTP/1.1 302 Found\r\nLocation: login.php\r\n", "", 0)  # bounced back to login
-        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tNEWUNAUTH\n", "", 0)       # fresh unauth session
+        return ('<form><input name="user_token" value="fresh"></form>', "", 0)
     ex._ssh = fake_ssh
 
     ok, msg = ex._tool_login_and_scan(
@@ -1440,9 +1442,15 @@ def test_login_and_scan_commits_and_stores_creds_on_success():
     ex = _auth_executor()  # no existing session
 
     def fake_ssh(cmd, timeout=300):
-        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
-            return ("HTTP/1.1 302 Found\r\nLocation: index.php\r\n", "", 0)  # not a login page -> success
-        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tAUTHED\n", "", 0)
+        if cmd.startswith("cat "):
+            return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tAUTHED\n", "", 0)
+        if " -d " in cmd:
+            assert "user_token=fresh" in cmd and "Login=Log%20in" in cmd
+            return ("HTTP/1.1 302 Found\r\nLocation: index.php\r\n", "", 0)
+        if "index.php" in cmd:
+            assert not ex._auth_cookies
+            return ("HTTP/1.1 200 OK\r\n\r\nWelcome", "", 0)
+        return ('<form><input name="user_token" value="fresh"><input name="Login" value="Log in"></form>', "", 0)
     ex._ssh = fake_ssh
 
     ok, msg = ex._tool_login_and_scan(
@@ -1450,6 +1458,20 @@ def test_login_and_scan_commits_and_stores_creds_on_success():
     assert ok is True
     assert ex._auth_cookies["PHPSESSID"] == "AUTHED"
     assert ex._auth_login.get("username") == "admin"  # creds stored for later re-login
+
+
+def test_login_and_scan_rejects_200_login_page_at_verification_url():
+    ex = _auth_executor()
+    def fake_ssh(cmd, timeout=300):
+        if cmd.startswith("cat "):
+            return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tUNAUTH\n", "", 0)
+        if " -d " in cmd:
+            return ("HTTP/1.1 302 Found\r\nLocation: /private\r\n", "", 0)
+        return ("HTTP/1.1 200 OK\r\n\r\n<form><input type=password></form>", "", 0)
+    ex._ssh = fake_ssh
+    ok, _ = ex._tool_login_and_scan({"url": "http://t/login", "username": "admin", "password": "bad"})
+    assert not ok and not ex._auth_cookies
+    assert not getattr(ex, "_last_authenticated", False)
 
 
 # ─────────────── REPT-1: per-host dedup of perimeter (headers/info) findings ───────────────

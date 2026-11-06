@@ -3013,76 +3013,23 @@ class ToolExecutor:
 
     # -- Login and capture session --
     def _tool_login_and_scan(self, args: dict) -> tuple[bool, str]:
-        """Login to target and capture session for authenticated scanning."""
-        login_url = self._validate_url(args.get("url", ""))
-        if not login_url:
-            return False, "ERROR: Invalid URL"
-        username = args.get("username", "")
-        password = args.get("password", "")
-        # Reject obvious placeholder credentials (but allow if they appear in findings/dump)
-        placeholders = {"dumped_username", "dumped_password", "placeholder", "example",
-                       "username", "passwd"}
-        if username.lower() in placeholders and password.lower() in placeholders:
-            return False, (
-                f"REJECTED: Credentials '{username}'/'{password}' look like placeholders. "
-                f"To use login_and_scan, first run sqlmap_dump to extract REAL credentials "
-                f"from the database, then use those actual credentials."
-            )
-        username_field = args.get("username_field", "username")
-        password_field = args.get("password_field", "password")
-        
-        # Per-scan unique jar/header files so concurrent scans don't clobber each other on Kali.
-        _cj = f"/tmp/scanner_cookies_{self._tmp_tag}.txt"
-        _hj = f"/tmp/scanner_headers_{self._tmp_tag}.txt"
-        out, err, code = self._ssh(
-            f"curl -s -c {_cj} -L -X POST {self._sanitize_shell_arg(login_url)} "
-            f"-d {self._sanitize_shell_arg(f'{username_field}={username}&{password_field}={password}')} "
-            f"-D {_hj} 2>/dev/null && "
-            f"cat {_cj} 2>/dev/null",
-            timeout=30)
-        
-        resp = out or err or ""
-        # Parse cookies into a LOCAL dict first — never commit them to the shared jar until we know the
-        # login actually succeeded, so a failed login (which still issues a fresh UNAUTHENTICATED
-        # session cookie) can't clobber a good session. This is the cookie-clobber bug the DVWA bench
-        # surfaced: an authed scan silently dropped to an unauth session and sqlmap then missed the vuln.
-        captured = self._load_cookie_jar(resp)
-        # Did it work? Fail if the response says so, or if the server bounced us back to the login page.
-        hdr, _h, _c = self._ssh(f"cat {_hj} 2>/dev/null", timeout=10)
-        redirected_to_login = any(
-            self._LOGIN_REDIRECT_RE.search(m)
-            for m in re.findall(r"(?im)^location:\s*(.+)$", hdr or ""))
-        failed = bool(re.search(
-            r"(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)",
-            resp))
-        ok = bool(captured) and not failed and not redirected_to_login
+        """Use the shared CSRF-aware login flow and verify the resulting session."""
+        username = str(args.get("username") or "")
+        password = str(args.get("password") or "")
+        placeholders = {"dumped_username", "dumped_password", "placeholder", "example", "username", "passwd"}
+        if not username or not password or (username.lower() in placeholders and password.lower() in placeholders):
+            return False, "Login requires valid credentials."
         had_session = bool(self._auth_cookies)
-
-        if not ok:
-            # Do NOT overwrite a known-good session with an unverified one.
-            if had_session:
-                return False, (
-                    f"Login at {login_url} did not verify "
-                    f"({'redirect->login' if redirected_to_login else 'failure/no cookies'}); "
-                    f"KEEPING the existing authenticated session ({had_session and len(self._auth_cookies)} "
-                    f"cookie(s)) instead of clobbering it.")
-            return False, (f"Login attempted at {login_url} but no valid session was captured "
-                           f"(login likely failed). Check credentials / field names.")
-
-        # Success: commit cookies and remember the creds so the session can be auto-refreshed later.
-        self._auth_cookies.update(captured)
-        self._last_authenticated = True
-        self._auth_login = {"url": login_url, "username": username, "password": password,
-                            "user_field": username_field, "pass_field": password_field}
-        # M12: Propagate auth to engine
-        if hasattr(self, '_engine_ref') and self._engine_ref:
-            self._engine_ref._auth_cookies.update(self._auth_cookies)
-            self._engine_ref._auth_headers.update(self._auth_headers)
-
-        result = (f"Login succeeded at {login_url}\nCookies captured: {len(captured)}\n"
-                  f"Cookie names: {', '.join(captured.keys())}\n"
-                  f"Session authenticated. Subsequent requests will include these cookies.")
-        return True, result
+        ok, result = self._tool_login({
+            **args, "username": username, "password": password,
+            "user_field": args.get("username_field") or args.get("user_field") or "username",
+            "pass_field": args.get("password_field") or args.get("pass_field") or "password",
+            "require_verification": True,
+            "recrawl": args.get("recrawl", "false"),
+        })
+        if not ok and had_session:
+            result += " KEEPING the existing session."
+        return ok, result
 
     # ── API Security Tool Handlers (Phase C) ──
 
@@ -6241,7 +6188,8 @@ class ToolExecutor:
         pass_field = re.sub(r'[^A-Za-z0-9_\-\[\]]', '', str(args.get("pass_field", "password")))[:40] or "password"
         extra = str(args.get("extra_data", ""))
         _sid = re.sub(r'[^A-Za-z0-9_]', '', str(getattr(self, 'session_id', 'scan')))[:40] or 'scan'
-        jar = f"/tmp/scanner_auth_{_sid}.txt"
+        from uuid import uuid4
+        jar = f"/tmp/scanner_auth_{_sid}_{uuid4().hex}.txt"
 
         # 1) GET the login page (persist cookies to the jar) and read it for a CSRF token.
         page, _, _ = self._ssh(f"curl -s -c {jar} -b {jar} {self._sanitize_shell_arg(url)}", timeout=20)
@@ -6273,29 +6221,49 @@ class ToolExecutor:
             parts.append(extra)
         data = "&".join(parts)
 
-        # 3) POST the login (send + persist cookies), following redirects.
+        # Keep the candidate session separate until verification has passed.
         out, err, code = self._ssh(
-            f"curl -s -i -L -b {jar} -c {jar} -X POST "
+            f"curl -s -i -b {jar} -c {jar} "
             f"-H 'Content-Type: application/x-www-form-urlencoded' "
             f"-d {self._sanitize_shell_arg(data)} {self._sanitize_shell_arg(url)}", timeout=30)
 
-        # 4) Load session cookies from the jar into the shared auth jar used by every request.
-        jar_txt, _, _ = self._ssh(f"cat {jar} 2>/dev/null", timeout=10)
-        loaded = self._load_cookie_jar(jar_txt or "")
         body = (out or "") + (err or "")
-        failed = bool(re.search(r'(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)', body))
-        # Don't over-report success: if the response (after following redirects) STILL serves a
-        # password field, the login did not take — the server re-rendered the login form. Treat that
-        # as failure so the session guard / caller knows the session is not authenticated.
-        if not failed and re.search(r'type=["\']password["\']', body, re.I):
+        status = re.findall(r"(?im)^HTTP/\S+\s+(\d{3})", body)
+        status = int(status[-1]) if status else 0
+        location = re.search(r"(?im)^location:\s*([^\r\n]+)", body)
+        verify_url = str(args.get("verify_url") or "")
+        failed = code != 0 or not 200 <= status < 400 or self._login_rejected(body)
+        if 300 <= status < 400:
+            redirect = _up.urljoin(url, location.group(1).strip()) if location else ""
+            if not redirect or self._LOGIN_REDIRECT_RE.search(_up.urlsplit(redirect).path):
+                failed = True
+            verify_url = verify_url or redirect
+        if args.get("require_verification") and not verify_url:
             failed = True
+        if verify_url and not failed:
+            verify_url = _up.urljoin(url, verify_url)
+            if (not self._validate_url(verify_url) or _up.urlsplit(verify_url)[:2] != _up.urlsplit(url)[:2]
+                    or (getattr(self, "_scope_manager", None) and self._check_scope({"url": verify_url}))):
+                failed = True
+            else:
+                verified, _, verify_code = self._ssh(
+                    f"curl -s -i -b {jar} -c {jar} {self._sanitize_shell_arg(verify_url)}", timeout=10)
+                statuses = re.findall(r"(?im)^HTTP/\S+\s+(\d{3})", verified or "")
+                failed = (verify_code != 0 or not statuses or not 200 <= int(statuses[-1]) < 300
+                          or self._login_rejected(verified or ""))
+        jar_txt, _, _ = self._ssh(f"cat {jar} 2>/dev/null; rm -f -- {jar}", timeout=10)
+        loaded = self._load_cookie_jar(jar_txt or "")
         if loaded and not failed:
             self._auth_cookies.update(loaded)
             self._last_authenticated = True
+            engine = getattr(self, "_engine_ref", None)
+            if engine is not None:
+                engine._auth_cookies.update(loaded)
+                engine._auth_headers.update(self._auth_headers)
             # Remember creds so the session guard can transparently re-login if it later expires.
             self._auth_login = {"url": url, "username": username, "password": password,
                                 "user_field": user_field, "pass_field": pass_field,
-                                "extra_data": extra}
+                                "extra_data": extra, "verify_url": verify_url}
             msg = (f"Logged in to {url} as '{username}'. Session cookies captured: {list(loaded.keys())}. "
                    f"ALL subsequent requests are now AUTHENTICATED.")
             if csrf_field:
@@ -6310,6 +6278,12 @@ class ToolExecutor:
         return False, (f"Login POST sent to {url} but no valid session was captured. "
                        f"Try different user_field/pass_field names or credentials. "
                        f"Response head: {self._truncate(body, 300)}")
+
+    @staticmethod
+    def _login_rejected(response: str) -> bool:
+        return bool(re.search(
+            r"""login failed|invalid (?:password|credential|user)|incorrect password|authentication failed|type\s*=\s*["']?password\b""",
+            response, re.I))
 
     def _tool_set_auth(self, args: dict) -> tuple[bool, str]:
         """Set authentication cookies/headers for authenticated scanning."""

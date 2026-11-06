@@ -222,7 +222,8 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("hydra_brute", "Brute-force with Hydra", {"target": _target, "service": _s}),
         # POST
         ("ssh_command", "Execute SSH command on Kali VM", {"command": _s}),
-        ("login_and_scan", "Login & capture session", {"url": _url, "username": _s, "password": _s}),
+        ("login_and_scan", "Login and verify the session at verify_url or the post-login redirect",
+         {"url": _url, "username": _s, "password": _s, "verify_url": _url}),
         ("set_auth", "Set auth cookies/headers", {"cookies": _s, "headers": _s}),
         # OSINT / RESEARCH
         ("searchsploit", "Search ExploitDB", {"query": _s}),
