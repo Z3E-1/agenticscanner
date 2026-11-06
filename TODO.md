@@ -7,7 +7,13 @@
 - Current regression suite: **258 passed**.
 - OBSV-2 now has a four-level benchmark runner. It verifies a fresh DVWA
   session per level and saves the scan reports, logs and `matrix.json`.
-  The authenticated live matrix is still pending.
+  The first attempted live matrix did not complete: all four levels hit the
+  30-minute timeout. The low-level log shows the authenticated session expired
+  because the benchmark passed cookies without reusable login credentials;
+  the runner now passes its verified DVWA login so the scanner can re-login.
+  That run also logged NVIDIA HTTP 403 and LM Studio connection/HTTP 400 AI
+  failures, so a completed live matrix remains pending until a usable provider
+  is configured and the benchmark is rerun.
 - OBSV-1 adds planner coverage by vulnerability class to the scan log and JSON
   report. The JSON also includes each planned endpoint and parameter. SQLi
   outcomes match the exact request, and an unverified finding does not count as

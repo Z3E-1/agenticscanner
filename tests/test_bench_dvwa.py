@@ -45,6 +45,9 @@ def test_benchmark_selects_session_report_and_redacts_log(tmp_path, monkeypatch)
     def scan(command, *, capture_output, timeout):
         assert timeout == 45 and capture_output
         assert command[command.index("--iterations") + 1] == "30"
+        assert command[command.index("--login-url") + 1] == "http://lab.test/login.php"
+        assert command[command.index("--login-user") + 1] == "admin"
+        assert command[command.index("--login-pass") + 1] == "secret"
         report = {
             "session_id": command[command.index("--session") + 1],
             "findings": [{"category": "sqli", "verified": True}, {"category": "xss", "verified": False},

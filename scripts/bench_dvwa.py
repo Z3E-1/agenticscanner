@@ -84,7 +84,13 @@ def run_level(args, base, level, directory):
     command = [
         sys.executable, "-m", "agenticscanner.cli", "scan", base,
         "--iterations", str(args.iterations), "--output", str(directory),
-        "--session", session_id, "--cookies", cookies, "--yes", "--no-rag",
+        "--session", session_id, "--cookies", cookies,
+        # Keep the verified initial session and let the scanner log in again when DVWA
+        # expires it during long scans. Passing cookies alone makes later exploit checks
+        # silently unauthenticated after the session lifetime elapses.
+        "--login-url", urljoin(base, "login.php"),
+        "--login-user", args.username, "--login-pass", args.password,
+        "--yes", "--no-rag",
     ]
     if args.provider:
         command += ["--provider", args.provider]
