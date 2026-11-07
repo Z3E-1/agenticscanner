@@ -4,7 +4,15 @@
 
 ### Implementation follow-up
 
-- Current regression suite: **267 passed** (2026-11-07, offline; no live scan).
+- Session integrity: detection tools now stop when an authenticated session is
+  known to be invalid and cannot be refreshed. Inconclusive checks do not erase
+  that state; a verified session or successful re-login restores testing.
+  This prevents unauthenticated responses from being presented as valid tests
+  of the protected application. Live acceptance remains unverified.
+- Coverage integrity: session-blocked cells are recorded as skipped and remain
+  eligible for testing after authentication recovers. Their output cannot mark
+  the cell confirmed or clean, even when it contains cached SQLmap text.
+- Current regression suite: **276 passed** (2026-11-07, offline; no live scan).
 - Provider reliability: HTTP 401/403 disables a provider for the current instance,
   including tool-to-text fallback. Local model calls now honor the caller timeout
   instead of silently raising it to 6000 seconds. Transient failures remain retryable.

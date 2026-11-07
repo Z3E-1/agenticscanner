@@ -847,6 +847,15 @@ class AgenticPentestEngine(ExploitationMixin):
         if not base:
             return
         out = output or ""
+        # Session failures are not vulnerability observations. In particular, do not
+        # accept cached sqlmap evidence or a negative probe from an unauthenticated
+        # response, and keep the cell eligible after authentication is restored.
+        if re.search(r"\[session\].*(?:session is DEAD|session remains invalid|not executed)", out, re.I):
+            key = self._coverage_action_key(action, action_input)
+            if key:
+                getattr(self, "_cov_attempted", set()).discard(key)
+                self._record_coverage_result(key, "skipped")
+            return
         cell = self._sqlmap_cell(action, action_input)
         confirmed_re = re.search(
             r"is vulnerable|identified the following injection|is\s+'?\w+'?\s+injectable|"

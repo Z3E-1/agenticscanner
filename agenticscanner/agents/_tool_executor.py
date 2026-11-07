@@ -57,6 +57,7 @@ class ToolExecutor:
         self._auth_headers = {}     # M12: Custom auth headers
         self._captcha_tokens = {}   # solved CAPTCHA tokens keyed by form field, for follow-up POSTs
         self._last_authenticated = False  # A.2: set once an automated login succeeds
+        self._session_blocked = False  # known expired session, not an inconclusive probe
         self._auth_login: dict = {}  # stored creds (url/user/pass/fields) for automatic re-login on session death
         self._session_last_checked = 0.0  # monotonic-ish stamp of the last session liveness check (throttle)
         self._session_context: dict = {}  # Captured CSRF tokens, Bearer tokens, etc.
@@ -315,7 +316,9 @@ class ToolExecutor:
     # silently died (expired, or the app logged us out) they otherwise waste minutes against a login
     # redirect and report "not injectable" — the exact DVWA miss the local bench surfaced. execute()
     # revalidates (and re-logs-in) the session right before any of these when a cookie jar is set.
-    _HEAVY_AUTH_TOOLS = _QP_TOOLS | {"sqlmap_forms", "sqlmap_post"}
+    _HEAVY_AUTH_TOOLS = _QP_TOOLS | {"sqlmap_forms", "sqlmap_post", "sqli_test",
+        "nosqli_test", "stored_xss_test", "cmdi_test", "access_control_test",
+        "csrf_test", "file_upload_test"}
 
     # A URL a server redirects an UNAUTHENTICATED request to — the login/sign-in page.
     _LOGIN_REDIRECT_RE = re.compile(r"(?i)(?:log[-_]?in|sign[-_]?in|logon|/sso|/auth\b|/account/login)")
@@ -363,8 +366,11 @@ class ToolExecutor:
     def _ensure_session(self, url: str) -> str:
         """Guard run before a heavy exploit tool: if an auth session is configured, make sure it is
         still alive; if it died, re-login with stored creds. Returns a note to prepend to the tool's
-        output (empty when nothing needed doing). Throttled to at most one live check per 30s."""
+        output (empty when nothing needed doing). A known failed session sets _session_blocked
+        so execute() cannot mistake an unauthenticated test for a valid result. Throttled to
+        at most one live check per 30s after successful verification."""
         if not self._auth_cookies:
+            self._session_blocked = False
             return ""                 # unauthenticated scan — nothing to guard
         import time as _t
         now = _t.monotonic()
@@ -373,21 +379,23 @@ class ToolExecutor:
         alive = self._session_alive(url)
         self._session_last_checked = now
         if alive is True:
+            self._session_blocked = False
             self._last_authenticated = True
             return ""
         if alive is None:
             return ""                 # inconclusive — don't disrupt the scan
         # alive is False → the session was bounced to login. Try to re-establish it.
         self._last_authenticated = False
+        self._session_blocked = True
         ok, _msg = self._relogin()
         if ok:
+            self._session_blocked = False
             self._last_authenticated = True
             self._session_last_checked = _t.monotonic()
             return "[session] stale session detected (302->login) — re-logged in before this test.\n"
         return ("[session] WARNING: the authenticated session is DEAD (server redirects to login) and "
-                "could not be refreshed (no stored credentials — scan was launched with --cookies). The "
-                "result below is likely UNAUTHENTICATED. Re-run with the login/login_and_scan tool, or "
-                "supply a fresh cookie, so exploit tools test the authenticated app.\n")
+                "could not be refreshed. This test was not executed; no vulnerability conclusion "
+                "can be drawn. Restore the session using login/login_and_scan or fresh cookies.\n")
 
     def _normalize_args(self, tool_name: str, args: dict) -> dict:
         """Normalize the LLM's arg-key variations to what tools expect. The small models freely use
@@ -452,6 +460,8 @@ class ToolExecutor:
                     sess_note = self._ensure_session(args.get("url") or args.get("target") or "")
                 except Exception as _se:
                     logger.debug("[session guard] %s: %s", tool_name, _se)
+                if getattr(self, "_session_blocked", False):
+                    return False, (sess_note or "[session] ERROR: authenticated session remains invalid; test not executed.\n")
             success, output = handler(args)
             # Strip ANSI escape codes from output to save tokens
             output = re.sub(r'\x1b\[[0-9;]*m', '', output)
@@ -6256,6 +6266,7 @@ class ToolExecutor:
         if loaded and not failed:
             self._auth_cookies.update(loaded)
             self._last_authenticated = True
+            self._session_blocked = False
             engine = getattr(self, "_engine_ref", None)
             if engine is not None:
                 engine._auth_cookies.update(loaded)
