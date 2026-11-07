@@ -96,6 +96,7 @@ class AIProvider:
         self._total_calls = 0
         self._total_errors = 0
         self._total_cached = 0
+        self._unavailable_providers: dict[str, int] = {}
         # last reasoning/chain-of-thought captured from a reasoning model (gpt-oss etc.), so the
         # engine/CLI can SHOW the model's thinking instead of discarding it.
         self._last_reasoning = ""
@@ -326,6 +327,17 @@ class AIProvider:
                 return self._providers[name]
         raise RuntimeError("No AI provider available! Set API keys in .env or run Ollama.")
 
+    def _disable_on_access_error(self, name: str, error: Exception) -> None:
+        """Do not retry rejected credentials until this provider instance is recreated."""
+        status = getattr(error, "status_code", None)
+        if status is None:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+        if status in (401, 403):
+            if not hasattr(self, "_unavailable_providers"):
+                self._unavailable_providers = {}
+            self._unavailable_providers[name] = status
+            logger.warning("[AI] %s disabled for this instance after HTTP %s; check credentials/access", name, status)
+
     async def chat(
         self,
         prompt: str,
@@ -354,10 +366,15 @@ class AIProvider:
         for pname in providers_to_try:
             if pname not in self._providers:
                 continue
+            if pname in getattr(self, "_unavailable_providers", {}):
+                errors.append(f"{pname}: disabled after HTTP {self._unavailable_providers[pname]}")
+                continue
 
             # Check rate limit (but allow if it's the last option)
             if not self._rate_limiter.can_call(pname):
-                remaining = [p for p in providers_to_try if p in self._providers and self._rate_limiter.can_call(p) and p != pname]
+                remaining = [p for p in providers_to_try if p in self._providers
+                             and p not in getattr(self, "_unavailable_providers", {})
+                             and self._rate_limiter.can_call(p) and p != pname]
                 if remaining:
                     wait = self._rate_limiter.get_wait_time(pname)
                     errors.append(f"{pname}: rate-limited ({wait:.0f}s)")
@@ -383,7 +400,7 @@ class AIProvider:
                         effective_prompt = "/no_think " + prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
-                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 6000)
+                effective_timeout = timeout
                 response = await asyncio.wait_for(
                     llm.ainvoke(messages), timeout=effective_timeout
                 )
@@ -444,6 +461,7 @@ class AIProvider:
             except KeyboardInterrupt:
                 raise
             except Exception as e:
+                self._disable_on_access_error(pname, e)
                 err_str = str(e)
                 short = err_str[:120] + "..." if len(err_str) > 120 else err_str
                 errors.append(f"{pname}: {short}")
@@ -487,11 +505,14 @@ class AIProvider:
             return {"content": content, "tool_calls": []}
 
         for pname in fc_providers:
+            if pname in getattr(self, "_unavailable_providers", {}):
+                continue
             # Check rate limit — wait if this is the last FC-capable provider
             if not self._rate_limiter.can_call(pname):
                 remaining_fc = [
                     p for p in fc_providers
                     if p != pname and p in self._providers and self._rate_limiter.can_call(p)
+                    and p not in getattr(self, "_unavailable_providers", {})
                 ]
                 if remaining_fc:
                     wait = self._rate_limiter.get_wait_time(pname)
@@ -533,6 +554,7 @@ class AIProvider:
                     return {"content": content, "tool_calls": []}
                 return {"content": content, "tool_calls": tool_calls}
             except Exception as e:
+                self._disable_on_access_error(pname, e)
                 err_str = str(e)
                 short = err_str[:120] + "..." if len(err_str) > 120 else err_str
                 errors.append(f"{pname}: {short}")

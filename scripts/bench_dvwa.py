@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -76,6 +77,25 @@ def summarize(report):
     }
 
 
+def diagnose_log(log):
+    """Return fixed observations, never raw log content or model-generated advice."""
+    observations = set()
+    for line in log.splitlines():
+        lower = line.lower()
+        if "[ai]" in lower and "failed" in lower:
+            if re.search(r"(?:error code:|http)\s*(?:401|403)\b", lower):
+                observations.add("AI provider rejected access (HTTP 401/403).")
+            elif "connection error" in lower:
+                observations.add("AI provider connection failed.")
+            elif re.search(r"(?:error code:|http)\s*400\b", lower):
+                observations.add("AI provider rejected a request (HTTP 400).")
+        if "[ai]" in lower and "timed out" in lower:
+            observations.add("An AI provider call timed out.")
+        if "[session]" in lower and "session is dead" in lower:
+            observations.add("The scanner reported an expired authenticated session.")
+    return sorted(observations)
+
+
 def run_level(args, base, level, directory):
     with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
         cookies = authenticate(client, base, level, args.username, args.password)
@@ -106,7 +126,11 @@ def run_level(args, base, level, directory):
     (directory / "scan.log").write_text(log, encoding="utf-8")
     if run is None or run.returncode:
         message = "Scan timed out" if run is None else f"Scanner exited with code {run.returncode}"
-        raise ValueError(f"{message}. See {directory / 'scan.log'}")
+        return {"level": level, "error": f"{message}. See {directory / 'scan.log'}",
+                "seconds": round(time.monotonic() - started, 1),
+                "timeout_seconds": args.timeout, "timed_out": run is None,
+                "returncode": None if run is None else run.returncode,
+                "log": str(directory / "scan.log"), "diagnostics": diagnose_log(log)}
     for path in sorted(directory.glob("agentic_report_*.json")):
         report = json.loads(path.read_text(encoding="utf-8"))
         if report.get("session_id") == session_id and not report.get("interrupted"):
@@ -148,6 +172,8 @@ def main():
     for row in rows:
         if "error" in row:
             print(f"{row['level']} | ERROR: {row['error']}")
+            for observation in row.get("diagnostics", []):
+                print(f"  {observation}")
             continue
         print(f"{row['level']} | {row['seconds']} | {row['findings']} | {row['confirmed']} | "
               f"{row['actions_ok']}/{row['actions_failed']}")

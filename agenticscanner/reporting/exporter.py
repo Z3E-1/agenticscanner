@@ -283,6 +283,14 @@ def export_markdown(report: dict) -> str:
         "",
     ]
     
+    warnings = report.get("coverage_warnings", [])
+    if warnings:
+        from html import escape
+        lines.extend(["## Coverage limitations", "",
+                      "Untested areas may contain vulnerabilities; no findings does not establish full coverage.", ""])
+        lines.extend("- " + escape(str(warning)).replace("\n", " ") for warning in warnings)
+        lines.append("")
+
     # Executive summary from AI
     ai_summary = report.get("ai_executive_summary", "")
     if ai_summary and not ai_summary.startswith("Failed"):

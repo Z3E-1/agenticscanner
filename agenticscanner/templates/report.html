@@ -181,6 +181,14 @@
             {% endif %}
         </div>
 
+        {% if coverage_warnings %}
+        <section class="summary-box" aria-label="Coverage limitations">
+            <h2>Coverage limitations</h2>
+            <p>Untested areas may contain vulnerabilities; no findings does not establish full coverage.</p>
+            <ul>{% for warning in coverage_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+        </section>
+        {% endif %}
+
         <!-- Risk Score -->
         {% set max_cvss = [] %}
         {% for f in findings %}

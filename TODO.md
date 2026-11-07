@@ -4,7 +4,14 @@
 
 ### Implementation follow-up
 
-- Current regression suite: **258 passed**.
+- Current regression suite: **267 passed** (2026-11-07, offline; no live scan).
+- Provider reliability: HTTP 401/403 disables a provider for the current instance,
+  including tool-to-text fallback. Local model calls now honor the caller timeout
+  instead of silently raising it to 6000 seconds. Transient failures remain retryable.
+- Benchmark failures now retain elapsed time, timeout, exit code and fixed diagnostic
+  observations in the matrix without copying raw logs into diagnostics.
+- Main HTML and Markdown reports now display coverage warnings. Secondary bounty
+  reports and the zero-finding Markdown export path still need follow-up.
 - OBSV-2 now has a four-level benchmark runner. It verifies a fresh DVWA
   session per level and saves the scan reports, logs and `matrix.json`.
   The first attempted live matrix did not complete: all four levels hit the
@@ -519,7 +526,7 @@ error}. Makes regressions obvious at a glance and feeds the eval harness.
 authenticated PHPSESSID, then scan) into a single `make bench` / `scripts/bench_dvwa.sh` that prints the
 results matrix and the per-class coverage, so every orchestration change is measured the same way.
 Expected baseline today: 0 confirmed injectable vulns at all levels — the target is ≥ the DVWA low set
-confirmed at low, degrading sensibly at medium/high, and **0 false positives at impossible** (already true).
+confirmed at low, degrading sensibly at medium/high, and **0 false positives at impossible** (requires a completed live run on the current code).
 
 **Acceptance.** `scripts/bench_dvwa.sh` reproduces the matrix in `docs/scanner-dvwa-level-analysis.md`.
 The runner is implemented and the offline regression tests pass. A fresh run against a live DVWA instance remains pending.
@@ -531,7 +538,7 @@ On the DVWA bench, authenticated, 30 iterations:
 - **low:** confirms SQLi (incl. blind), reflected+stored XSS, command injection, LFI, file upload, CSRF.
 - **medium:** confirms the same via POST-form routing + basic bypass.
 - **high:** confirms the subset still exploitable via escalated payloads.
-- **impossible:** **0** confirmed injectable findings (no false positives) — already satisfied.
+- **impossible:** **0** confirmed injectable findings (no false positives) — not yet verified on the current code; the latest run timed out.
 - Across all: `fetch_page` ≤ 20% of actions, 0 "stuck in fetch_page loop" diagnoses, `sqlmap_url`/forms
   runs at least once per unconfirmed injectable param, report headline reflects confirmed exploitation.
 
