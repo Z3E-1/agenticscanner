@@ -6,6 +6,7 @@ Uses centralized VulnDB for CVSS, CWE, and remediation data.
 import json
 import logging
 import os
+from html import escape
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -72,6 +73,7 @@ class BountyReportGenerator:
             "severity_breakdown": self._severity_breakdown(enriched),
             "findings": enriched,
             "total_findings": len(enriched),
+            "coverage_warnings": list(scan_result.get("coverage_warnings", [])),
             "scan_metadata": {
                 "duration_seconds": duration,
                 "start_time": start_time,
@@ -127,10 +129,16 @@ class BountyReportGenerator:
             f"**Scanner:** {report['scanner']}",
             f"**Methodology:** {report['methodology']}",
             f"\n## Executive Summary\n{report['executive_summary']}",
-            f"\n## Severity Breakdown",
         ]
 
         breakdown = report["severity_breakdown"]
+        if report.get("coverage_warnings"):
+            md.extend(["\n## Coverage limitations\n",
+                       "Untested areas may contain vulnerabilities; no findings does not establish full coverage.\n"])
+            md.extend("- " + escape(str(warning)).replace("\n", " ")
+                      for warning in report["coverage_warnings"])
+
+        md.append("\n## Severity Breakdown")
         for sev in ["critical", "high", "medium", "low", "info"]:
             count = breakdown.get(sev, 0)
             if count:
@@ -187,6 +195,16 @@ class BountyReportGenerator:
                 <p><strong>Remediation:</strong> {f.get('remediation', 'N/A')}</p>
             </div>"""
 
+        coverage_html = ""
+        if report.get("coverage_warnings"):
+            items = "".join("<li>" + escape(str(warning)) + "</li>"
+                            for warning in report["coverage_warnings"])
+            coverage_html = (
+                '<section class="summary" aria-label="Coverage limitations">'
+                '<h2>Coverage limitations</h2>'
+                '<p>Untested areas may contain vulnerabilities; no findings does not establish full coverage.</p>'
+                f'<ul>{items}</ul></section>'
+            )
         breakdown = report["severity_breakdown"]
         html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{report['title']}</title>
@@ -205,6 +223,7 @@ code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; }}
 </style></head><body>
 <h1>🔒 {report['title']}</h1>
 <p><em>{report['date']} | {report['scanner']}</em></p>
+{coverage_html}
 
 <div class="summary">
 <h2>Executive Summary</h2>

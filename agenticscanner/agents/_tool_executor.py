@@ -4141,7 +4141,7 @@ class ToolExecutor:
             return float(m.group(1)), m.group(2)
         return 0.0, "0"
 
-    def _already_tested(self, tool: str, url: str, param: str = "") -> bool:
+    def _tested_target_key(self, tool: str, url: str, param: str = "") -> str:
         """Hard per-(tool, endpoint, param) guard for EXPENSIVE tools so the agent
         cannot loop the same heavy test — one live scan fired sqlmap at the same
         endpoint 7× (~minutes each). Normalises the URL first so '/fi/.?page=' and
@@ -4157,7 +4157,14 @@ class ToolExecutor:
                 param = ",".join(sorted(k.split("=")[0] for k in q.split("&") if k))
             except Exception:
                 param = ""
-        key = f"{tool}::{base}::{param}"
+        return f"{tool}::{base}::{param}"
+
+    def _release_tested_target(self, tool: str, url: str, param: str = "") -> None:
+        """Release a transport-failed reservation when the planner grants a retry."""
+        self._tested_targets.discard(self._tested_target_key(tool, url, param))
+
+    def _already_tested(self, tool: str, url: str, param: str = "") -> bool:
+        key = self._tested_target_key(tool, url, param)
         if key in self._tested_targets:
             return True
         self._tested_targets.add(key)

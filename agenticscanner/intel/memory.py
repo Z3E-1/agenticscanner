@@ -34,6 +34,9 @@ class ScanSession:
     urls_discovered: list = field(default_factory=list)
     parameters_found: list = field(default_factory=list)
     forms_found: list = field(default_factory=list)
+    # JSON-safe records for captured request fields and their source page. Legacy
+    # sessions omit this field and retain their existing name-only form fallback.
+    coverage_forms: list[dict] = field(default_factory=list)
     findings: list = field(default_factory=list)
     actions_taken: list = field(default_factory=list)
     failed_actions: list = field(default_factory=list)

@@ -333,6 +333,7 @@ class AgenticPentestEngine(ExploitationMixin):
                     self.kb.urls_discovered = loaded.urls_discovered
                     self.kb.parameters_found = loaded.parameters_found
                     self.kb.forms_found = loaded.forms_found
+                    self._restore_coverage_forms(loaded.coverage_forms)
                     self.kb.notes = loaded.notes
                     self.kb._action_hashes = set(loaded.action_hashes)
                     self.kb.actions_taken = loaded.actions_taken
@@ -868,6 +869,23 @@ class AgenticPentestEngine(ExploitationMixin):
                 positive.add(cell)
                 self._positive_sqlmap_cells = positive
                 getattr(self, "_negative_sqlmap_cells", {}).pop(cell, None)
+        elif re.search(r"timed? out|\btimeout\b|connection (?:refused|reset|aborted)|unable to connect|could not (?:connect|resolve)|network is unreachable", out, re.I):
+            key = self._coverage_action_key(action, action_input)
+            if key:
+                failures = getattr(self, "_coverage_transient_failures", {})
+                failures[key] = failures.get(key, 0) + 1
+                self._coverage_transient_failures = failures
+                # One retry, after fresh cells. Exhaustion remains an error, never clean.
+                if failures[key] < 2:
+                    getattr(self, "_cov_attempted", set()).discard(key)
+                    executor = getattr(self, "executor", None)
+                    if executor is not None and action == "sqlmap_url":
+                        executor._release_tested_target(action, str(action_input.get("url") or ""),
+                                                       str(action_input.get("param") or ""))
+                else:
+                    self._mark_cov_attempted(key)
+                self._record_coverage_result(key, "error")
+            return
         elif cell is not None and re.search(
                 r"all tested parameters do not appear to be injectable", out, re.I
         ) and not re.search(r"timed out|connection refused|unable to connect|missing parameter|not present|blocked|skipped", out, re.I):
@@ -1102,7 +1120,8 @@ class AgenticPentestEngine(ExploitationMixin):
         counts = Counter(k[2].removesuffix("-post") for k in attempted)
         def priority(cell):
             category = cell[2][2].removesuffix("-post")
-            return counts[category], order.get(category, 9)
+            retry = getattr(self, "_coverage_transient_failures", {}).get(cell[2], 0)
+            return bool(retry), counts[category], order.get(category, 9)
         for tool, args, key in sorted(self._coverage_worklist(), key=priority):
             if key in attempted:
                 continue
@@ -3358,6 +3377,25 @@ ITER: {self.iteration}/{self.max_iterations}
 
     # -- Session Save (P8) --
 
+    def _persisted_coverage_forms(self):
+        return [{"method": method, "url": url, "fields": fields,
+                 "source": getattr(self, "_coverage_form_sources", {}).get(url, "")}
+                for (method, url), fields in getattr(self, "_coverage_forms", {}).items()]
+
+    def _restore_coverage_forms(self, records):
+        self._coverage_forms = {}
+        self._coverage_form_sources = {}
+        for record in records:
+            if not isinstance(record, dict) or record.get("method") != "POST":
+                continue
+            url, fields = record.get("url"), record.get("fields")
+            if not isinstance(url, str) or not isinstance(fields, dict):
+                continue
+            self._coverage_forms[("POST", url)] = fields
+            source = record.get("source")
+            if isinstance(source, str) and source:
+                self._coverage_form_sources[url] = source
+
     def _save_session(self):
         if not self._session_mgr:
             return
@@ -3372,6 +3410,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 urls_discovered=self.kb.urls_discovered[:200],
                 parameters_found=self.kb.parameters_found[:100],
                 forms_found=self.kb.forms_found,
+                coverage_forms=self._persisted_coverage_forms(),
                 findings=[f.to_dict() for f in self.kb.findings],
                 actions_taken=self.kb.actions_taken,
                 failed_actions=self.kb.failed_actions,
@@ -4627,7 +4666,7 @@ CRITICAL RULES — follow exactly:
         print(f"[*] Log: {self.log_file}")
 
         # v7: Export SARIF, CSV, Markdown
-        if export_report and self.kb.findings:
+        if export_report:
             try:
                 base_name = f"agentic_report_{ts}"
                 exported = export_report(report, self.output_dir, base_name)
@@ -4637,10 +4676,11 @@ CRITICAL RULES — follow exactly:
                 logger.debug(f"[Report] Export error: {e}")
 
         # v6: Generate bounty-ready reports (HTML/MD/JSON with CVSS scoring)
-        if self._bounty_report and self.kb.findings:
+        if self._bounty_report:
             try:
                 scan_result = {
                     "target": self.target,
+                    "coverage_warnings": report["coverage_warnings"],
                     "findings": [f.to_dict() for f in self.kb.findings],
                     "start_time": datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
                     "duration_seconds": elapsed,
@@ -4704,6 +4744,7 @@ CRITICAL RULES — follow exactly:
                     urls_discovered=self.kb.urls_discovered[:200],
                     parameters_found=self.kb.parameters_found[:100],
                     forms_found=self.kb.forms_found,
+                    coverage_forms=self._persisted_coverage_forms(),
                     findings=[f.to_dict() for f in self.kb.findings],
                     actions_taken=self.kb.actions_taken,
                     failed_actions=self.kb.failed_actions,

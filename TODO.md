@@ -1,9 +1,15 @@
 # AgenticScanner — Engine Improvement TODO
 
-## Verification update — 2026-11-06
+## Verification update — 2026-11-08
 
 ### Implementation follow-up
 
+- Transient transport failures now receive one planner retry after fresh cells;
+  exhausted retries stay errors. The SQLmap GET dedup reservation is released
+  for that retry so the executor actually runs it.
+- Captured POST form fields and source pages now survive session save/resume,
+  including completion-time saves. Legacy sessions remain loadable; duplicate
+  form-field capture and arbitrary multipart replay still require follow-up.
 - Session integrity: detection tools now stop when an authenticated session is
   known to be invalid and cannot be refreshed. Inconclusive checks do not erase
   that state; a verified session or successful re-login restores testing.
@@ -12,14 +18,14 @@
 - Coverage integrity: session-blocked cells are recorded as skipped and remain
   eligible for testing after authentication recovers. Their output cannot mark
   the cell confirmed or clean, even when it contains cached SQLmap text.
-- Current regression suite: **276 passed** (2026-11-07, offline; no live scan).
+- Current regression suite: **287 passed** (2026-11-08, offline; no live scan).
 - Provider reliability: HTTP 401/403 disables a provider for the current instance,
   including tool-to-text fallback. Local model calls now honor the caller timeout
   instead of silently raising it to 6000 seconds. Transient failures remain retryable.
 - Benchmark failures now retain elapsed time, timeout, exit code and fixed diagnostic
   observations in the matrix without copying raw logs into diagnostics.
-- Main HTML and Markdown reports now display coverage warnings. Secondary bounty
-  reports and the zero-finding Markdown export path still need follow-up.
+- Main and secondary bounty HTML/Markdown reports display coverage warnings;
+  JSON retains them. Zero-finding scans now also produce these exports.
 - OBSV-2 now has a four-level benchmark runner. It verifies a fresh DVWA
   session per level and saves the scan reports, logs and `matrix.json`.
   The first attempted live matrix did not complete: all four levels hit the
@@ -76,8 +82,8 @@
 - Renderer failures add an explicit reduced-coverage observation and JSON report
   warning. Static HTTP audit remains available.
 - Still unverified/incomplete: live DVWA acceptance matrix, raw multipart replay,
-  live sqlmap token refresh validation, full per-cell lifecycle/retry policy, persisted
-  form metadata, browser fallback banner in every report format, and the remaining
+  live sqlmap token refresh validation, full per-cell lifecycle/retry policy,
+  coverage warnings in remaining specialized report formats, and the remaining
   historical completion criteria. These are not covered by the passing test count.
 
 The initial checkpoint below is historical; the follow-up above supersedes it.
