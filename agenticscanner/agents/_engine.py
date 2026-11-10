@@ -1053,7 +1053,10 @@ class AgenticPentestEngine(ExploitationMixin):
                 captured = getattr(self, "_coverage_forms", {}).get(("POST", action_url))
                 source = getattr(self, "_coverage_form_sources", {}).get(action_url)
                 source_args = {"form_source": source} if source else {}
-                companions = dict(captured or {})
+                # A form may submit repeated names (checkboxes, hidden defaults).
+                # Keep ordered pairs; older sessions stored a name/value mapping.
+                companions = (list(captured.items()) if isinstance(captured, dict)
+                              else [(name, value) for name, value in (captured or [])])
                 if captured is not None:
                     cells = [c for c in cells if c[2] != key]
                     cells.append(("sqlmap_post", {"url": action_url, "param": param,
@@ -1064,7 +1067,7 @@ class AgenticPentestEngine(ExploitationMixin):
                     for entry in self.kb.parameters_found:
                         if entry.startswith(prefix):
                             name = entry[len(prefix):].strip()
-                            companions[name] = "Submit" if name.lower() == "submit" else "1"
+                            companions.append((name, "Submit" if name.lower() == "submit" else "1"))
                 tools = [("xss_test", "xss"), ("ssti_test", "ssti"), ("crlf_test", "crlf"), ("nosqli_test", "nosqli")]
                 if param.lower() in self._LFI_PARAM_HINTS:
                     tools.append(("lfi_test", "lfi"))
@@ -1073,9 +1076,8 @@ class AgenticPentestEngine(ExploitationMixin):
                 if param.lower() in {"url", "uri", "src", "dest", "next", "redirect", "callback"}:
                     tools.extend([("ssrf_test", "ssrf"), ("open_redirect_test", "redirect")])
                 for tool, category in tools:
-                    body = dict(companions)
-                    if tool == "cmdi_test":
-                        body.pop(param, None)
+                    body = [(name, value) for name, value in companions
+                            if tool != "cmdi_test" or name != param]
                     cells.append((tool, {"url": action_url, "param": param, "method": "POST",
                                   "data": urlencode(body), **source_args},
                                   (self._norm_base(action_url), param, category + "-post")))
@@ -3389,7 +3391,10 @@ ITER: {self.iteration}/{self.max_iterations}
             if not isinstance(record, dict) or record.get("method") != "POST":
                 continue
             url, fields = record.get("url"), record.get("fields")
-            if not isinstance(url, str) or not isinstance(fields, dict):
+            pairs_valid = isinstance(fields, list) and all(
+                isinstance(pair, (list, tuple)) and len(pair) == 2
+                and all(isinstance(value, str) for value in pair) for pair in fields)
+            if not isinstance(url, str) or not (isinstance(fields, dict) or pairs_valid):
                 continue
             self._coverage_forms[("POST", url)] = fields
             source = record.get("source")

@@ -105,7 +105,7 @@ def _finding_to_sarif_result(finding: dict, rule_id: str, target: str) -> dict:
         ],
     }
     # Verification status
-    verified = finding.get("verified", False)
+    verified = finding.get("verified") is True
     result["properties"] = {
         "verified": verified,
         "category": finding.get("category", "unknown"),
@@ -225,7 +225,7 @@ def export_csv(report: dict) -> str:
             "cwe": f.get("cwe", ""),
             "cvss": f.get("cvss", ""),
             "owasp": f.get("owasp", ""),
-            "verified": "YES" if f.get("verified") else "NO",
+            "verified": "YES" if f.get("verified") is True else "NO",
             "tool": f.get("tool", ""),
             "evidence": str(f.get("evidence", ""))[:200],
             "remediation": str(f.get("remediation", ""))[:300],
@@ -322,7 +322,7 @@ def export_markdown(report: dict) -> str:
         for idx, f in enumerate(sorted_findings, 1):
             sev = f.get("severity", "info")
             emoji = _SEVERITY_EMOJI.get(sev, "⚪")
-            verified = "✅ Verified" if f.get("verified") else "⚠️ Unverified"
+            verified = "✅ Verified" if f.get("verified") is True else "⚠️ Unverified"
             cat = f.get("category", "unknown")
             
             lines.extend([

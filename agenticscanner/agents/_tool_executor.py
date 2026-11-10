@@ -4377,10 +4377,10 @@ class ToolExecutor:
                     continue
                 # Preserve values including hidden CSRF fields for later POST routing.
                 forms = getattr(eng, "_coverage_forms", {})
-                forms[(method, action)] = {
-                    inp["name"]: str(inp.get("value") or "")
+                forms[(method, action)] = [
+                    (inp["name"], str(inp.get("value") or ""))
                     for inp in (f.get("inputs") or []) if inp.get("name")
-                }
+                ]
                 eng._coverage_forms = forms
                 if method == "POST" and purl:
                     sources = getattr(eng, "_coverage_form_sources", {})

@@ -73,6 +73,8 @@ class BountyReportGenerator:
             "severity_breakdown": self._severity_breakdown(enriched),
             "findings": enriched,
             "total_findings": len(enriched),
+            "verified_findings": sum(f.get("verified") is True for f in enriched),
+            "unverified_findings": sum(f.get("verified") is not True for f in enriched),
             "coverage_warnings": list(scan_result.get("coverage_warnings", [])),
             "scan_metadata": {
                 "duration_seconds": duration,
@@ -98,10 +100,12 @@ class BountyReportGenerator:
         info = sum(1 for f in findings if f.get("severity") == "info")
 
         return (
-            f"Security assessment of {target} identified {len(findings)} vulnerabilities: "
+            f"Security assessment of {target} recorded {len(findings)} findings: "
             f"{critical} Critical, {high} High, {medium} Medium, {low} Low, {info} Info. "
             f"Scan duration: {duration:.0f}s. "
-            f"{'CRITICAL issues require immediate attention.' if critical else ''}"
+            f"{sum(f.get('verified') is True for f in findings)} verified findings; "
+            f"{sum(f.get('verified') is not True for f in findings)} unverified findings require manual verification. "
+            "Verification of a finding does not necessarily establish exploitability."
         )
 
     def _severity_breakdown(self, findings: list) -> dict:
@@ -151,6 +155,7 @@ class BountyReportGenerator:
             cvss = f.get("cvss_score", 0)
             cwe = f.get("cwe", "")
             md.append(f"### {i}. [{sev}] {f.get('title', 'Unknown')} (CVSS: {cvss})")
+            md.append("\n**Status:** " + ("Verified finding" if f.get("verified") is True else "Unverified — needs manual verification"))
             md.append(f"\n**Category:** {f.get('category', 'N/A')}")
             if cwe:
                 md.append(f"**CWE:** {cwe}")
@@ -184,6 +189,7 @@ class BountyReportGenerator:
             findings_html += f"""
             <div class="finding" style="border-left: 4px solid {color};">
                 <h3>{i}. <span style="color:{color}">[{sev.upper()}]</span> {f.get('title', 'Unknown')}</h3>
+                <p><strong>Status:</strong> {"Verified finding" if f.get("verified") is True else "Unverified — needs manual verification"}</p>
                 <div class="meta">
                     <span>CVSS: <strong>{f.get('cvss_score', 0)}</strong></span>
                     <span>Category: <strong>{f.get('category', 'N/A')}</strong></span>

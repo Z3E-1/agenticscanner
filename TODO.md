@@ -1,15 +1,21 @@
 # AgenticScanner — Engine Improvement TODO
 
-## Verification update — 2026-11-08
+## Verification update — 2026-11-10
 
 ### Implementation follow-up
 
+- POST capture, planner and session restore now preserve ordered duplicate field
+  names and values. Legacy dictionary records remain supported. Multiple forms
+  sharing one action and multi-select extraction still require follow-up.
+- Report verification flags require boolean true; string values such as "false"
+  no longer appear verified. Bounty summaries distinguish verified findings
+  from unverified candidates instead of declaring every candidate a vulnerability.
 - Transient transport failures now receive one planner retry after fresh cells;
   exhausted retries stay errors. The SQLmap GET dedup reservation is released
   for that retry so the executor actually runs it.
 - Captured POST form fields and source pages now survive session save/resume,
-  including completion-time saves. Legacy sessions remain loadable; duplicate
-  form-field capture and arbitrary multipart replay still require follow-up.
+  including completion-time saves. Legacy sessions remain loadable;
+  arbitrary multipart replay still requires follow-up.
 - Session integrity: detection tools now stop when an authenticated session is
   known to be invalid and cannot be refreshed. Inconclusive checks do not erase
   that state; a verified session or successful re-login restores testing.
@@ -18,7 +24,7 @@
 - Coverage integrity: session-blocked cells are recorded as skipped and remain
   eligible for testing after authentication recovers. Their output cannot mark
   the cell confirmed or clean, even when it contains cached SQLmap text.
-- Current regression suite: **287 passed** (2026-11-08, offline; no live scan).
+- Current regression suite: **295 passed** (2026-11-10, offline; no live scan).
 - Provider reliability: HTTP 401/403 disables a provider for the current instance,
   including tool-to-text fallback. Local model calls now honor the caller timeout
   instead of silently raising it to 6000 seconds. Transient failures remain retryable.
