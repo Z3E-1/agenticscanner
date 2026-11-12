@@ -93,5 +93,24 @@ def test_failed_scan_keeps_diagnostics_without_counting_findings(tmp_path, monke
     assert "testcookie" not in (tmp_path / "low" / "scan.log").read_text(encoding="utf-8")
 
 
+def test_authentication_failure_keeps_complete_diagnostic_row(tmp_path, monkeypatch):
+    def fail(*args):
+        raise ValueError("DVWA login form was not found")
+
+    monkeypatch.setattr(bench_dvwa, "authenticate", fail)
+    args = SimpleNamespace(username="admin", password="secret", iterations=30, provider="", timeout=45)
+    ticks = iter([100.0, 102.5])
+    monkeypatch.setattr(bench_dvwa.time, "monotonic", lambda: next(ticks))
+    directory = tmp_path / "low"
+
+    row = bench_dvwa.run_level(args, "http://lab.test/", "low", directory)
+
+    assert row["error"].startswith("DVWA login form was not found")
+    assert row["seconds"] == 2.5 and row["timeout_seconds"] == 45
+    assert row["timed_out"] is False and row["returncode"] is None
+    assert row["log"] == "" and row["diagnostics"] == []
+    assert not directory.exists()
+
+
 def test_diagnostics_do_not_classify_target_http_errors_as_provider_errors():
     assert bench_dvwa.diagnose_log("target HTTP 403\nAI advice: HTTP 401\n") == []

@@ -97,46 +97,68 @@ def diagnose_log(log):
 
 
 def run_level(args, base, level, directory):
-    with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
-        cookies = authenticate(client, base, level, args.username, args.password)
-    directory.mkdir()
-    session_id = f"dvwa-{level}-{uuid4().hex[:10]}"
-    command = [
-        sys.executable, "-m", "agenticscanner.cli", "scan", base,
-        "--iterations", str(args.iterations), "--output", str(directory),
-        "--session", session_id, "--cookies", cookies,
-        # Keep the verified initial session and let the scanner log in again when DVWA
-        # expires it during long scans. Passing cookies alone makes later exploit checks
-        # silently unauthenticated after the session lifetime elapses.
-        "--login-url", urljoin(base, "login.php"),
-        "--login-user", args.username, "--login-pass", args.password,
-        "--yes", "--no-rag",
-    ]
-    if args.provider:
-        command += ["--provider", args.provider]
     started = time.monotonic()
-    try:
-        run = subprocess.run(command, capture_output=True, timeout=args.timeout)
-        output = run.stdout + b"\n" + run.stderr
-    except subprocess.TimeoutExpired as error:
-        output = (error.stdout or b"") + b"\n" + (error.stderr or b"")
-        run = None
-    sid = cookies.split(";", 1)[0].split("=", 1)[1]
-    log = output.decode("utf-8", errors="replace").replace(sid, "[SESSION REDACTED]")
-    (directory / "scan.log").write_text(log, encoding="utf-8")
-    if run is None or run.returncode:
-        message = "Scan timed out" if run is None else f"Scanner exited with code {run.returncode}"
-        return {"level": level, "error": f"{message}. See {directory / 'scan.log'}",
+    log_file = directory / "scan.log"
+
+    def error_row(error):
+        diagnostics = []
+        if log_file.is_file():
+            try:
+                diagnostics = diagnose_log(log_file.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                diagnostics = []
+        message = str(error)
+        if log_file.is_file():
+            message = f"{message}. See {log_file}"
+        return {"level": level, "error": message,
                 "seconds": round(time.monotonic() - started, 1),
-                "timeout_seconds": args.timeout, "timed_out": run is None,
-                "returncode": None if run is None else run.returncode,
-                "log": str(directory / "scan.log"), "diagnostics": diagnose_log(log)}
-    for path in sorted(directory.glob("agentic_report_*.json")):
-        report = json.loads(path.read_text(encoding="utf-8"))
-        if report.get("session_id") == session_id and not report.get("interrupted"):
-            return {"level": level, "seconds": round(time.monotonic() - started, 1),
-                    "report": str(path), **summarize(report)}
-    raise ValueError(f"No completed report for this session. See {directory / 'scan.log'}")
+                "timeout_seconds": args.timeout, "timed_out": False,
+                "returncode": None,
+                "log": str(log_file) if log_file.is_file() else "",
+                "diagnostics": diagnostics}
+
+    try:
+        with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+            cookies = authenticate(client, base, level, args.username, args.password)
+        directory.mkdir()
+        session_id = f"dvwa-{level}-{uuid4().hex[:10]}"
+        command = [
+            sys.executable, "-m", "agenticscanner.cli", "scan", base,
+            "--iterations", str(args.iterations), "--output", str(directory),
+            "--session", session_id, "--cookies", cookies,
+            # Keep the verified initial session and let the scanner log in again when DVWA
+            # expires it during long scans. Passing cookies alone makes later exploit checks
+            # silently unauthenticated after the session lifetime elapses.
+            "--login-url", urljoin(base, "login.php"),
+            "--login-user", args.username, "--login-pass", args.password,
+            "--yes", "--no-rag",
+        ]
+        if args.provider:
+            command += ["--provider", args.provider]
+        try:
+            run = subprocess.run(command, capture_output=True, timeout=args.timeout)
+            output = run.stdout + b"\n" + run.stderr
+        except subprocess.TimeoutExpired as error:
+            output = (error.stdout or b"") + b"\n" + (error.stderr or b"")
+            run = None
+        sid = cookies.split(";", 1)[0].split("=", 1)[1]
+        log = output.decode("utf-8", errors="replace").replace(sid, "[SESSION REDACTED]")
+        log_file.write_text(log, encoding="utf-8")
+        if run is None or run.returncode:
+            message = "Scan timed out" if run is None else f"Scanner exited with code {run.returncode}"
+            return {"level": level, "error": f"{message}. See {log_file}",
+                    "seconds": round(time.monotonic() - started, 1),
+                    "timeout_seconds": args.timeout, "timed_out": run is None,
+                    "returncode": None if run is None else run.returncode,
+                    "log": str(log_file), "diagnostics": diagnose_log(log)}
+        for path in sorted(directory.glob("agentic_report_*.json")):
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report.get("session_id") == session_id and not report.get("interrupted"):
+                return {"level": level, "seconds": round(time.monotonic() - started, 1),
+                        "report": str(path), **summarize(report)}
+        raise ValueError("No completed report for this session")
+    except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
+        return error_row(error)
 
 
 def main():
@@ -165,7 +187,9 @@ def main():
         try:
             rows.append(run_level(args, base, level, root / level))
         except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
-            rows.append({"level": level, "error": str(error)})
+            rows.append({"level": level, "error": str(error), "seconds": 0.0,
+                         "timeout_seconds": args.timeout, "timed_out": False,
+                         "returncode": None, "log": "", "diagnostics": []})
         (root / "matrix.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
     print("\nLevel | Seconds | Findings | Confirmed | Actions ok/fail")

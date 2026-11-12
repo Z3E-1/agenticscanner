@@ -1,4 +1,4 @@
-# AgenticScanner — Engine Improvement TODO
+﻿# AgenticScanner — Engine Improvement TODO
 
 ## Verification update — 2026-11-13 (session 2)
 
@@ -29,6 +29,16 @@
   [--json]` exits 1 when a selected prerequisite is missing. `agenticscanner
   preflight` works after an editable install. Documented in
   `docs/lab-preflight.md`; offline tests cover selection, JSON and exit codes.
+- **Session-integrity gap closed (audit follow-up).** The dead-session guard now
+  covers `web_audit` as well as the heavy exploit tools, and applies to
+  header-only (Bearer/token) authentication, not just cookie jars. An expired
+  token answered with HTTP 401 is treated as a dead session; 401 on an
+  unauthenticated probe stays inconclusive. A blocked tool is recorded as
+  skipped, so an unauthenticated login-page response cannot become a finding.
+- **Benchmark diagnostic rows completed (audit follow-up).** Every failed level
+  now keeps elapsed seconds, the configured timeout, `timed_out`, return code,
+  log path and fixed diagnostics — including authentication failures and
+  missing-report errors, which previously degraded to `{level, error}`.
 - Still open: live four-level DVWA matrix (no scan was started in this session),
   raw multipart replay, live sqlmap token-refresh acceptance, full per-cell
   lifecycle/retry policy, and the historical EXPL-3/EXPL-4 breadth items.
@@ -263,15 +273,15 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 | ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
 | ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
 | ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | P1 | L | [x] |
-| ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
+| ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [x] |
 | AUTH-LOGIN | `_tool_login` submits the WHOLE login form (submit button + hidden) + verifies auth | — | P1 | S | [x] |
 | SCOPE-GATE | Scope-gate the render-crawl ingest AND the coverage planner (never target a foreign host) | — | P1 | S | [x] |
 | EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [x] |
-| EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
+| EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [x] |
 | EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
 | EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
 | EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [x] |
-| REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
+| REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [x] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [x] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [x] |
 | CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
@@ -391,7 +401,7 @@ invoked (vs 3–5 today).
 
 ---
 
-### [ ] ORCH-5 — "Dead-end" bookkeeping must not treat a bad probe as a permanent veto
+### [x] ORCH-5 — "Dead-end" bookkeeping must not treat a bad probe as a permanent veto
 **RC1 · P1 · M**
 
 **Problem.** `_dead_sqli_bases()` marks an endpoint dead after sqlmap "fails", but in the bench sqlmap
@@ -404,11 +414,11 @@ mistake, not a real negative. Once marked dead, ORCH-1's path permanently vetoes
 2. Record the *reason* a base is dead; allow one re-try if the reason was a tooling error.
 
 **Acceptance.** A base is never in `_dead_sqli_bases()` unless a correctly-formed sqlmap confirming run
-came back negative. `Result:` _tbd_.
+came back negative. `Result:` done — negatives are keyed by exact method/URL/param/body cell and transport/missing-parameter/dump errors are excluded; one transient retry releases the dedup reservation (`_engine.py` `_note_tool_outcome`, `_tool_executor.py`). Tests: `tests/test_orchestration_guards.py`, `tests/test_coverage_integrity.py`.
 
 ---
 
-### [ ] EXPL-1 — Enforce confirm → exploit → dump ordering
+### [x] EXPL-1 — Enforce confirm → exploit → dump ordering
 **RC3 · P1 · M**
 
 **Problem.** The agent ran `sqlmap_dump` (`_tool_executor.py:1260`) before `sqlmap_url`
@@ -422,13 +432,13 @@ came back negative. `Result:` _tbd_.
 3. Record a `confirmed` flag on the KB finding so dump/exploit-chain can rely on it.
 
 **Acceptance.** Calling `sqlmap_dump` on an unconfirmed param triggers confirmation first; a real dump
-produces a CONFIRMED SQLi + extracted data finding on DVWA low. `Result:` _tbd_.
+produces a CONFIRMED SQLi + extracted data finding on DVWA low. `Result:` done in code — dump requires positive confirmation evidence, GET evidence is reusable and POST extraction retains the body; live re-verification remains pending with the DVWA matrix.
 
 **Test.** Unit (mock `_ssh`): `sqlmap_dump` with empty confirm-state issues the confirm command first.
 
 ---
 
-### [ ] EXPL-2 — GET vs POST/form param routing
+### [x] EXPL-2 — GET vs POST/form param routing
 **RC2 · P1 · M**
 
 **Problem.** DVWA medium turns SQLi into a **POST form** (`mysql_real_escape_string`); the scanner kept
@@ -440,7 +450,7 @@ using GET `sqli_probe`/`sqlmap_url` and never used `sqlmap_forms` (`_tool_execut
 2. Route: GET param → `sqlmap_url`; POST/form param → `sqlmap_forms`/`sqlmap_post` with the right body.
    Do the same routing for xss/lfi/cmdi drivers (use `curl_post` bodies, not GET query).
 
-**Acceptance.** On DVWA medium, SQLi is tested via the POST form and confirmed. `Result:` _tbd_.
+**Acceptance.** On DVWA medium, SQLi is tested via the POST form and confirmed. `Result:` code+offline tests done — planner emits `sqlmap_forms`/`sqlmap_post` for captured form params and native detectors use the matching encoding; confirmation on the live medium level is still part of the pending DVWA matrix.
 
 **Test.** Unit: a form-param KB entry routes to `sqlmap_forms`/`sqlmap_post`, not `sqlmap_url`.
 
@@ -500,7 +510,7 @@ protected URL; only commit cookies + report success when verified. Prefer the `_
 
 ## P2 — Reporting quality & coverage
 
-### [ ] REPT-1 — Dedup HEADERS findings per host-class
+### [x] REPT-1 — Dedup HEADERS findings per host-class
 **RC5 · P2 · S**
 
 **Problem.** Reports are dominated by duplicate HEADERS findings (16 at low … 24 at impossible), scaling
@@ -510,7 +520,7 @@ with pages crawled, which makes the "finding count" meaningless.
 representative URL + an "N pages affected" count. Apply in the finding-add path
 (`_verify_and_add_finding` / the central dedup guard in the engine).
 
-**Acceptance.** A scan reports at most one finding per missing-header class per host. `Result:` _tbd_.
+**Acceptance.** A scan reports at most one finding per missing-header class per host. `Result:` done — `_verify_and_add_finding` collapses headers/info_disclosure/csp per (category, host) and appends an "(N pages)" count. Test: `tests/test_web_hardening.py`.
 
 ---
 

@@ -320,6 +320,10 @@ class ToolExecutor:
         "nosqli_test", "stored_xss_test", "cmdi_test", "access_control_test",
         "csrf_test", "file_upload_test"}
 
+    # Tools guarded centrally by execute(). web_audit is NOT listed here: it can also be invoked
+    # directly by the engine's autorun, so it performs the same guard inside its own handler.
+    _SESSION_GUARDED_TOOLS = _HEAVY_AUTH_TOOLS
+
     # A URL a server redirects an UNAUTHENTICATED request to — the login/sign-in page.
     _LOGIN_REDIRECT_RE = re.compile(r"(?i)(?:log[-_]?in|sign[-_]?in|logon|/sso|/auth\b|/account/login)")
 
@@ -349,6 +353,9 @@ class ToolExecutor:
             return None               # some other redirect → inconclusive
         if 200 <= status < 300:
             return True
+        if status == 401 and (self._auth_cookies or getattr(self, "_auth_headers", None)):
+            # Bearer/API sessions do not redirect to a login page; an expired token is a 401.
+            return False
         return None
 
     def _relogin(self) -> tuple[bool, str]:
@@ -369,7 +376,7 @@ class ToolExecutor:
         output (empty when nothing needed doing). A known failed session sets _session_blocked
         so execute() cannot mistake an unauthenticated test for a valid result. Throttled to
         at most one live check per 30s after successful verification."""
-        if not self._auth_cookies:
+        if not (self._auth_cookies or getattr(self, "_auth_headers", None)):
             self._session_blocked = False
             return ""                 # unauthenticated scan — nothing to guard
         import time as _t
@@ -455,9 +462,11 @@ class ToolExecutor:
             # (and re-login if it died) so sqlmap/etc. test the AUTHENTICATED app instead of a login
             # redirect. No-op on unauthenticated scans; throttled so it costs at most one probe / 30s.
             sess_note = ""
-            if tool_name in self._HEAVY_AUTH_TOOLS and self._auth_cookies:
+            _guard_url = args.get("url") or args.get("target") or ""
+            if (tool_name in self._SESSION_GUARDED_TOOLS and _guard_url
+                    and (self._auth_cookies or getattr(self, "_auth_headers", None))):
                 try:
-                    sess_note = self._ensure_session(args.get("url") or args.get("target") or "")
+                    sess_note = self._ensure_session(_guard_url)
                 except Exception as _se:
                     logger.debug("[session guard] %s: %s", tool_name, _se)
                 if getattr(self, "_session_blocked", False):
@@ -5857,6 +5866,15 @@ class ToolExecutor:
             return False, "ERROR: Invalid URL"
         if not url.startswith("http"):
             url = "http://" + url
+        # The deterministic auditor must not draw conclusions from an unauthenticated login page when
+        # an authenticated session is known dead. The engine also calls this handler directly, so the
+        # guard lives here rather than only in execute().
+        sess_note = ""
+        if self._auth_cookies or getattr(self, "_auth_headers", None):
+            sess_note = self._ensure_session(url)
+            if getattr(self, "_session_blocked", False):
+                return False, (sess_note or "[session] ERROR: authenticated session remains invalid; "
+                                            "web_audit not executed.\n")
         try:
             max_pages = int(args.get("max_pages", 25))
         except (OverflowError, TypeError, ValueError):
