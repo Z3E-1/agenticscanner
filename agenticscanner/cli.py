@@ -36,6 +36,7 @@ import os
 import signal
 import sys
 import logging
+from enum import Enum
 from pathlib import Path
 from typing import Optional
 
@@ -1909,6 +1910,36 @@ def tools():
     setup_logging("WARNING")
     console.print(BANNER)
     _show_tools()
+
+
+class PreflightComponent(str, Enum):
+    all = "all"
+    browser = "browser"
+    wordlists = "wordlists"
+
+
+@app.command()
+def preflight(
+    component: PreflightComponent = typer.Option(
+        PreflightComponent.all, "--component",
+        help="Check only dependencies executed on this machine"),
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable results"),
+):
+    """Check local lab prerequisites (Playwright/Chromium, wordlists) without scanning,
+    downloading or installing anything.
+
+    Runs the same checks as `python -m scripts.preflight_lab`; exits with status 1 when
+    any selected prerequisite is missing.
+
+    Examples:\n
+      agenticscanner preflight\n
+      agenticscanner preflight --component browser\n
+      agenticscanner preflight --component wordlists --json
+    """
+    from agenticscanner import lab_preflight
+
+    if not lab_preflight.report(lab_preflight.run_checks(component.value), json_output):
+        raise typer.Exit(code=1)
 
 
 def _show_status():
