@@ -12,8 +12,10 @@ import io
 import json
 import logging
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
+from agenticscanner.reporting.classification import classify_finding
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +76,8 @@ def _finding_to_sarif_rule(finding: dict, index: int) -> dict:
             }
         ]
     # CVSS
-    cvss = finding.get("cvss")
-    if cvss:
+    cvss = finding.get("cvss_score", finding.get("cvss"))
+    if cvss is not None:
         try:
             rule["properties"]["security-severity"] = str(float(cvss))
         except (TypeError, ValueError):
@@ -108,6 +110,7 @@ def _finding_to_sarif_result(finding: dict, rule_id: str, target: str) -> dict:
     verified = finding.get("verified") is True
     result["properties"] = {
         "verified": verified,
+        "finding_class": classify_finding(finding),
         "category": finding.get("category", "unknown"),
         "tool_used": finding.get("tool", ""),
     }
@@ -127,6 +130,9 @@ def export_sarif(report: dict) -> str:
         SARIF JSON string
     """
     target = report.get("target", "unknown")
+    if "finding_class_counts" not in report:
+        from agenticscanner.reporting.classification import annotate_report
+        report = annotate_report(report)
     findings = report.get("findings", [])
     
     rules = []
@@ -161,7 +167,14 @@ def export_sarif(report: dict) -> str:
                             "scan_time": report.get("scan_time", ""),
                             "iterations": report.get("iterations", 0),
                             "engine_version": report.get("engine_version", "v7"),
+                            "coverage_warnings": list(report.get("coverage_warnings", [])),
+                            "finding_class_counts": report.get("finding_class_counts", {}),
+                            "headline": report.get("headline", {}),
                         },
+                        "toolExecutionNotifications": [
+                            {"level": "warning", "message": {"text": str(warning)}}
+                            for warning in report.get("coverage_warnings", [])
+                        ],
                     }
                 ],
                 "artifacts": [
@@ -194,6 +207,7 @@ _CSV_COLUMNS = [
     "cvss",
     "owasp",
     "verified",
+    "finding_class",
     "tool",
     "evidence",
     "remediation",
@@ -226,6 +240,7 @@ def export_csv(report: dict) -> str:
             "cvss": f.get("cvss", ""),
             "owasp": f.get("owasp", ""),
             "verified": "YES" if f.get("verified") is True else "NO",
+            "finding_class": classify_finding(f),
             "tool": f.get("tool", ""),
             "evidence": str(f.get("evidence", ""))[:200],
             "remediation": str(f.get("remediation", ""))[:300],
@@ -248,6 +263,51 @@ _SEVERITY_EMOJI = {
 }
 
 
+def _render_markdown_finding(lines: list[str], index: int, f: dict) -> None:
+    sev = f.get("severity", "info")
+    emoji = _SEVERITY_EMOJI.get(sev, "⚪")
+    verified = "✅ Verified" if f.get("verified") is True else "⚠️ Unverified"
+    cat = f.get("category", "unknown")
+
+    lines.extend([
+        f"### {index}. {emoji} [{sev.upper()}] {f.get('title', cat)}",
+        "",
+        f"- **Category:** {cat}",
+        f"- **Severity:** {sev.upper()} {emoji}",
+        f"- **Status:** {verified}",
+        f"- **Evidence class:** {classify_finding(f)}",
+    ])
+    if f.get("exploitation_proof"):
+        lines.append(f"- **Exploitation proof:** {f['exploitation_proof']}")
+
+    if f.get("url"):
+        lines.append(f"- **URL:** `{f['url']}`")
+    if f.get("cwe"):
+        lines.append(f"- **CWE:** {f['cwe']}")
+    if f.get("cvss"):
+        lines.append(f"- **CVSS:** {f['cvss']}")
+    if f.get("owasp"):
+        lines.append(f"- **OWASP:** {f['owasp']}")
+    if f.get("tool"):
+        lines.append(f"- **Tool:** {f['tool']}")
+
+    lines.append("")
+
+    detail = _finding_desc(f)
+    if detail:
+        lines.extend(["**Description:**", "", str(detail)[:1000], ""])
+
+    evidence = f.get("evidence", "")
+    if evidence:
+        lines.extend(["**Evidence:**", "", "```", str(evidence)[:500], "```", ""])
+
+    remediation = f.get("remediation", "")
+    if remediation:
+        lines.extend(["**Remediation:**", "", str(remediation)[:500], ""])
+
+    lines.extend(["---", ""])
+
+
 def export_markdown(report: dict) -> str:
     """
     Convert an AgenticScanner report dict to bug bounty-ready Markdown.
@@ -261,7 +321,16 @@ def export_markdown(report: dict) -> str:
     target = report.get("target", "unknown")
     findings = report.get("findings", [])
     counts = report.get("findings_count", {})
-    
+
+    classes = report.get("finding_class_counts", {})
+    headline = report.get("headline", {})
+    if not classes:
+        from agenticscanner.reporting.classification import annotate_report
+        report = annotate_report(report)
+        findings = report.get("findings", [])
+        classes = report.get("finding_class_counts", {})
+        headline = report.get("headline", {})
+
     lines = [
         f"# Penetration Test Report — {target}",
         "",
@@ -271,6 +340,11 @@ def export_markdown(report: dict) -> str:
         f"**Iterations:** {report.get('iterations', 0)}",
         "",
         "## Summary",
+        "",
+        f"**Confirmed exploitation:** {classes.get('confirmed_exploit', 0)} finding(s) — "
+        f"highest confirmed severity: {headline.get('highest_confirmed_severity', 'none')}",
+        f"**Active, unconfirmed:** {classes.get('active_unconfirmed', 0)} | "
+        f"**Passive/perimeter:** {classes.get('passive_perimeter', 0)}",
         "",
         f"| Severity | Count |",
         f"|----------|-------|",
@@ -312,72 +386,36 @@ def export_markdown(report: dict) -> str:
             "",
         ])
     
-    # Findings sorted by severity
+    # Findings grouped by evidence class, severity-sorted inside each section.
+    from agenticscanner.reporting.classification import CLASS_LABELS, CLASS_ORDER
     severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
-    sorted_findings = sorted(findings, key=lambda f: severity_order.get(f.get("severity", "info"), 5))
-    
+    sorted_findings = sorted(
+        findings,
+        key=lambda f: (CLASS_ORDER.index(classify_finding(f)),
+                       severity_order.get(f.get("severity", "info"), 5)),
+    )
+
     if sorted_findings:
-        lines.extend(["## Findings", ""])
-        
-        for idx, f in enumerate(sorted_findings, 1):
-            sev = f.get("severity", "info")
-            emoji = _SEVERITY_EMOJI.get(sev, "⚪")
-            verified = "✅ Verified" if f.get("verified") is True else "⚠️ Unverified"
-            cat = f.get("category", "unknown")
-            
-            lines.extend([
-                f"### {idx}. {emoji} [{sev.upper()}] {f.get('title', cat)}",
-                "",
-                f"- **Category:** {cat}",
-                f"- **Severity:** {sev.upper()} {emoji}",
-                f"- **Status:** {verified}",
-            ])
-            
-            if f.get("url"):
-                lines.append(f"- **URL:** `{f['url']}`")
-            if f.get("cwe"):
-                lines.append(f"- **CWE:** {f['cwe']}")
-            if f.get("cvss"):
-                lines.append(f"- **CVSS:** {f['cvss']}")
-            if f.get("owasp"):
-                lines.append(f"- **OWASP:** {f['owasp']}")
-            if f.get("tool"):
-                lines.append(f"- **Tool:** {f['tool']}")
-            
-            lines.append("")
-            
-            detail = _finding_desc(f)
-            if detail:
-                lines.extend([
-                    "**Description:**",
-                    "",
-                    str(detail)[:1000],
-                    "",
-                ])
-            
-            evidence = f.get("evidence", "")
-            if evidence:
-                lines.extend([
-                    "**Evidence:**",
-                    "",
-                    f"```",
-                    str(evidence)[:500],
-                    f"```",
-                    "",
-                ])
-            
-            remediation = f.get("remediation", "")
-            if remediation:
-                lines.extend([
-                    "**Remediation:**",
-                    "",
-                    str(remediation)[:500],
-                    "",
-                ])
-            
-            lines.append("---")
-            lines.append("")
-    
+        total = len(sorted_findings)
+        index = 0
+        for finding_class in CLASS_ORDER:
+            group = [f for f in sorted_findings if classify_finding(f) == finding_class]
+            if not group:
+                continue
+            lines.extend([f"## {CLASS_LABELS[finding_class]} ({len(group)} of {total})", ""])
+            if finding_class == "confirmed_exploit":
+                lines.extend(["Exploitation was demonstrated for these findings; "
+                              "the headline risk is derived from this section only.", ""])
+            elif finding_class == "passive_perimeter":
+                lines.extend(["Site-wide hygiene observations; these do not demonstrate "
+                              "exploitation and must not outrank confirmed findings.", ""])
+            else:
+                lines.extend(["Active observations that still need manual confirmation; "
+                              "they are not counted as exploited vulnerabilities.", ""])
+            for f in group:
+                index += 1
+                _render_markdown_finding(lines, index, f)
+
     # Compliance
     compliance = report.get("compliance_summary", {})
     if compliance:
@@ -414,6 +452,9 @@ def export_pdf(report: dict) -> bytes:
     Tries weasyprint first (high-quality HTML→PDF), falls back to fpdf2
     (lightweight, no external deps), then returns empty bytes if neither available.
     """
+    if "finding_class_counts" not in report:
+        from agenticscanner.reporting.classification import annotate_report
+        report = annotate_report(report)
     # Strategy 1: weasyprint (best quality — uses the HTML template)
     try:
         from weasyprint import HTML as WeasyprintHTML
@@ -447,6 +488,18 @@ def export_pdf(report: dict) -> bytes:
         pdf.cell(0, 6, f"Engine: {report.get('engine_version', 'N/A')}", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(5)
 
+        warnings = list(report.get("coverage_warnings", []))
+        if warnings:
+            pdf.set_font("Helvetica", "B", 11)
+            pdf.cell(0, 7, "Coverage limitations", new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "", 8)
+            for warning in warnings:
+                safe_warning = str(warning).encode("latin-1", "replace").decode("latin-1")
+                pdf.multi_cell(0, 4, f"- {safe_warning}")
+            pdf.multi_cell(0, 4, "Untested areas may contain vulnerabilities; no findings does not "
+                                 "establish full coverage.")
+            pdf.ln(4)
+
         # Summary counts
         counts = report.get("findings_count", {})
         pdf.set_font("Helvetica", "B", 14)
@@ -457,6 +510,12 @@ def export_pdf(report: dict) -> bytes:
             if c:
                 pdf.cell(0, 6, f"  {sev.upper()}: {c}", new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 6, f"  Total: {counts.get('total', 0)}", new_x="LMARGIN", new_y="NEXT")
+        classes = report.get("finding_class_counts", {})
+        if classes:
+            pdf.cell(0, 6, f"  Confirmed exploitation: {classes.get('confirmed_exploit', 0)}"
+                           f" | Active unconfirmed: {classes.get('active_unconfirmed', 0)}"
+                           f" | Passive/perimeter: {classes.get('passive_perimeter', 0)}",
+                     new_x="LMARGIN", new_y="NEXT")
         pdf.ln(5)
 
         # Executive Summary
@@ -487,6 +546,10 @@ def export_pdf(report: dict) -> bytes:
                 detail = str(_finding_desc(f))[:800]
                 safe_detail = detail.encode('latin-1', 'replace').decode('latin-1')
                 pdf.multi_cell(0, 4, safe_detail)
+                pdf.set_font("Helvetica", "I", 8)
+                proof = f.get("exploitation_proof") or "(none — not confirmed as exploited)"
+                pdf.cell(0, 5, f"Evidence class: {classify_finding(f)} | Proof: {str(proof)[:120]}",
+                         new_x="LMARGIN", new_y="NEXT")
 
                 # CVSS/CWE
                 meta_parts = []
@@ -557,12 +620,20 @@ def _build_pdf_html(report: dict) -> str:
         <div style="border-left: 4px solid {color}; padding: 8px 12px; margin: 10px 0; background: #fafafa;">
             <h3 style="margin: 0; color: {color};">[{sev}] {f.get("title", f.get("category", ""))}</h3>
             <p style="margin: 4px 0; font-size: 12px; color: #555;">
-                CVSS: {f.get("cvss", "N/A")} | CWE: {f.get("cwe", "N/A")} | OWASP: {f.get("owasp", "N/A")}
+                Evidence class: {classify_finding(f)} | CVSS: {f.get("cvss", "N/A")} | CWE: {f.get("cwe", "N/A")} | OWASP: {f.get("owasp", "N/A")}
             </p>
             <p>{str(_finding_desc(f))[:600]}</p>
         </div>"""
 
     ai_summary = report.get("ai_executive_summary", "")
+    warnings = list(report.get("coverage_warnings", []))
+    warnings_html = ""
+    if warnings:
+        warnings_html = (
+            '<div class="meta" role="note"><strong>Coverage limitations</strong>'
+            "<p>Untested areas may contain vulnerabilities; no findings does not establish full coverage.</p>"
+            "<ul>" + "".join(f"<li>{escape(str(w))}</li>" for w in warnings) + "</ul></div>"
+        )
 
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -580,6 +651,7 @@ def _build_pdf_html(report: dict) -> str:
     <strong>Date:</strong> {datetime.now().strftime('%Y-%m-%d %H:%M')}<br>
     <strong>Duration:</strong> {scan_time} | <strong>Engine:</strong> {report.get("engine_version", "N/A")}
 </div>
+{warnings_html}
 <div class="summary-box">
     <div class="sev-box" style="background:#dc2626">CRITICAL: {counts.get("critical", 0)}</div>
     <div class="sev-box" style="background:#ea580c">HIGH: {counts.get("high", 0)}</div>
@@ -587,6 +659,9 @@ def _build_pdf_html(report: dict) -> str:
     <div class="sev-box" style="background:#2563eb">LOW: {counts.get("low", 0)}</div>
     <div class="sev-box" style="background:#6b7280">INFO: {counts.get("info", 0)}</div>
 </div>
+<p><strong>Confirmed exploitation:</strong> {report.get("finding_class_counts", {}).get("confirmed_exploit", 0)} finding(s);
+headline severity from confirmed exploitation only:
+{report.get("headline", {}).get("highest_confirmed_severity", "none")}.</p>
 {"<h2>Executive Summary</h2><p>" + ai_summary[:3000] + "</p>" if ai_summary else ""}
 <h2>Findings ({counts.get("total", 0)})</h2>
 {findings_html}

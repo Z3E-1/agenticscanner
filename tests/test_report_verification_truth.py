@@ -26,7 +26,8 @@ def test_bounty_distinguishes_verified_findings_from_unverified_candidates(tmp_p
     assert report["verified_findings"] == 1
     assert report["unverified_findings"] == 1
     assert "2 vulnerabilities" not in report["executive_summary"]
-    assert "1 unverified findings require manual verification" in report["executive_summary"]
+    assert "Exploitation was demonstrated for 0 finding(s)" in report["executive_summary"]
+    assert "1 active observation(s) still require manual confirmation" in report["executive_summary"]
     for extension in ("md", "html"):
         text = next(tmp_path.glob("*." + extension)).read_text(encoding="utf-8")
         assert "Unverified — needs manual verification" in text

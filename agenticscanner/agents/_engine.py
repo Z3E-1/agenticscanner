@@ -1744,6 +1744,16 @@ ITER: {self.iteration}/{self.max_iterations}
         # tool (native, sqlmap, or web_audit) produced it, so the fixes hold even for
         # findings that don't pass through the per-tool detectors. ──
         _cat = (finding.category or "").lower()
+        def mark_unverified():
+            finding.verified = False
+            if _cat == "auth" and finding.severity.lower() in ("critical", "high", "medium"):
+                original = finding.severity
+                finding.severity = "low"
+                finding.cvss_score = 0.0
+                finding.cvss_vector = ""
+                finding.exploitable = False
+                finding.description += (f"\nUnverified authentication observation (original severity: {original}). "
+                                        "Independent confirmation is required before assigning impact severity.")
         _fparam = str(args.get("param", "") or args.get("field", "")) if isinstance(args, dict) else ""
         if not _fparam and finding.url and "?" in (finding.url or ""):
             try:
@@ -1814,13 +1824,15 @@ ITER: {self.iteration}/{self.max_iterations}
         # over-claim the gate guards against; it is a real, payload-backed confirmation.
         if tool_confirmed_strong:
             finding.verified = True
+            if not finding.exploitation_proof:
+                finding.exploitation_proof = "tool-confirmed exploitation evidence (payload-backed)"
             self.kb.findings.append(finding)
             tag = "PROVEN" if finding.id in self._proven_finding_ids else "tool-confirmed"
             print(f"\n[AUTO-VERIFIED:{tag}] [{finding.severity.upper()}] {finding.title}")
             return True
         if not self._verifier:
             # No verifier available — keep the finding, honestly marked unverified.
-            finding.verified = False
+            mark_unverified()
             self.kb.findings.append(finding)
             print(f"\n[AUTO] [{finding.severity.upper()}] {finding.title}")
             return True
@@ -1832,7 +1844,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # findings and defeating the whole point of running the tools.)
         has_handler = getattr(self._verifier, f"_verify_{finding.category}", None) is not None
         if not has_handler:
-            finding.verified = False
+            mark_unverified()
             self.kb.findings.append(finding)
             print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
                   f"(no independent verifier for '{finding.category}')")
@@ -1860,7 +1872,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 if (self._exploit_run_enabled
                         and finding.category.lower() in PROOF_REQUIRED
                         and not proven and not tool_confirmed):
-                    finding.verified = False
+                    mark_unverified()
                     self.kb.findings.append(finding)
                     print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
                           f"(heuristic matched but the exploit extracted NO data and the tool did "
@@ -1870,6 +1882,11 @@ ITER: {self.iteration}/{self.max_iterations}
                     return True
                 if result.additional_evidence:
                     finding.evidence = (finding.evidence + "\n[VERIFIED] " + result.additional_evidence)[:500]
+                if not finding.exploitation_proof:
+                    if proven:
+                        finding.exploitation_proof = "PoC execution produced concrete evidence"
+                    elif tool_confirmed:
+                        finding.exploitation_proof = "tool-confirmed exploitation evidence"
                 self.kb.findings.append(finding)
                 tag = "PROVEN" if proven else ("tool-confirmed" if tool_confirmed else "verified")
                 print(f"\n[AUTO-VERIFIED:{tag}] [{finding.severity.upper()}] {finding.title} "
@@ -1878,7 +1895,7 @@ ITER: {self.iteration}/{self.max_iterations}
             elif result.confidence >= 0.5 or tool_confirmed:
                 # Borderline confidence, or the tool itself already confirmed it:
                 # keep the finding but mark it honestly as unverified.
-                finding.verified = False
+                mark_unverified()
                 self.kb.findings.append(finding)
                 note = " [tool-confirmed]" if (tool_confirmed and result.confidence < 0.5) else ""
                 print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
@@ -1893,7 +1910,7 @@ ITER: {self.iteration}/{self.max_iterations}
         except Exception as e:
             logger.debug(f"[Verifier] Error: {e}")
             # On verifier error, keep the finding as unverified rather than losing it.
-            finding.verified = False
+            mark_unverified()
             self.kb.findings.append(finding)
             print(f"\n[AUTO] [{finding.severity.upper()}] {finding.title}")
             return True
@@ -2035,6 +2052,7 @@ ITER: {self.iteration}/{self.max_iterations}
                         description=f"DBs: {', '.join(dbs[:5])}",
                         evidence=output[:500], url=target_url, tool_used="sqlmap_dump",
                         timestamp=datetime.now().isoformat(), exploitable=True,
+                        exploitation_proof="sqlmap dump extracted database content",
                     )
                     self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
 
@@ -2641,6 +2659,7 @@ ITER: {self.iteration}/{self.max_iterations}
                         description="DOM XSS confirmed via Playwright canary execution in browser console",
                         evidence=output[:500], url=target_url, tool_used="browser_xss",
                         timestamp=datetime.now().isoformat(), exploitable=True, verified=True,
+                        exploitation_proof="browser canary executed the injected script",
                     )
                     self.kb.findings.append(f)
                     print(f"\n[AUTO-VERIFIED] [HIGH] {f.title}")
@@ -4549,6 +4568,9 @@ ITER: {self.iteration}/{self.max_iterations}
             "actions_failed": len(self.kb.failed_actions),
             "action_log": self.kb.actions_taken,
         }
+
+        from agenticscanner.reporting.classification import annotate_report
+        report = annotate_report(report)
 
         coverage_summary: dict[str, dict[str, int]] = {}
         for row in report["coverage_outcomes"]:

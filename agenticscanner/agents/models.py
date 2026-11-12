@@ -48,6 +48,9 @@ class Finding:
     timestamp: str = ""
     exploitable: bool = False
     verified: bool = False
+    # Non-empty only when exploitation was actually demonstrated (tool-confirmed
+    # exploit or extracted data). A boolean flag alone is not proof.
+    exploitation_proof: str = ""
     # C8: CVSS
     cvss_score: float = 0.0
     cvss_vector: str = ""
@@ -88,6 +91,7 @@ class Finding:
             "evidence": self.evidence[:500], "url": self.url,
             "tool_used": self.tool_used, "exploitable": self.exploitable,
             "verified": self.verified,
+            "exploitation_proof": (self.exploitation_proof or "")[:500],
             "cvss_score": self.cvss_score, "cvss_vector": self.cvss_vector,
             "cwe_id": self.cwe_id, "cwe_name": self.cwe_name,
             "owasp_category": self.owasp_category, "owasp_id": self.owasp_id,

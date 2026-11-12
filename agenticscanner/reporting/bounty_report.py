@@ -12,8 +12,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agenticscanner.intel.vuln_db import VULN_DB, enrich_finding
+from agenticscanner.reporting.classification import (CLASS_LABELS, CLASS_ORDER,
+                                                     annotate_report, classify_finding)
 
 logger = logging.getLogger(__name__)
+
+_SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 
 
 def _get_cvss_score(category: str) -> float:
@@ -55,13 +59,15 @@ class BountyReportGenerator:
         for f in findings:
             ef: dict[str, Any] = dict(f) if isinstance(f, dict) else f.to_dict() if hasattr(f, "to_dict") else {"title": str(f)}
             cat = ef.get("category", "info").lower()
-            ef["cvss_score"] = _get_cvss_score(cat)
+            ef["cvss_score"] = ef.get("cvss_score", _get_cvss_score(cat))
             ef["cwe"] = _get_cwe(cat)
             ef["remediation"] = _get_remediation(cat)
             enriched.append(ef)
 
-        # Sort by severity (CVSS score descending)
-        enriched.sort(key=lambda x: x.get("cvss_score", 0), reverse=True)
+        # Sort by evidence class (confirmed exploits first), then CVSS score
+        _class_rank = {"confirmed_exploit": 0, "active_unconfirmed": 1, "passive_perimeter": 2}
+        enriched.sort(key=lambda x: (_class_rank.get(classify_finding(x), 3),
+                                     -x.get("cvss_score", 0)))
 
         report = {
             "title": f"Bug Bounty Report — {target}",
@@ -69,7 +75,7 @@ class BountyReportGenerator:
             "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "scanner": "AgenticScanner v7.2",
             "methodology": "OWASP Testing Guide v4 + Custom Bug Bounty Methodology",
-            "executive_summary": self._executive_summary(target, enriched, duration),
+            "executive_summary": "",
             "severity_breakdown": self._severity_breakdown(enriched),
             "findings": enriched,
             "total_findings": len(enriched),
@@ -84,6 +90,8 @@ class BountyReportGenerator:
         }
 
         # Save all formats
+        report = annotate_report(report)
+        report["executive_summary"] = self._executive_summary(target, report["findings"], duration)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self._save_json(report, ts)
         self._save_markdown(report, ts)
@@ -92,20 +100,29 @@ class BountyReportGenerator:
         return report
 
     def _executive_summary(self, target: str, findings: list, duration: float) -> str:
-        """Generate executive summary."""
+        """Generate executive summary from evidence classes, not raw counts."""
         critical = sum(1 for f in findings if f.get("severity") == "critical")
         high = sum(1 for f in findings if f.get("severity") == "high")
         medium = sum(1 for f in findings if f.get("severity") == "medium")
         low = sum(1 for f in findings if f.get("severity") == "low")
         info = sum(1 for f in findings if f.get("severity") == "info")
+        confirmed = sum(1 for f in findings if classify_finding(f) == "confirmed_exploit")
+        active = sum(1 for f in findings if classify_finding(f) == "active_unconfirmed")
+        passive = sum(1 for f in findings if classify_finding(f) == "passive_perimeter")
+        highest = "none"
+        for finding in findings:
+            if classify_finding(finding) == "confirmed_exploit":
+                if _SEVERITY_RANK.get(str(finding.get("severity", "info")).lower(), 0) > _SEVERITY_RANK.get(highest, -1):
+                    highest = str(finding.get("severity", "info")).lower()
 
         return (
             f"Security assessment of {target} recorded {len(findings)} findings: "
             f"{critical} Critical, {high} High, {medium} Medium, {low} Low, {info} Info. "
             f"Scan duration: {duration:.0f}s. "
-            f"{sum(f.get('verified') is True for f in findings)} verified findings; "
-            f"{sum(f.get('verified') is not True for f in findings)} unverified findings require manual verification. "
-            "Verification of a finding does not necessarily establish exploitability."
+            f"Exploitation was demonstrated for {confirmed} finding(s) (highest confirmed severity: {highest}); "
+            f"{active} active observation(s) still require manual confirmation and {passive} are "
+            "passive/perimeter observations. Only the confirmed-exploitation findings drive the headline risk; "
+            "a verified flag alone is not treated as exploitation proof."
         )
 
     def _severity_breakdown(self, findings: list) -> dict:
@@ -148,23 +165,40 @@ class BountyReportGenerator:
             if count:
                 md.append(f"- **{sev.upper()}:** {count}")
 
-        md.append(f"\n## Findings ({report['total_findings']} total)\n")
+        classes = report.get("finding_class_counts", {})
+        headline = report.get("headline", {})
+        md.append("\n## Evidence Summary")
+        md.append(f"- **Confirmed exploitation:** {classes.get('confirmed_exploit', 0)} "
+                  f"(highest confirmed severity: {headline.get('highest_confirmed_severity', 'none')})")
+        md.append(f"- **Active, needs confirmation:** {classes.get('active_unconfirmed', 0)}")
+        md.append(f"- **Passive / perimeter:** {classes.get('passive_perimeter', 0)}")
+        md.append("\nOnly confirmed-exploitation findings determine the headline risk.")
 
-        for i, f in enumerate(report["findings"], 1):
-            sev = f.get("severity", "info").upper()
-            cvss = f.get("cvss_score", 0)
-            cwe = f.get("cwe", "")
-            md.append(f"### {i}. [{sev}] {f.get('title', 'Unknown')} (CVSS: {cvss})")
-            md.append("\n**Status:** " + ("Verified finding" if f.get("verified") is True else "Unverified — needs manual verification"))
-            md.append(f"\n**Category:** {f.get('category', 'N/A')}")
-            if cwe:
-                md.append(f"**CWE:** {cwe}")
-            md.append(f"**URL:** `{f.get('url', 'N/A')}`")
-            md.append(f"\n**Description:**\n{f.get('description', 'N/A')}")
-            if f.get("evidence"):
-                md.append(f"\n**Evidence:**\n```\n{f['evidence'][:500]}\n```")
-            md.append(f"\n**Remediation:**\n{f.get('remediation', 'N/A')}")
-            md.append("---\n")
+        index = 0
+        for finding_class in CLASS_ORDER:
+            group = [f for f in report["findings"] if f.get("finding_class") == finding_class]
+            if not group:
+                continue
+            md.append(f"\n## {CLASS_LABELS[finding_class]} ({len(group)})\n")
+            for f in group:
+                index += 1
+                sev = f.get("severity", "info").upper()
+                cvss = f.get("cvss_score", 0)
+                cwe = f.get("cwe", "")
+                md.append(f"### {index}. [{sev}] {f.get('title', 'Unknown')} (CVSS: {cvss})")
+                md.append("\n**Status:** " + ("Verified finding" if f.get("verified") is True else "Unverified — needs manual verification"))
+                md.append("\n**Evidence class:** " + f["finding_class"])
+                if f.get("exploitation_proof"):
+                    md.append("\n**Exploitation proof:** " + str(f["exploitation_proof"]))
+                md.append(f"\n**Category:** {f.get('category', 'N/A')}")
+                if cwe:
+                    md.append(f"**CWE:** {cwe}")
+                md.append(f"**URL:** `{f.get('url', 'N/A')}`")
+                md.append(f"\n**Description:**\n{f.get('description', 'N/A')}")
+                if f.get("evidence"):
+                    md.append(f"\n**Evidence:**\n```\n{f['evidence'][:500]}\n```")
+                md.append(f"\n**Remediation:**\n{f.get('remediation', 'N/A')}")
+                md.append("---\n")
 
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(md))
@@ -183,13 +217,24 @@ class BountyReportGenerator:
         }
 
         findings_html = ""
-        for i, f in enumerate(report["findings"], 1):
-            sev = f.get("severity", "info")
-            color = sev_colors.get(sev, "#6c757d")
-            findings_html += f"""
+        index = 0
+        for finding_class in CLASS_ORDER:
+            group = [f for f in report["findings"] if f.get("finding_class") == finding_class]
+            if not group:
+                continue
+            findings_html += f"<h2 style='margin-top:28px;'>{escape(CLASS_LABELS[finding_class])} ({len(group)})</h2>"
+            for f in group:
+                index += 1
+                sev = f.get("severity", "info")
+                color = sev_colors.get(sev, "#6c757d")
+                proof = (f"<p><strong>Exploitation proof:</strong> {escape(str(f['exploitation_proof']))}</p>"
+                         if f.get("exploitation_proof") else "")
+                findings_html += f"""
             <div class="finding" style="border-left: 4px solid {color};">
-                <h3>{i}. <span style="color:{color}">[{sev.upper()}]</span> {f.get('title', 'Unknown')}</h3>
+                <h3>{index}. <span style="color:{color}">[{sev.upper()}]</span> {f.get('title', 'Unknown')}</h3>
                 <p><strong>Status:</strong> {"Verified finding" if f.get("verified") is True else "Unverified — needs manual verification"}</p>
+                <p><strong>Evidence class:</strong> {f['finding_class']}</p>
+                {proof}
                 <div class="meta">
                     <span>CVSS: <strong>{f.get('cvss_score', 0)}</strong></span>
                     <span>Category: <strong>{f.get('category', 'N/A')}</strong></span>
@@ -240,9 +285,10 @@ code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; }}
     <span class="badge" style="background:#ffc107;color:#212529">Medium: {breakdown.get('medium', 0)}</span>
     <span class="badge" style="background:#17a2b8">Low: {breakdown.get('low', 0)}</span>
     <span class="badge" style="background:#6c757d">Info: {breakdown.get('info', 0)}</span>
+    <span class="badge" style="background:#212529">Confirmed exploits: {report.get('finding_class_counts', {}).get('confirmed_exploit', 0)}</span>
 </div></div>
 
-<h2>Findings ({report['total_findings']})</h2>
+<h2>Findings by evidence class ({report['total_findings']})</h2>
 {findings_html}
 
 <footer style="text-align:center;color:#adb5bd;margin-top:40px;padding-top:20px;border-top:1px solid #dee2e6">

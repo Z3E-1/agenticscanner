@@ -173,6 +173,13 @@
                     {{ findings_count.total }}
                 </div>
             </div>
+            <div class="meta-card">
+                <div class="label">Confirmed Exploits</div>
+                {% set confirmed_count = finding_class_counts.confirmed_exploit if finding_class_counts is defined else 0 %}
+                <div class="value" style="color: {% if confirmed_count > 0 %}var(--critical){% else %}var(--low){% endif %}">
+                    {{ confirmed_count }}
+                </div>
+            </div>
             {% if token_stats %}
             <div class="meta-card">
                 <div class="label">AI Tokens Used</div>
@@ -189,24 +196,44 @@
         </section>
         {% endif %}
 
-        <!-- Risk Score -->
-        {% set max_cvss = [] %}
-        {% for f in findings %}
-            {% if f.cvss_score is defined and f.cvss_score %}
-                {% if max_cvss.append(f.cvss_score) %}{% endif %}
-            {% endif %}
-        {% endfor %}
-        {% if max_cvss %}
+        <!-- Risk Score: derived from confirmed exploitation only -->
+        {% set confirmed = findings | selectattr('finding_class', 'equalto', 'confirmed_exploit') | list %}
+        {% set confirmed_cvss = confirmed | map(attribute='cvss_score') | select('number') | list %}
         <div class="section">
             <h2>Risk Assessment</h2>
+            {% if confirmed_cvss %}
             <div class="risk-meter">
-                <span style="font-weight:600;color:#fff;">Risk Score:</span>
-                {% set risk_val = max_cvss|sort|last %}
+                <span style="font-weight:600;color:#fff;">Risk Score (confirmed exploitation):</span>
+                {% set risk_val = confirmed_cvss | sort | last %}
                 <div class="risk-bar">
                     <div class="risk-fill" style="width:{{ (risk_val / 10 * 100)|int }}%; background: {% if risk_val >= 9 %}var(--critical){% elif risk_val >= 7 %}var(--high){% elif risk_val >= 4 %}var(--medium){% else %}var(--low){% endif %};"></div>
                 </div>
                 <span style="font-size:1.2em;font-weight:700;color:{% if risk_val >= 9 %}var(--critical){% elif risk_val >= 7 %}var(--high){% elif risk_val >= 4 %}var(--medium){% else %}var(--low){% endif %};">{{ risk_val }}/10.0</span>
             </div>
+            {% else %}
+            <div class="summary-box" role="note">
+                {% if confirmed %}
+                <p><strong>Confirmed exploitation present</strong>, but no CVSS score was available for it.</p>
+                {% else %}
+                <p><strong>No confirmed exploitation.</strong> No risk score is asserted from
+                unconfirmed observations or passive/perimeter findings.</p>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- Evidence class distribution -->
+        {% if finding_class_counts %}
+        <div class="section">
+            <h2>Evidence Classes</h2>
+            <table>
+                <thead><tr><th>Class</th><th>Count</th></tr></thead>
+                <tbody>
+                    <tr><td>Confirmed exploitation</td><td>{{ finding_class_counts.confirmed_exploit }}</td></tr>
+                    <tr><td>Active — needs confirmation</td><td>{{ finding_class_counts.active_unconfirmed }}</td></tr>
+                    <tr><td>Passive / perimeter</td><td>{{ finding_class_counts.passive_perimeter }}</td></tr>
+                </tbody>
+            </table>
         </div>
         {% endif %}
 
@@ -280,14 +307,19 @@
         </div>
         {% endif %}
 
-        <!-- Detailed Findings -->
+        <!-- Detailed Findings, separated by evidence class -->
         <div class="section">
             <h2>Detailed Findings ({{ findings|length }})</h2>
-            {% for finding in findings %}
+            {% for class_key, class_label in [('confirmed_exploit', 'Confirmed exploitation'), ('active_unconfirmed', 'Active — needs confirmation'), ('passive_perimeter', 'Passive / perimeter observations')] %}
+            {% set group = findings | selectattr('finding_class', 'equalto', class_key) | list %}
+            {% if group %}
+            <h3 class="class-heading" style="margin-top:24px;">{{ class_label }} ({{ group|length }})</h3>
+            {% for finding in group %}
             <div class="finding-card {{ finding.severity }}">
                 <div class="finding-header">
                     <span class="finding-title">{{ finding.id }}: {{ finding.title }}</span>
                     <div class="finding-badges">
+                        {% if finding.finding_class %}<span class="badge">{{ finding.finding_class }}</span>{% endif %}
                         <span class="severity-badge severity-{{ finding.severity }}">{{ finding.severity }}</span>
                         {% if finding.cvss_score %}
                         <span class="badge badge-cvss {% if finding.cvss_score >= 9 %}badge-cvss-critical{% elif finding.cvss_score >= 7 %}badge-cvss-high{% elif finding.cvss_score >= 4 %}badge-cvss-medium{% else %}badge-cvss-low{% endif %}">
@@ -306,6 +338,9 @@
                     <p><strong>Category:</strong> {{ finding.category }}</p>
                     <p><strong>URL:</strong> {{ finding.url }}</p>
                     <p><strong>Description:</strong> {{ finding.description }}</p>
+                    {% if finding.exploitation_proof %}
+                    <p><strong>Exploitation proof:</strong> {{ finding.exploitation_proof }}</p>
+                    {% endif %}
                     
                     <!-- Finding Metadata -->
                     <div class="finding-meta">
@@ -358,6 +393,8 @@
                     {% endif %}
                 </div>
             </div>
+            {% endfor %}
+            {% endif %}
             {% endfor %}
             {% if not findings %}
             <p style="color: var(--text2);">No vulnerabilities found.</p>
