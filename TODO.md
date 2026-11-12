@@ -1,5 +1,38 @@
 # AgenticScanner — Engine Improvement TODO
 
+## Verification update — 2026-11-13 (session 2)
+
+- Regression suite on this checkout: **319 passed**, 1 test blocked by the host
+  sandbox (`tests/test_browser_form_controls.py` spawns a Playwright child whose
+  piped stdio and temp directory are denied: `WinError 5`). The earlier 22
+  `tmp_path` errors were the same environment artifact (Python 3.13 creates
+  pytest temp dirs with mode 0o700, which this sandboxed token cannot reopen);
+  running with a permissive-`mkdir` shim gives 319 passed. These are host
+  artifacts, not product regressions.
+- **REPT-2 done.** Findings now carry one of three evidence classes:
+  `confirmed_exploit`, `active_unconfirmed`, `passive_perimeter`. A new
+  `Finding.exploitation_proof` string is written only where exploitation was
+  actually demonstrated (PoC/exploit run extracted data, sqlmap dump, strong
+  tool-confirmed payload, browser canary execution, stored-XSS surface, proven
+  login). Boolean `verified`/`exploitable` flags alone are not accepted as
+  proof. The headline risk is computed from confirmed exploitation only, and
+  HTML/Markdown/PDF/SARIF/CSV/bounty exports show the class per finding and
+  separate confirmed from unconfirmed and passive sections. SARIF invocations
+  now also carry coverage warnings as `toolExecutionNotifications`.
+- **REPT-3 done.** An unverified `AUTH` observation keeps its evidence but is
+  downgraded below HIGH (`low`, CVSS 0, `exploitable=False`, description notes
+  the original severity); an independently verified AUTH keeps its severity.
+- **INFRA-1 done.** The prerequisite checker moved to
+  `agenticscanner/lab_preflight.py` (so the installed console script can import
+  it), with `scripts/preflight_lab.py` kept as a wrapper. New CLI command:
+  `python -m agenticscanner.cli preflight [--component all|browser|wordlists]
+  [--json]` exits 1 when a selected prerequisite is missing. `agenticscanner
+  preflight` works after an editable install. Documented in
+  `docs/lab-preflight.md`; offline tests cover selection, JSON and exit codes.
+- Still open: live four-level DVWA matrix (no scan was started in this session),
+  raw multipart replay, live sqlmap token-refresh acceptance, full per-cell
+  lifecycle/retry policy, and the historical EXPL-3/EXPL-4 breadth items.
+
 ## Verification update — 2026-11-13
 
 ### Implementation follow-up
@@ -239,10 +272,10 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 | EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
 | EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [x] |
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
-| REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
-| REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
+| REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [x] |
+| REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [x] |
 | CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
-| INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
+| INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; bootstrap/preflight script | RC6 | P2 | S | [x] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [x] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [~] |
 
@@ -481,18 +514,22 @@ representative URL + an "N pages affected" count. Apply in the finding-add path
 
 ---
 
-### [ ] REPT-2 — Separate passive/perimeter from confirmed-exploit
+### [x] REPT-2 — Separate passive/perimeter from confirmed-exploit
 **RC5 · P2 · M**
 
 **Implementation.** Tag each finding `class: passive|active-unconfirmed|confirmed-exploit`; render them in
 separate report sections and compute the headline risk from **confirmed-exploit** only. Bounty/CVSS stays,
 but a header finding never outranks a confirmed SQLi in the summary.
 
-**Acceptance.** The report's top-line reflects confirmed exploitation, not header count. `Result:` _tbd_.
+**Acceptance.** The report's top-line reflects confirmed exploitation, not header count. `Result:` done —
+`agenticscanner/reporting/classification.py` (three classes, `headline`, per-class severity),
+`Finding.exploitation_proof` written only on demonstrated exploitation, and HTML/Markdown/PDF/SARIF/CSV/
+bounty exports render class sections. Boolean `verified`/`exploitable` flags are not accepted as proof.
+Tests: `tests/test_report_evidence_classes.py`.
 
 ---
 
-### [ ] REPT-3 — AUTH finding: verify or don't rate HIGH
+### [x] REPT-3 — AUTH finding: verify or don't rate HIGH
 **RC5 · P2 · S**
 
 **Problem.** The `AUTH` finding is emitted `[HIGH]` but always `AUTO-UNVERIFIED (no independent verifier
@@ -501,7 +538,10 @@ for 'auth')`.
 **Implementation.** Add a light auth verifier (e.g. a credential-stuffing / default-creds differential, or
 a missing-lockout check) OR downgrade unverified AUTH to INFO/LOW until a verifier exists.
 
-**Acceptance.** No `[HIGH]` finding is shipped unverified. `Result:` _tbd_.
+**Acceptance.** No `[HIGH]` finding is shipped unverified. `Result:` done — every unverified path in
+`_verify_and_add_finding` routes through `mark_unverified()`, which downgrades `auth` from
+critical/high/medium to `low`, zeroes CVSS and `exploitable`, and records the original severity. An
+independently verified AUTH keeps its severity. Tests: `tests/test_auth_finding_severity.py`.
 
 ---
 
@@ -520,7 +560,7 @@ reduced-coverage caveat. `Result:` _tbd_.
 
 ---
 
-### [ ] INFRA-1 — Bench VM bootstrap (Playwright + wordlists)
+### [x] INFRA-1 — Bench VM bootstrap (Playwright + wordlists)
 **RC6 · P2 · S**
 
 **Problem.** The BlackArch bench VM lacked Playwright and the Kali wordlist paths
@@ -531,6 +571,11 @@ install chromium`, and the SecLists symlinks (`dirb/common.txt`, `amass/...`, `r
 `docs/` so the bench is reproducible.
 
 **Acceptance.** A fresh bench host passes a `preflight` that checks Playwright + the 4 wordlist paths.
+`Result:` done — `agenticscanner/lab_preflight.py` checks the Playwright package, the resolved Chromium
+executable and six wordlist paths (readable + nonempty) without installing or scanning. Exposed as
+`preflight` in the CLI (`--component`, `--json`, exit 1 on failure); `scripts/preflight_lab.py` remains a
+wrapper. Docs: `docs/lab-preflight.md`; tests: `tests/test_lab_preflight.py`,
+`tests/test_cli_preflight.py`.
 
 ---
 
