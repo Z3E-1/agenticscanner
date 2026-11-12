@@ -514,7 +514,8 @@ class AgenticPentestEngine(ExploitationMixin):
             param = next(iter(names))
         if param not in names:
             return None
-        return method, url, param, body
+        cell = (method, url, param, body)
+        return cell + (args["form_variant"],) if args.get("form_variant") else cell
 
     def _dead_sqli_bases(self) -> set:
         """Endpoints with an explicitly negative confirmation, for advisory display."""
@@ -918,7 +919,8 @@ class AgenticPentestEngine(ExploitationMixin):
         if action == "sqlmap_post" or str(args.get("method", "GET")).upper() == "POST":
             category += "-post"
         sqlmap_cell = self._sqlmap_cell(action, args)
-        return base, sqlmap_cell[2] if sqlmap_cell else str(args.get("param") or ""), category
+        key = (base, sqlmap_cell[2] if sqlmap_cell else str(args.get("param") or ""), category)
+        return key + (args["form_variant"],) if args.get("form_variant") else key
 
     def _record_coverage_result(self, key, outcome: str) -> None:
         results = getattr(self, "_coverage_results", {})
@@ -1050,6 +1052,13 @@ class AgenticPentestEngine(ExploitationMixin):
                 from agenticscanner.agents._tool_executor import _param_is_anti_csrf
                 if not param or param.lower() in self._BENIGN_TARGET_PARAMS or _param_is_anti_csrf(param):
                     continue
+                variants = [v for v in getattr(self, "_coverage_form_variants", {}).values()
+                            if v["url"] == action_url and any(name == param for name, _ in v["fields"])]
+                if variants:
+                    cells = [c for c in cells if c[2] != key]
+                    for variant in variants:
+                        cells.extend(self._post_variant_cells(action_url, param, variant))
+                    continue
                 captured = getattr(self, "_coverage_forms", {}).get(("POST", action_url))
                 source = getattr(self, "_coverage_form_sources", {}).get(action_url)
                 source_args = {"form_source": source} if source else {}
@@ -1111,6 +1120,23 @@ class AgenticPentestEngine(ExploitationMixin):
         # Multiple fields in one POST form share the SQLi form cell.
         return list({cell[2]: cell for cell in cells}.values())
 
+    def _post_variant_cells(self, action_url, param, variant):
+        """Build a variant using the same legacy routing rules, retaining exact fields."""
+        import copy
+        # A shallow view reuses routing without altering the active engine's KB or maps.
+        view = copy.copy(self)
+        view.kb = copy.copy(self.kb)
+        view.kb.parameters_found = [f"POST {action_url} -> {param}"]
+        view._coverage_form_variants = {}
+        fields = variant["fields"]
+        view._coverage_forms = {("POST", action_url): fields}
+        view._coverage_form_sources = {action_url: variant.get("source", "")}
+        result = []
+        for tool, args, key in view._coverage_worklist():
+            args["form_variant"] = variant["variant_id"]
+            result.append((tool, args, key + (variant["variant_id"],)))
+        return result
+
     def _planner_next_action(self):
         """ORCH-4: the next UNATTEMPTED coverage cell as (tool, args), or (None, None). sqli first,
         then xss, then lfi/cmdi (worklist order). Confirmed cells are skipped."""
@@ -1145,7 +1171,7 @@ class AgenticPentestEngine(ExploitationMixin):
         negative = getattr(self, "_negative_sqlmap_cells", {})
         result = []
         for tool, args, key in self._coverage_worklist():
-            base, param, category = key
+            base, param, category = key[:3]
             sqlmap_cell = self._sqlmap_cell(tool, args)
             if sqlmap_cell in confirmed:
                 outcome = "confirmed"
@@ -1153,8 +1179,11 @@ class AgenticPentestEngine(ExploitationMixin):
                 outcome = "clean"
             else:
                 outcome = results.get(key, "untested")
-            result.append({"endpoint": base, "parameter": param, "class": category,
-                           "tool": tool, "outcome": outcome})
+            record = {"endpoint": base, "parameter": param, "class": category,
+                      "tool": tool, "outcome": outcome}
+            if len(key) > 3:
+                record["form_variant"] = key[3]
+            result.append(record)
         return result
 
     def _break_loop(self, action: str, action_input: dict) -> tuple[str, dict]:
@@ -3380,13 +3409,17 @@ ITER: {self.iteration}/{self.max_iterations}
     # -- Session Save (P8) --
 
     def _persisted_coverage_forms(self):
-        return [{"method": method, "url": url, "fields": fields,
+        variants = list(getattr(self, "_coverage_form_variants", {}).values())
+        covered = {(v["method"], v["url"]) for v in variants}
+        return variants + [{"method": method, "url": url, "fields": fields,
                  "source": getattr(self, "_coverage_form_sources", {}).get(url, "")}
-                for (method, url), fields in getattr(self, "_coverage_forms", {}).items()]
+                for (method, url), fields in getattr(self, "_coverage_forms", {}).items()
+                if (method, url) not in covered]
 
     def _restore_coverage_forms(self, records):
         self._coverage_forms = {}
         self._coverage_form_sources = {}
+        self._coverage_form_variants = {}
         for record in records:
             if not isinstance(record, dict) or record.get("method") != "POST":
                 continue
@@ -3396,10 +3429,15 @@ ITER: {self.iteration}/{self.max_iterations}
                 and all(isinstance(value, str) for value in pair) for pair in fields)
             if not isinstance(url, str) or not (isinstance(fields, dict) or pairs_valid):
                 continue
-            self._coverage_forms[("POST", url)] = fields
+            self._coverage_forms.setdefault(("POST", url), fields)
             source = record.get("source")
             if isinstance(source, str) and source:
-                self._coverage_form_sources[url] = source
+                self._coverage_form_sources.setdefault(url, source)
+            variant_id = record.get("variant_id")
+            if isinstance(variant_id, str) and variant_id and pairs_valid:
+                self._coverage_form_variants[variant_id] = {
+                    "method": "POST", "url": url, "fields": fields,
+                    "source": source if isinstance(source, str) else "", "variant_id": variant_id}
 
     def _save_session(self):
         if not self._session_mgr:

@@ -4377,14 +4377,24 @@ class ToolExecutor:
                     continue
                 # Preserve values including hidden CSRF fields for later POST routing.
                 forms = getattr(eng, "_coverage_forms", {})
-                forms[(method, action)] = [
+                captured_fields = [
                     (inp["name"], str(inp.get("value") or ""))
                     for inp in (f.get("inputs") or []) if inp.get("name")
                 ]
+                forms.setdefault((method, action), captured_fields)
                 eng._coverage_forms = forms
                 if method == "POST" and purl:
+                    import hashlib
+                    identity = [(name, "" if _param_is_anti_csrf(name) else value)
+                                for name, value in captured_fields]
+                    variant_id = hashlib.sha256(json.dumps(
+                        [action, purl, identity], ensure_ascii=False).encode()).hexdigest()[:20]
+                    variants = getattr(eng, "_coverage_form_variants", {})
+                    variants[variant_id] = {"method": "POST", "url": action,
+                        "source": purl, "fields": captured_fields, "variant_id": variant_id}
+                    eng._coverage_form_variants = variants
                     sources = getattr(eng, "_coverage_form_sources", {})
-                    sources[action] = purl
+                    sources.setdefault(action, purl)
                     eng._coverage_form_sources = sources
                 for inp in (f.get("inputs") or []):
                     nm = inp.get("name")
@@ -4688,11 +4698,18 @@ class ToolExecutor:
         page, _, status = self._curl(source, follow=False, include_response_headers=False)
         _, forms = parse_links_and_forms(source, page or "")
         target = urlsplit(args["url"])[:3]
+        expected = [(name, value) for name, value in parse_qsl(str(args.get("data", "")), keep_blank_values=True)
+                    if name != args.get("param") and name not in tokens]
         matches = []
         for form in forms:
             if form.method != "POST" or form.content_type != "form" or urlsplit(form.url)[:3] != target:
                 continue
             fields = dict(parse_qsl(form.body or "", keep_blank_values=True))
+            if args.get("form_variant"):
+                companions = [(name, value) for name, value in parse_qsl(form.body or "", keep_blank_values=True)
+                              if name != args.get("param") and name not in tokens]
+                if companions != expected:
+                    continue
             if all(fields.get(name) for name in tokens):
                 matches.append(fields)
         if status != 0 or len(matches) != 1:

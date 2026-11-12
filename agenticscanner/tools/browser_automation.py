@@ -339,14 +339,21 @@ class ModernWebScanner:
                     inp.name && !inp.matches(':disabled') &&
                     !['file', 'reset', 'button', 'image'].includes(inp.type) &&
                     (!['radio', 'checkbox'].includes(inp.type) || inp.checked)
-                ).map(inp => ({
+                ).flatMap(inp => {
+                    const values = inp.tagName === 'SELECT'
+                        ? Array.from(inp.selectedOptions)
+                            .filter(option => !option.matches(':disabled'))
+                            .map(option => option.value)
+                        : [inp.value || ''];
+                    return values.map(value => ({
                     name: inp.name || '',
                     type: inp.type || 'text',
-                    value: inp.value || '',
+                    value,
                     id: inp.id || '',
                     required: inp.required,
                     placeholder: inp.placeholder || '',
-                })),
+                    }));
+                }),
                 has_csrf_token: !!form.querySelector('input[name*="csrf"], input[name*="token"], input[name*="_token"]'),
             }));
         }""")

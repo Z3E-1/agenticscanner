@@ -1,12 +1,19 @@
 # AgenticScanner — Engine Improvement TODO
 
-## Verification update — 2026-11-10
+## Verification update — 2026-11-13
 
 ### Implementation follow-up
 
+- Forms sharing a POST action now retain separate variants through capture,
+  planning, confirmation bookkeeping and session save/resume. Rotating CSRF
+  values do not create new variants. Native token refresh matches companion
+  fields and rejects ambiguous matches. SQLmap's own token selection among
+  multiple forms on one source page remains unverified.
 - POST capture, planner and session restore now preserve ordered duplicate field
-  names and values. Legacy dictionary records remain supported. Multiple forms
-  sharing one action and multi-select extraction still require follow-up.
+  names and values. Legacy dictionary records remain supported.
+- Browser form extraction preserves every selected enabled option, including
+  multiple values with the same name; disabled options/optgroups are excluded.
+  This is verified with a local Chromium DOM fixture, without a live target.
 - Report verification flags require boolean true; string values such as "false"
   no longer appear verified. Bounty summaries distinguish verified findings
   from unverified candidates instead of declaring every candidate a vulnerability.
@@ -24,7 +31,7 @@
 - Coverage integrity: session-blocked cells are recorded as skipped and remain
   eligible for testing after authentication recovers. Their output cannot mark
   the cell confirmed or clean, even when it contains cached SQLmap text.
-- Current regression suite: **295 passed** (2026-11-10, offline; no live scan).
+- Current regression suite: **298 passed** (2026-11-13, offline; no live scan).
 - Provider reliability: HTTP 401/403 disables a provider for the current instance,
   including tool-to-text fallback. Local model calls now honor the caller timeout
   instead of silently raising it to 6000 seconds. Transient failures remain retryable.
