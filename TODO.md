@@ -1,5 +1,16 @@
 ﻿# AgenticScanner — Engine Improvement TODO
 
+## Verification update — 2026-11-13 (session 5)
+
+- Full local regression suite: **352 passed**. No live scan was started.
+- EXPL-4 follow-up: explicit SQLi triage verdicts now control candidate
+  bookkeeping. Error/clean verdicts cannot become candidates because their
+  diagnostic text contains words such as "boolean" or "candidate". Invalid
+  authenticated sessions cannot contribute candidates either.
+- Preliminary triage no longer marks a SQLmap confirmation cell attempted or
+  changes its result. Previously recorded confirmation results remain intact.
+- EXPL-3, remaining EXPL-4 class breadth and live OBSV-2 acceptance remain open.
+
 ## Verification update — 2026-11-13 (session 4)
 
 - Full local regression suite: **344 passed**. No live scan was started.

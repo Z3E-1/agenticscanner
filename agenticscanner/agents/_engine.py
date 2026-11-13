@@ -849,10 +849,24 @@ class AgenticPentestEngine(ExploitationMixin):
         if not base:
             return
         out = output or ""
+        session_invalid = bool(re.search(
+            r"\[session\].*(?:session is DEAD|session remains invalid|not executed)", out, re.I))
+        if action == "sqli_probe":
+            # Triage is not a completed confirmation. Its diagnostic text may
+            # mention boolean/SQL errors while explicitly being inconclusive.
+            verdict = re.search(r"\[sqli_probe:(\w+)\]", out, re.I)
+            candidate = (verdict.group(1).lower() in ("maybe", "injectable")
+                         if verdict else bool(re.search(
+                             r"candidate|likely .*injectab|possible SQL|differs|boolean", out, re.I)))
+            if success and candidate and not session_invalid and base not in getattr(self, "_confirmed_inj_bases", set()):
+                candidates = getattr(self, "_sqli_candidates", set())
+                candidates.add(base)
+                self._sqli_candidates = candidates
+            return
         # Session failures are not vulnerability observations. In particular, do not
         # accept cached sqlmap evidence or a negative probe from an unauthenticated
         # response, and keep the cell eligible after authentication is restored.
-        if re.search(r"\[session\].*(?:session is DEAD|session remains invalid|not executed)", out, re.I):
+        if session_invalid:
             key = self._coverage_action_key(action, action_input)
             if key:
                 getattr(self, "_cov_attempted", set()).discard(key)
