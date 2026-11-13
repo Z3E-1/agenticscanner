@@ -1184,51 +1184,73 @@ class ToolExecutor:
 
 
     # -- Exploit --
-    def _curl_sqli_probe(self, url: str) -> tuple[str, str]:
-        """Fast (~a few seconds) curl-based SQLi pre-check, BEFORE the heavy sqlmap run:
-        error-based (append a single quote) + boolean differential (AND 1=1 vs AND 1=2).
-        Returns (verdict, evidence), verdict in {injectable, maybe, clean, error}. Cheap
-        triage so a 300s sqlmap run is not wasted on a non-injectable parameter."""
+    def _curl_sqli_probe(self, url: str, param: str = "") -> tuple[str, str]:
+        """Bounded GET triage: reproducible candidates still require sqlmap confirmation.
+
+        Compare repeated baseline/quote/boolean responses. Transport, authentication,
+        HTTP errors and unstable content are inconclusive, never clean or confirmed.
+        """
         try:
-            if "?" not in url or "=" not in url.split("?", 1)[1]:
-                return "error", "no key=value parameter to probe"
-            base, query = url.split("?", 1)
-            parts = query.split("&")
-            key, val = parts[0].split("=", 1)
-            rest = "&".join(parts[1:])
             import urllib.parse as _up
+            from difflib import SequenceMatcher
+            parsed = _up.urlsplit(url)
+            parts = parsed.query.split("&")
+            candidates = [(i, _up.unquote_plus(part.split("=", 1)[0]))
+                          for i, part in enumerate(parts) if "=" in part]
+            if not candidates:
+                return "error", "no key=value parameter to probe"
+            selected = param or candidates[0][1]
+            matches = [i for i, name in candidates if name == selected]
+            if len(matches) != 1:
+                return "error", "selected parameter missing or repeated; probe is ambiguous"
+            index = matches[0]
+            key, encoded = parts[index].split("=", 1)
+            value = _up.unquote_plus(encoded)
 
-            def build(v):
-                q = key + "=" + _up.quote(v, safe="")
-                return base + "?" + (q + "&" + rest if rest else q)
+            def build(suffix):
+                changed = list(parts)
+                changed[index] = key + "=" + _up.quote(value + suffix, safe="")
+                return _up.urlunsplit(parsed._replace(query="&".join(changed), fragment=""))
 
-            variants = {"base": val, "quote": val + "'",
-                        "true": val + " AND 1=1", "false": val + " AND 1=2"}
-            _auth = self._get_cookie_flag() + self._get_auth_header_flags()   # authenticated SQLi probe
-            body = {}
-            for name, v in variants.items():
-                out, _e, _c = self._ssh(
-                    f"curl -s -m 8 -A 'Mozilla/5.0'{_auth} {self._sanitize_shell_arg(build(v))} | head -c 20000",
-                    timeout=15)
-                body[name] = out or ""
+            def fetch(target):
+                out, _, code = self._curl(target, follow=False, include_response_headers=True,
+                                          timeout=12, extra="--max-time 8", use_stealth=False,
+                                          use_waf=False, use_http2=False)
+                if code != 0:
+                    raise ValueError("transport error")
+                header, separator, body = (out or "").replace("\r\n", "\n").partition("\n\n")
+                status = re.match(r"HTTP/\S+\s+(\d{3})", header)
+                if not separator or not status or not 200 <= int(status.group(1)) < 300:
+                    raise ValueError("HTTP error or redirect")
+                if not body.strip() or self._login_rejected(body):
+                    raise ValueError("empty or authentication response")
+                return body[:20000]
+
+            baseline = fetch(url)
+            if fetch(url) != baseline:
+                return "error", "dynamic baseline; differential is inconclusive"
+            bodies = {name: fetch(build(suffix)) for name, suffix in
+                      (("quote", "'"), ("true", " AND 1=1"), ("false", " AND 1=2"))}
+            for name, suffix in (("false", " AND 1=2"), ("true", " AND 1=1"), ("quote", "'")):
+                if fetch(build(suffix)) != bodies[name]:
+                    return "error", "unstable probe response; differential is inconclusive"
             SQL_ERR = re.compile(
                 r"SQL syntax|mysql_fetch|valid MySQL result|ORA-\d{4,}|ODBC .*Driver|OLE DB|"
                 r"Unclosed quotation mark|quoted string not properly terminated|Incorrect syntax near|"
                 r"SQLSTATE|pg_query|syntax error at or near|Microsoft OLE DB|Warning:\s*mysqli|"
                 r"System\.Data\.SqlClient|SQLServer JDBC", re.IGNORECASE)
-            base_err = bool(SQL_ERR.search(body["base"]))
-            if SQL_ERR.search(body["quote"]) and not base_err:
-                return "injectable", "error-based: a DB error appeared after appending a single quote"
-            lb, lt, lf = len(body["base"]), len(body["true"]), len(body["false"])
-
-            def close(a, b):
-                return abs(a - b) <= max(40, 0.02 * max(a, b, 1))
-
-            if lb and close(lb, lt) and not close(lt, lf) and abs(lt - lf) > max(60, 0.05 * max(lt, lf, 1)):
-                return "injectable", f"boolean-diff: base={lb} true(1=1)={lt} false(1=2)={lf} (true==base, false differs)"
-            if SQL_ERR.search(body["quote"]) or base_err:
-                return "maybe", "a SQL error signature is present (context unclear)"
-            return "clean", f"no error, no boolean difference (base={lb} true={lt} false={lf})"
+            if SQL_ERR.search(baseline):
+                return "error", "SQL error already in baseline; attribution is inconclusive"
+            if SQL_ERR.search(bodies["quote"]):
+                return "maybe", "candidate: reproducible new SQL error after quote; confirmation required"
+            if SQL_ERR.search(bodies["true"]) or SQL_ERR.search(bodies["false"]):
+                return "error", "boolean responses contain SQL errors; differential is inconclusive"
+            # quick_ratio is a linear-time upper bound; a small bound is sufficient
+            # evidence of different content without quadratic work on repetitive HTML.
+            if baseline == bodies["true"] and SequenceMatcher(
+                    None, bodies["true"], bodies["false"]).quick_ratio() < 0.98:
+                return "maybe", "candidate: repeated base/true match and false differs; confirmation required"
+            return "clean", "stable responses without a reproducible SQLi signal; not proof of absence"
         except Exception as e:
             return "error", f"probe failed: {e}"
 
@@ -1238,7 +1260,7 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""), require_params=True)
         if not url:
             return False, "ERROR: need a URL with ?param=value"
-        verdict, ev = self._curl_sqli_probe(url)
+        verdict, ev = self._curl_sqli_probe(url, str(args.get("param") or ""))
         return verdict in ("injectable", "maybe"), f"[sqli_probe:{verdict}] {ev}\nURL: {url}"
 
     def _sqlmap_confirmed_hint(self, url: str) -> Optional[dict]:
@@ -1305,7 +1327,7 @@ class ToolExecutor:
         # Fast pre-probe: on a clearly-'clean' param run only a LIGHT sqlmap pass (so blind /
         # non-boolean contexts aren't missed entirely, but a dead param no longer costs 300s);
         # otherwise run the full test. The probe verdict is prepended so the AI sees it too.
-        probe_verdict, probe_ev = self._curl_sqli_probe(url)
+        probe_verdict, probe_ev = self._curl_sqli_probe(url, requested_param)
         # web_audit already PROVED this endpoint's param injectable? Then NEVER downgrade to the light
         # level-1 pass, and focus sqlmap on the proven param + technique so it doesn't give up at
         # default settings (the "not injectable" miss seen on testasp showforum/showthread).

@@ -1,5 +1,19 @@
 ﻿# AgenticScanner — Engine Improvement TODO
 
+## Verification update — 2026-11-13 (session 4)
+
+- Full local regression suite: **344 passed**. No live scan was started.
+- EXPL-4 partial: GET SQLi triage now targets the requested parameter while
+  preserving other query fields and their encoding. Repeated baseline and probe
+  responses must be stable. Transport/HTTP/authentication failures and unstable
+  content are inconclusive, not clean. A reproducible signal is only a candidate
+  requiring confirmation; it never sets an injection-confirmed verdict.
+- Comparison uses a bounded linear similarity estimate on capped response bodies.
+  HTTP 500 SQL errors and interim/proxy response headers remain inconclusive.
+- EXPL-3 automatic escalation was not implemented: the parallel task was stopped
+  by the service security filter. LFI/command-injection manual-path work and the
+  four-level live DVWA acceptance matrix remain open.
+
 ## Verification update — 2026-11-13 (session 3)
 
 - Full local regression suite: **329 passed**, including the real offline
@@ -291,7 +305,7 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 | EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [x] |
 | EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [x] |
 | EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
-| EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
+| EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [~] |
 | EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [x] |
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [x] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [x] |
@@ -471,6 +485,10 @@ using GET `sqli_probe`/`sqlmap_url` and never used `sqlmap_forms` (`_tool_execut
 ### [ ] EXPL-3 — Deterministic payload escalation
 **RC2 · P1 · L**
 
+Current follow-up: automatic escalation remains unimplemented. The parallel
+implementation task was stopped by the service security filter; no escalation
+code was added in this follow-up. Live acceptance has not been run.
+
 **Problem.** No tamper/encoding/alternate-technique escalation when a baseline probe is inconclusive
 (bench: ~0 real tamper use across all levels). WAF/tamper helper exists (`_waf_sqlmap_tamper`,
 `_tool_executor.py:148`; `scanners/waf.py:288 get_sqlmap_tamper`) but isn't driven by a differential.
@@ -486,8 +504,14 @@ confirmed via an escalated payload. `Result:` _tbd_.
 
 ---
 
-### [ ] EXPL-4 — Real manual-probe payloads + differential detection
+### [~] EXPL-4 — Real manual-probe payloads + differential detection
 **RC4 · P1 · M**
+
+Current follow-up: GET SQLi triage now preserves the selected
+parameter and companion fields, compare repeated responses, and treat transport,
+authentication and unstable responses as inconclusive. This is a partial
+correctness improvement; LFI/command-injection manual-path acceptance and the
+live DVWA acceptance criteria remain open.
 
 **Problem.** "Manual testing" used non-triggering values (`?id=test`, `page=include.php`) → no error →
 gave up.
