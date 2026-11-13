@@ -1,11 +1,12 @@
 """Exercise form extraction against a local DOM, never navigating to a target."""
 import json
+import os
 import subprocess
 import sys
 import pytest
 
 
-def test_rendered_form_preserves_enabled_selected_controls():
+def test_rendered_form_preserves_enabled_selected_controls(tmp_path):
     # An isolated process avoids other test modules' optional-dependency stubs.
     script = r'''
 import asyncio, json
@@ -42,7 +43,11 @@ async def check():
             await browser.close()
 asyncio.run(check())
 '''
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=45)
+    # Keep browser artifacts inside the test's temporary directory rather than
+    # depending on the host user's global temp-directory permissions.
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), TMPDIR=str(tmp_path))
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                            timeout=45, env=env)
     if "No module named 'playwright'" in result.stderr or "Executable doesn't exist" in result.stderr:
         pytest.skip("Offline DOM test requires Playwright and its Chromium installation")
     assert result.returncode == 0, result.stderr

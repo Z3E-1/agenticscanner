@@ -1,5 +1,17 @@
 ﻿# AgenticScanner — Engine Improvement TODO
 
+## Verification update — 2026-11-13 (session 3)
+
+- Full local regression suite: **329 passed**, including the real offline
+  Chromium DOM test. Browser artifacts now use the test's own temporary
+  directory, avoiding the host global temp-directory permission failure.
+- Verified coverage now checks the finding's input parameter and known HTTP
+  method instead of matching only the endpoint and category. Ambiguous companion
+  queries and POST findings without method evidence do not close coverage.
+  Complete request-body and form-variant provenance remains open.
+- No live scan was started. Pre-existing uncommitted `web_audit.py` changes
+  are preserved separately from this follow-up.
+
 ## Verification update — 2026-11-13 (session 2)
 
 - Regression suite on this checkout: **319 passed**, 1 test blocked by the host

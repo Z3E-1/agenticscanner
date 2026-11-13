@@ -1,7 +1,36 @@
 """Offline regression checks for authentication-blocked coverage cells."""
 import pytest
+from types import SimpleNamespace
 
 from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
+
+
+@pytest.mark.parametrize("param,method,expected", [
+    ("sort", "GET", False), ("id", "POST", False), ("id", "GET", True),
+])
+def test_verified_coverage_requires_matching_input_and_method(param, method, expected):
+    engine = object.__new__(AgenticPentestEngine)
+    args = {"url": "http://lab.test/search?id=1&sort=name", "param": "id"}
+    finding = SimpleNamespace(url=args["url"], category="xss", verified=True,
+                              param=param, method=method)
+    engine._record_verified_coverage("xss_test", args, [finding])
+    key = engine._coverage_action_key("xss_test", args)
+    assert (getattr(engine, "_coverage_results", {}).get(key) == "confirmed") is expected
+
+
+def test_ambiguous_companion_query_and_unknown_post_method_are_not_confirmation():
+    engine = object.__new__(AgenticPentestEngine)
+    args = {"url": "http://lab.test/search?id=1&sort=name", "param": "id"}
+    finding = SimpleNamespace(url=args["url"], category="xss", verified=True)
+    engine._record_verified_coverage("xss_test", args, [finding])
+    assert not getattr(engine, "_coverage_results", {})
+    finding.param = "id"
+    args.update(method="POST", data="id=1")
+    engine._record_verified_coverage("xss_test", args, [finding])
+    assert not getattr(engine, "_coverage_results", {})
+    finding.full_evidence = SimpleNamespace(request="POST /search HTTP/1.1\r\n\r\nid=1")
+    engine._record_verified_coverage("xss_test", args, [finding])
+    assert engine._coverage_results[engine._coverage_action_key("xss_test", args)] == "confirmed"
 
 
 @pytest.mark.parametrize("success,evidence", [

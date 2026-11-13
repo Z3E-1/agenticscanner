@@ -935,9 +935,37 @@ class AgenticPentestEngine(ExploitationMixin):
             return
         category = key[2].removesuffix("-post")
         category = {"cmdi": "rce", "redirect": "open_redirect"}.get(category, category)
-        if any(f.verified and f.category.lower() == category and self._norm_base(f.url) == key[0]
-               for f in findings):
+        method = "POST" if key[2].endswith("-post") else str(args.get("method", "GET")).upper()
+        for finding in findings:
+            if not (finding.verified is True and finding.category.lower() == category
+                    and self._norm_base(finding.url) == key[0]):
+                continue
+            # Findings can describe a different input on the same endpoint. Explicit
+            # detector metadata takes precedence over URL companion fields.
+            param = str(getattr(finding, "param", "") or "")
+            if not param:
+                match = re.search(r"\bin ['\"]([^'\"]+)['\"]", getattr(finding, "title", ""))
+                if match:
+                    param = match.group(1)
+            if not param:
+                names = list(parse_qs(urlparse(finding.url).query, keep_blank_values=True))
+                if len(names) == 1:
+                    param = names[0]
+            if not key[1] or param != key[1]:
+                continue
+            found_method = str(getattr(finding, "method", "") or "").upper()
+            if not found_method:
+                request = getattr(getattr(finding, "full_evidence", None), "request", "") or ""
+                match = re.match(r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s", request)
+                if match:
+                    found_method = match.group(1)
+            if found_method and found_method != method:
+                continue
+            # A query string alone does not establish POST body provenance.
+            if method != "GET" and not found_method:
+                continue
             self._record_coverage_result(key, "confirmed")
+            break
 
     def _pending_sqli_confirm(self) -> str:
         """ORCH-1 positive driver: a param-URL for a SQLi candidate that is still unconfirmed and has
