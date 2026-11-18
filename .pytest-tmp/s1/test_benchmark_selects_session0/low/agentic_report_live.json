@@ -1,1 +1,0 @@
-{"session_id": "dvwa-low-94daba2ca1", "findings": [{"category": "sqli", "verified": true}, {"category": "xss", "verified": false}, {"category": "headers", "verified": true}], "actions_taken": 15, "actions_failed": 2, "coverage_summary": {"sqli": {"confirmed": 1}}}
