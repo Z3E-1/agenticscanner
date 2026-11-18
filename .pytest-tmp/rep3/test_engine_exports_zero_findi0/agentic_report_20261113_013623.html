@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AgenticScanner Report - http://lab.test</title>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --bg2: #161b22;
+            --bg3: #21262d;
+            --border: #30363d;
+            --text: #c9d1d9;
+            --text2: #8b949e;
+            --accent: #58a6ff;
+            --critical: #f85149;
+            --high: #f0883e;
+            --medium: #d29922;
+            --low: #3fb950;
+            --info: #58a6ff;
+            --purple: #bc8cff;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+            background: var(--bg); color: var(--text); line-height: 1.6;
+        }
+        .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+        header { 
+            background: linear-gradient(135deg, #1a1e2e, #0d1117);
+            border-bottom: 1px solid var(--border);
+            padding: 30px 0;
+        }
+        header h1 { font-size: 2em; color: #fff; }
+        header .subtitle { color: var(--text2); margin-top: 5px; }
+        header .version { color: var(--accent); font-size: 0.85em; }
+        .meta-grid { 
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px; margin: 20px 0;
+        }
+        .meta-card { 
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 8px; padding: 15px;
+        }
+        .meta-card .label { color: var(--text2); font-size: 0.85em; text-transform: uppercase; }
+        .meta-card .value { font-size: 1.4em; font-weight: 600; color: #fff; margin-top: 4px; }
+        .severity-badge {
+            display: inline-block; padding: 3px 10px; border-radius: 12px;
+            font-size: 0.8em; font-weight: 600; text-transform: uppercase;
+        }
+        .severity-critical { background: var(--critical); color: #fff; }
+        .severity-high { background: var(--high); color: #fff; }
+        .severity-medium { background: var(--medium); color: #000; }
+        .severity-low { background: var(--low); color: #000; }
+        .severity-info { background: var(--info); color: #fff; }
+        .badge { 
+            display: inline-block; padding: 2px 8px; border-radius: 4px;
+            font-size: 0.75em; font-weight: 600; margin: 2px;
+        }
+        .badge-cwe { background: #1f2937; border: 1px solid var(--accent); color: var(--accent); }
+        .badge-owasp { background: #1f2937; border: 1px solid var(--purple); color: var(--purple); }
+        .badge-cvss { border-radius: 12px; padding: 3px 10px; }
+        .badge-cvss-critical { background: var(--critical); color: #fff; }
+        .badge-cvss-high { background: var(--high); color: #fff; }
+        .badge-cvss-medium { background: var(--medium); color: #000; }
+        .badge-cvss-low { background: var(--low); color: #000; }
+        .badge-compliance { background: var(--bg3); border: 1px solid var(--border); color: var(--text2); font-size: 0.7em; }
+        .section { margin: 30px 0; }
+        .section h2 { 
+            color: #fff; border-bottom: 1px solid var(--border);
+            padding-bottom: 10px; margin-bottom: 15px;
+        }
+        .finding-card {
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 8px; padding: 20px; margin-bottom: 15px;
+            border-left: 4px solid var(--border);
+        }
+        .finding-card.critical { border-left-color: var(--critical); }
+        .finding-card.high { border-left-color: var(--high); }
+        .finding-card.medium { border-left-color: var(--medium); }
+        .finding-card.low { border-left-color: var(--low); }
+        .finding-card.info { border-left-color: var(--info); }
+        .finding-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+        .finding-title { font-size: 1.1em; font-weight: 600; color: #fff; flex: 1; }
+        .finding-badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .finding-body { margin-top: 10px; }
+        .finding-body p { margin: 5px 0; }
+        .finding-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 12px; }
+        .finding-meta-item { background: var(--bg); padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border); }
+        .finding-meta-item .meta-label { color: var(--text2); font-size: 0.8em; text-transform: uppercase; }
+        .finding-meta-item .meta-value { color: #fff; font-size: 0.9em; margin-top: 2px; }
+        .remediation-box {
+            background: #0d2818; border: 1px solid #238636; border-radius: 6px;
+            padding: 12px; margin-top: 12px;
+        }
+        .remediation-box .rem-label { color: #3fb950; font-weight: 600; font-size: 0.85em; margin-bottom: 4px; }
+        .remediation-box .rem-text { color: #c9d1d9; font-size: 0.9em; }
+        .evidence-box {
+            background: #0d1117; border: 1px solid var(--border);
+            border-radius: 4px; padding: 12px; margin-top: 10px;
+            font-family: 'Consolas', 'Monaco', monospace; font-size: 0.85em;
+            overflow-x: auto; white-space: pre-wrap; color: var(--text2);
+        }
+        .tech-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+        .tech-tag {
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 15px; padding: 4px 12px; font-size: 0.85em;
+        }
+        .chart-bar {
+            height: 24px; border-radius: 4px; margin: 4px 0;
+            display: flex; align-items: center; padding: 0 10px;
+            font-size: 0.8em; font-weight: 600; color: #fff; min-width: 60px;
+        }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { 
+            padding: 10px 15px; text-align: left;
+            border-bottom: 1px solid var(--border);
+        }
+        th { color: var(--text2); font-size: 0.85em; text-transform: uppercase; }
+        tr:hover { background: rgba(88,166,255,0.05); }
+        .summary-box {
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 8px; padding: 20px; white-space: pre-wrap;
+        }
+        .action-log { max-height: 400px; overflow-y: auto; }
+        .compliance-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 15px; }
+        .compliance-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 15px; }
+        .compliance-card h3 { color: var(--accent); font-size: 1em; margin-bottom: 8px; }
+        .compliance-card ul { list-style: none; padding: 0; }
+        .compliance-card li { padding: 3px 0; font-size: 0.85em; color: var(--text2); }
+        .compliance-card li::before { content: "✓ "; color: var(--low); }
+        .risk-meter { display: flex; align-items: center; gap: 10px; margin: 15px 0; }
+        .risk-bar { height: 12px; border-radius: 6px; flex: 1; background: var(--bg3); overflow: hidden; }
+        .risk-fill { height: 100%; border-radius: 6px; transition: width 0.5s; }
+        footer {
+            text-align: center; padding: 20px; color: var(--text2);
+            border-top: 1px solid var(--border); margin-top: 40px;
+        }
+        @media print {
+            body { background: #fff; color: #000; }
+            .meta-card, .finding-card, .summary-box, .compliance-card { border: 1px solid #ccc; background: #f9f9f9; }
+            .severity-badge, .badge { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="container">
+            <h1>🔒 AgenticScanner Pentest Report</h1>
+            <div class="subtitle">Autonomous AI Penetration Testing Report</div>
+            <div class="version">Engine: v7.2 | Session: offline-report</div>
+        </div>
+    </header>
+
+    <div class="container">
+        <!-- Meta Info -->
+        <div class="meta-grid">
+            <div class="meta-card">
+                <div class="label">Target</div>
+                <div class="value" style="font-size:1em;word-break:break-all;">http://lab.test</div>
+            </div>
+            <div class="meta-card">
+                <div class="label">Duration</div>
+                <div class="value">0s (0.0min)</div>
+            </div>
+            <div class="meta-card">
+                <div class="label">Iterations</div>
+                <div class="value">0</div>
+            </div>
+            <div class="meta-card">
+                <div class="label">Total Findings</div>
+                <div class="value" style="color: var(--low)">
+                    0
+                </div>
+            </div>
+            <div class="meta-card">
+                <div class="label">Confirmed Exploits</div>
+                
+                <div class="value" style="color: var(--low)">
+                    0
+                </div>
+            </div>
+            
+        </div>
+
+        
+        <section class="summary-box" aria-label="Coverage limitations">
+            <h2>Coverage limitations</h2>
+            <p>Untested areas may contain vulnerabilities; no findings does not establish full coverage.</p>
+            <ul><li>Static HTTP crawling only.</li></ul>
+        </section>
+        
+
+        <!-- Risk Score: derived from confirmed exploitation only -->
+        
+        
+        <div class="section">
+            <h2>Risk Assessment</h2>
+            
+            <div class="summary-box" role="note">
+                <p><strong>No confirmed exploitation.</strong> No risk score is asserted from
+                unconfirmed observations or passive/perimeter findings.</p>
+            </div>
+            
+        </div>
+
+        <!-- Evidence class distribution -->
+        
+        <div class="section">
+            <h2>Evidence Classes</h2>
+            <table>
+                <thead><tr><th>Class</th><th>Count</th></tr></thead>
+                <tbody>
+                    <tr><td>Confirmed exploitation</td><td>0</td></tr>
+                    <tr><td>Active — needs confirmation</td><td>0</td></tr>
+                    <tr><td>Passive / perimeter</td><td>0</td></tr>
+                </tbody>
+            </table>
+        </div>
+        
+
+        <!-- Severity Distribution -->
+        <div class="section">
+            <h2>Severity Distribution</h2>
+            
+            
+            
+            
+            
+        </div>
+
+        <!-- AI Executive Summary -->
+        
+        <div class="section">
+            <h2>AI Executive Summary</h2>
+            <div class="summary-box">No findings.</div>
+        </div>
+        
+
+        <!-- Technologies -->
+        
+
+        <!-- Open Ports & Services -->
+        
+
+        <!-- Detailed Findings, separated by evidence class -->
+        <div class="section">
+            <h2>Detailed Findings (0)</h2>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            <p style="color: var(--text2);">No vulnerabilities found.</p>
+            
+        </div>
+
+        <!-- Compliance Summary -->
+        
+        <div class="section">
+            <h2>Compliance Mapping</h2>
+            <div class="compliance-grid">
+                
+                
+                
+                
+            </div>
+        </div>
+        
+
+        <!-- Discovered URLs -->
+        
+
+        <!-- Action Log -->
+        
+
+        <!-- WAF Status -->
+        
+    </div>
+
+    <footer>
+        <p>Generated by <strong>AgenticScanner v7.2</strong> on 2026-11-13 01:36:23</p>
+        <p>Autonomous AI Penetration Testing Engine</p>
+    </footer>
+</body>
+</html>

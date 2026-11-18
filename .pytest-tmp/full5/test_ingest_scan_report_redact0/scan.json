@@ -1,0 +1,1 @@
+{"target": "https://example.test/?api_key=supersecretvalue", "timestamp": "2025-03-01", "technologies": ["ExampleCMS"], "findings": [{"category": "xss", "severity": "medium", "title": "Reflected XSS", "url": "https://example.test/search", "description": "password=highlysecretvalue"}]}

@@ -1,0 +1,78 @@
+{
+  "target": "http://lab.test",
+  "scan_time": "0s (0.0min)",
+  "iterations": 0,
+  "interrupted": false,
+  "session_id": "offline-report",
+  "engine_version": "v7.2",
+  "coverage_warnings": [
+    "Static HTTP crawling only."
+  ],
+  "coverage_outcomes": [],
+  "knowledge_base": {
+    "technologies": [],
+    "open_ports": [],
+    "services": {},
+    "urls_discovered": [],
+    "parameters_found": [],
+    "forms_found": []
+  },
+  "findings": [],
+  "findings_count": {
+    "total": 0,
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+  },
+  "actions_taken": 0,
+  "actions_failed": 0,
+  "action_log": [],
+  "finding_class_counts": {
+    "confirmed_exploit": 0,
+    "active_unconfirmed": 0,
+    "passive_perimeter": 0
+  },
+  "finding_class_severity": {
+    "confirmed_exploit": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "active_unconfirmed": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "passive_perimeter": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    }
+  },
+  "headline": {
+    "basis": "confirmed_exploit",
+    "confirmed_count": 0,
+    "highest_confirmed_severity": "none",
+    "has_confirmed_exploitation": false
+  },
+  "verification_counts": {
+    "verified": 0,
+    "exploitable_flag": 0
+  },
+  "coverage_summary": {},
+  "compliance_summary": {
+    "pci_dss": {},
+    "iso27001": {},
+    "nist": {},
+    "owasp_top10": {}
+  },
+  "ai_executive_summary": "No findings."
+}

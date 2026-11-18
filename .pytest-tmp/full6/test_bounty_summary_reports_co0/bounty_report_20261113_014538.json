@@ -1,0 +1,85 @@
+{
+  "title": "Bug Bounty Report — unknown",
+  "target": "unknown",
+  "date": "2026-11-13 01:45",
+  "scanner": "AgenticScanner v7.2",
+  "methodology": "OWASP Testing Guide v4 + Custom Bug Bounty Methodology",
+  "executive_summary": "Security assessment of unknown recorded 2 findings: 1 Critical, 1 High, 0 Medium, 0 Low, 0 Info. Scan duration: 0s. Exploitation was demonstrated for 1 finding(s) (highest confirmed severity: high); 0 active observation(s) still require manual confirmation and 1 are passive/perimeter observations. Only the confirmed-exploitation findings drive the headline risk; a verified flag alone is not treated as exploitation proof.",
+  "severity_breakdown": {
+    "critical": 1,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+  },
+  "findings": [
+    {
+      "category": "sqli",
+      "severity": "high",
+      "title": "S",
+      "verified": true,
+      "exploitation_proof": "PoC extracted data",
+      "cvss_score": 9.8,
+      "cwe": "CWE-89: SQL Injection",
+      "remediation": "1) Parametrized queries/prepared statements kullanın\n2) ORM (SQLAlchemy, Hibernate) kullanın\n3) Input validation ve whitelist filtering uygulayın\n4) DB kullanıcı yetkilerini minimum seviyeye indirin\n5) WAF kuralları ekleyin",
+      "finding_class": "confirmed_exploit"
+    },
+    {
+      "category": "headers",
+      "severity": "critical",
+      "title": "H",
+      "verified": true,
+      "cvss_score": 4.3,
+      "cwe": "CWE-693: Protection Mechanism Failure",
+      "remediation": "1) X-Frame-Options: DENY ekleyin\n2) X-Content-Type-Options: nosniff ekleyin\n3) Strict-Transport-Security ekleyin\n4) Content-Security-Policy ekleyin\n5) X-XSS-Protection: 0 (modern tarayıcılar için)\n6) Referrer-Policy: strict-origin-when-cross-origin",
+      "finding_class": "passive_perimeter"
+    }
+  ],
+  "total_findings": 2,
+  "verified_findings": 2,
+  "unverified_findings": 0,
+  "coverage_warnings": [],
+  "scan_metadata": {
+    "duration_seconds": 0,
+    "start_time": "",
+    "tools_used": []
+  },
+  "finding_class_counts": {
+    "confirmed_exploit": 1,
+    "active_unconfirmed": 0,
+    "passive_perimeter": 1
+  },
+  "finding_class_severity": {
+    "confirmed_exploit": {
+      "critical": 0,
+      "high": 1,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "active_unconfirmed": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "passive_perimeter": {
+      "critical": 1,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    }
+  },
+  "headline": {
+    "basis": "confirmed_exploit",
+    "confirmed_count": 1,
+    "highest_confirmed_severity": "high",
+    "has_confirmed_exploitation": true
+  },
+  "verification_counts": {
+    "verified": 2,
+    "exploitable_flag": 0
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "title": "Bug Bounty Report — http://lab.test",
+  "target": "http://lab.test",
+  "date": "2026-11-13 01:37",
+  "scanner": "AgenticScanner v7.2",
+  "methodology": "OWASP Testing Guide v4 + Custom Bug Bounty Methodology",
+  "executive_summary": "Security assessment of http://lab.test recorded 0 findings: 0 Critical, 0 High, 0 Medium, 0 Low, 0 Info. Scan duration: 0s. Exploitation was demonstrated for 0 finding(s) (highest confirmed severity: none); 0 active observation(s) still require manual confirmation and 0 are passive/perimeter observations. Only the confirmed-exploitation findings drive the headline risk; a verified flag alone is not treated as exploitation proof.",
+  "severity_breakdown": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 0
+  },
+  "findings": [],
+  "total_findings": 0,
+  "verified_findings": 0,
+  "unverified_findings": 0,
+  "coverage_warnings": [
+    "Static only <script>bad()</script>"
+  ],
+  "scan_metadata": {
+    "duration_seconds": 0,
+    "start_time": "",
+    "tools_used": []
+  },
+  "finding_class_counts": {
+    "confirmed_exploit": 0,
+    "active_unconfirmed": 0,
+    "passive_perimeter": 0
+  },
+  "finding_class_severity": {
+    "confirmed_exploit": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "active_unconfirmed": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    },
+    "passive_perimeter": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    }
+  },
+  "headline": {
+    "basis": "confirmed_exploit",
+    "confirmed_count": 0,
+    "highest_confirmed_severity": "none",
+    "has_confirmed_exploitation": false
+  },
+  "verification_counts": {
+    "verified": 0,
+    "exploitable_flag": 0
+  }
+}
