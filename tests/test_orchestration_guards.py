@@ -238,3 +238,32 @@ def test_coverage_worklist_drops_out_of_scope_params():
     hosts = {c[2][0] for c in cells}
     assert any("192.168.190.131" in h for h in hosts)
     assert not any("youtube" in h or "irongeek" in h for h in hosts)
+
+
+# ── ORCH-1 (parse-time belt-and-suspenders) ─────────────────────────────────
+# The dispatch-time guard (_stop_block_message) already protects unconfirmed
+# confirming tools. These tests pin the PARSE-time exemption added to
+# _parse_supervisor_directive so a supervisor "STOP sqlmap_url" line cannot
+# strip the confirming tool from the suggested next action when the base has
+# never been confirmed (the original DVWA zero-confirms failure mode).
+
+def test_parse_supervisor_keeps_unconfirmed_confirming_tool():
+    """ORCH-1: STOP sqlmap_url on an UNCONFIRMED base is ignored at parse time."""
+    e = _engine()
+    e._confirmed_inj_bases = set()
+    tool, url, param = e._parse_supervisor_directive(
+        "STOP sqlmap_url. sqlmap_url on http://t/vulnerabilities/sqli/?id=1 still needs confirming."
+    )
+    assert tool == "sqlmap_url", f"unconfirmed STOP must be ignored, got {tool!r}"
+    assert "vulnerabilities/sqli" in url
+
+
+def test_parse_supervisor_respects_stop_when_confirmed():
+    """ORCH-1: once the base is confirmed, STOP sqlmap_url IS honored -> pivot."""
+    e = _engine()
+    e._confirmed_inj_bases = {"http://t/vulnerabilities/sqli"}
+    tool, url, param = e._parse_supervisor_directive(
+        "STOP sqlmap_url. Try xss_test on http://t/vulnerabilities/sqli/?id=1 instead."
+    )
+    assert tool != "sqlmap_url", f"confirmed STOP must be honored, got {tool!r}"
+    assert tool == "xss_test"

@@ -728,16 +728,27 @@ class AgenticPentestEngine(ExploitationMixin):
             mstop = re.search(r"stop\s+([^.]*)", text, re.IGNORECASE)
             if mstop:
                 stop_tools = {w for w in re.findall(r"\w+", mstop.group(1)) if w in known}
+            url = ""
+            mu = re.search(r"https?://[^\s`'\"<>)]+", text)
+            if mu:
+                url = mu.group(0).rstrip("`.,'\");")
+            # ORCH-1: never STOP a confirming tool on an unconfirmed param. The
+            # supervisor may veto sqlmap_url/forms/post ONLY when that base is
+            # ALREADY confirmed - otherwise we lose the one shot that confirms the
+            # vuln (original DVWA bug: supervisor kept STOPping sqlmap_url on ids).
+            _confirms_in_stop = stop_tools & self._CONFIRM_TOOLS
+            if _confirms_in_stop and url:
+                _base_norm = self._norm_base(url)
+                _confirmed = getattr(self, "_confirmed_inj_bases", set())
+                if _base_norm not in _confirmed:
+                    stop_tools -= _confirms_in_stop
+                    logger.info(f"[ORCH-1] Ignoring STOP {sorted(_confirms_in_stop)} on unconfirmed base {_base_norm}")
             tool = ""
             for m in re.finditer(r"(\w+)", text):
                 w = m.group(1)
                 if w in known and w not in stop_tools:
                     tool = w
                     break
-            url = ""
-            mu = re.search(r"https?://[^\s`'\"<>)]+", text)
-            if mu:
-                url = mu.group(0).rstrip("`.,'\");")
             param = ""
             mp = re.search(r"param(?:eter)?\s*[=:\s]\s*['\"`]?(\w+)", text, re.IGNORECASE)
             if mp:

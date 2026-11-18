@@ -19,3 +19,8 @@ rag_corpus/
 sessions/
 reports_validation/
 live_scan_analysis.md
+
+# pytest tmp / claude worktrees
+.pytest-tmp/
+pytest-of-*/
+.claude/worktrees/
