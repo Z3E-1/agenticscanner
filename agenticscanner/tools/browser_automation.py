@@ -15,13 +15,40 @@ logger = logging.getLogger(__name__)
 class ModernWebScanner:
     """Headless browser scanner for JavaScript-heavy applications."""
 
-    def __init__(self, headless: bool = True, timeout: int = 30000):
+    def __init__(self, headless: bool = True, timeout: int = 30000,
+                 cookies: dict = None, extra_headers: dict = None):
         self.headless = headless
         self.timeout = timeout
         self.api_calls: list[dict] = []
         self.js_errors: list[str] = []
         self._browser = None
         self._playwright = None
+        # CRAWL-1: a captured session so the render-crawl browses the AUTHENTICATED app. Without this
+        # the crawler loads the login page, finds only the login form, and never maps the post-login
+        # surface (e.g. the app's menu → the real vuln endpoints) — the DVWA bench's discovery gap.
+        self._auth_cookies: dict = cookies or {}
+        self._extra_headers: dict = extra_headers or {}
+
+    def _playwright_cookies(self, url: str) -> list:
+        """Convert the {name: value} jar into Playwright add_cookies() records scoped to ``url``."""
+        recs = []
+        for k, v in (self._auth_cookies or {}).items():
+            if k and v is not None:
+                recs.append({"name": str(k), "value": str(v), "url": url})
+        return recs
+
+    async def _apply_auth(self, context, url: str) -> None:
+        """Attach the captured session (cookies + headers) to a fresh browser context so every page
+        it loads is authenticated. Best-effort — never breaks the crawl if it can't apply."""
+        try:
+            recs = self._playwright_cookies(url)
+            if recs:
+                await context.add_cookies(recs)
+            if self._extra_headers:
+                await context.set_extra_http_headers(
+                    {str(k): str(v) for k, v in self._extra_headers.items()})
+        except Exception as e:
+            logger.warning(f"[Browser] could not apply auth to context: {e}")
 
     async def _ensure_browser(self):
         """Lazy-init Playwright browser."""
@@ -50,6 +77,7 @@ class ModernWebScanner:
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             viewport={"width": 1920, "height": 1080},
         )
+        await self._apply_auth(context, url)   # CRAWL-1: authenticate the render
         page = await context.new_page()
 
         # Intercept network requests
@@ -219,6 +247,7 @@ class ModernWebScanner:
         context = await self._browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         )
+        await self._apply_auth(context, base_url)   # CRAWL-1: crawl the AUTHENTICATED surface
         page = await context.new_page()
         page.on("request", lambda req: self._on_request(req))
 

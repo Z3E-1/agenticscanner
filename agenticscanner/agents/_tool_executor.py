@@ -4227,13 +4227,19 @@ class ToolExecutor:
         try:
             import asyncio
             import concurrent.futures
-            scanner = ModernWebScanner(headless=True)
+            # CRAWL-1: hand the captured session to the browser so the render-crawl browses the
+            # AUTHENTICATED app (otherwise it loads the login page and never maps the post-login
+            # surface). When authenticated, crawl deeper so the app's menu → vuln endpoints are reached.
+            _ck = dict(self._auth_cookies or {})
+            _hd = dict(self._auth_headers or {})
+            scanner = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+            _max = max(max_pages, 18) if _ck else max_pages
 
             async def _go():
                 page = await scanner.scan_page(url)
                 spa = {}
                 try:
-                    spa = await scanner.crawl_spa(url, max_pages=max_pages)
+                    spa = await scanner.crawl_spa(url, max_pages=_max)
                 except Exception:
                     spa = {}
                 # raw intercepted XHR/fetch (with post bodies) accumulate on the scanner across BOTH
@@ -4247,6 +4253,94 @@ class ToolExecutor:
             return [], f"render-crawl failed: {type(e).__name__}: {str(e)[:80]}"
         extra = self._render_crawl_to_extra(page, spa, headers, raw_api_calls=raw)
         return extra, f"render-crawl: {len(extra)} dynamic endpoint(s)/form(s) discovered"
+
+    def _ingest_render_crawl_forms(self, base: str, max_pages: int = 18) -> int:
+        """CRAWL-1 wiring: run the AUTHENTICATED deep render-crawl (the proven path — it reaches the
+        full post-login menu) and fold every discovered form's fields into the KB as testable params,
+        so the ORCH-4 coverage planner gets real vuln cells (/vulnerabilities/sqli/?id=1 …). The
+        curl-based crawler misses the post-login menu here; the headless browser following the rendered
+        links does not. Returns the number of param entries added. Best-effort, never raises."""
+        if ModernWebScanner is None or not base:
+            return 0
+        eng = getattr(self, "_engine_ref", None)
+        if not eng or not hasattr(eng, "kb"):
+            return 0
+        try:
+            import asyncio, concurrent.futures
+            _ck = dict(self._auth_cookies or {})
+            _hd = dict(self._auth_headers or {})
+            sc = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+
+            async def _go():
+                try:
+                    await sc.scan_page(base)
+                except Exception:
+                    pass
+                spa = {}
+                try:
+                    spa = await sc.crawl_spa(base, max_pages=max_pages)
+                except Exception:
+                    spa = {}
+                try:
+                    if sc._browser:
+                        await sc._browser.close()
+                    if sc._playwright:
+                        await sc._playwright.stop()
+                except Exception:
+                    pass
+                return spa
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                spa = pool.submit(asyncio.run, _go()).result(timeout=150)
+        except Exception as e:
+            logger.warning(f"[render-crawl ingest] crawl failed ({type(e).__name__}: {str(e)[:80]}) — "
+                           f"cookies={'set' if _ck else 'NONE'}")
+            return 0
+
+        _pages = spa.get("pages") or []
+        _nforms = sum(len(p.get("forms") or []) for p in _pages)
+        logger.info(f"[render-crawl ingest] authed crawl of {base}: {len(_pages)} page(s), {_nforms} form(s), "
+                    f"cookies={'set' if _ck else 'NONE'}")
+        _SKIP = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__requestverificationtoken",
+                 "authenticity_token", "csrf_token", "csrfmiddlewaretoken", "_token", "xsrf"}
+        # SCOPE: a rendered page links out to third-party sites (DVWA → youtube/irongeek). Never feed
+        # those to the KB — the planner would waste the budget running sqlmap against out-of-scope
+        # hosts. Keep only the target host (or whatever the scope manager allows).
+        import urllib.parse as _up
+        _bhost = _up.urlparse(base).netloc
+        _scope = getattr(self, "_scope", None)
+        def _in_scope(u: str) -> bool:
+            try:
+                h = _up.urlparse(u).netloc
+                if not h or h == _bhost:
+                    return True
+                if _scope is not None:
+                    return bool(_scope.is_in_scope(u))
+                return False
+            except Exception:
+                return False
+        added = 0
+        for p in (spa.get("pages") or []):
+            purl = p.get("url") or ""
+            if purl and not _in_scope(purl):
+                continue
+            if purl and purl not in eng.kb.urls_discovered:
+                eng.kb.urls_discovered.append(purl)
+            for f in (p.get("forms") or []):
+                action = (f.get("action") or purl).split("#")[0]
+                if action and not _in_scope(action):
+                    continue
+                method = (f.get("method") or "GET").upper()
+                for inp in (f.get("inputs") or []):
+                    nm = inp.get("name")
+                    if not nm or nm.lower() in _SKIP:
+                        continue
+                    pe = (f"{action.split('?')[0]}?{nm}=1" if method == "GET"
+                          else f"POST {action} -> {nm}")
+                    if pe not in eng.kb.parameters_found:
+                        eng.kb.parameters_found.append(pe)
+                        added += 1
+        return added
 
     def _browser_preflight(self, url: str) -> Optional[str]:
         """Return an actionable message if the browser (local Playwright) cannot be
@@ -5959,11 +6053,28 @@ class ToolExecutor:
         page, _, _ = self._ssh(f"curl -s -c {jar} -b {jar} {self._sanitize_shell_arg(url)}", timeout=20)
         csrf_field, csrf_val = self._extract_csrf(page or "")
 
-        # 2) Build the POST body (URL-encoded), including the CSRF token if found.
+        # 2) Build the POST body from the WHOLE login form, not just user/pass/token. Many apps gate
+        # login on the submit button being present (e.g. DVWA checks isset($_POST['Login'])): omit it
+        # and the server silently ignores the POST → the session stays UNauthenticated while the login
+        # still "looks" ok. So submit every field of the login <form> (submit buttons + hidden fields),
+        # with the credentials + CSRF token overriding the matching names. General companion-field fix.
         import urllib.parse as _up
-        parts = [f"{user_field}={_up.quote(username)}", f"{pass_field}={_up.quote(password)}"]
+        fields: dict = {}
+        _fm = re.search(r'<form\b[^>]*>(.*?)</form>', page or "", re.I | re.S)
+        _scope = _fm.group(1) if _fm else (page or "")
+        for _im in re.finditer(r'<(?:input|button)\b([^>]*)>', _scope, re.I):
+            _a = _im.group(1)
+            _nm = re.search(r'\bname=["\']([^"\']+)["\']', _a, re.I)
+            if not _nm:
+                continue
+            _vl = re.search(r'\bvalue=["\']([^"\']*)["\']', _a, re.I)
+            fields[_nm.group(1)] = _vl.group(1) if _vl else ""
+        # credentials + token take precedence over the scraped placeholder values
+        fields[user_field] = username
+        fields[pass_field] = password
         if csrf_field and csrf_val:
-            parts.append(f"{csrf_field}={_up.quote(csrf_val)}")
+            fields[csrf_field] = csrf_val
+        parts = [f"{_up.quote(k)}={_up.quote(str(v))}" for k, v in fields.items()]
         if extra:
             parts.append(extra)
         data = "&".join(parts)
@@ -5979,6 +6090,11 @@ class ToolExecutor:
         loaded = self._load_cookie_jar(jar_txt or "")
         body = (out or "") + (err or "")
         failed = bool(re.search(r'(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)', body))
+        # Don't over-report success: if the response (after following redirects) STILL serves a
+        # password field, the login did not take — the server re-rendered the login form. Treat that
+        # as failure so the session guard / caller knows the session is not authenticated.
+        if not failed and re.search(r'type=["\']password["\']', body, re.I):
+            failed = True
         if loaded and not failed:
             self._auth_cookies.update(loaded)
             self._last_authenticated = True
@@ -6041,9 +6157,17 @@ class ToolExecutor:
             if not base:
                 return ""
             ok, out = self._tool_crawl_and_extract_params({"url": base, "max_pages": max_pages})
-            if ok and out:
-                first = out.splitlines()[0] if out else ""
-                return f"\n[authed re-crawl] {first} Authenticated params are now in the KB — test them."
+            first = out.splitlines()[0] if (ok and out) else ""
+            # CRAWL-1: the curl crawler can miss the JS/post-login menu; also run the proven
+            # AUTHENTICATED deep render-crawl (headless browser) and fold its forms into the KB.
+            rc_added = 0
+            try:
+                rc_added = self._ingest_render_crawl_forms(base, max_pages=max(max_pages, 18))
+            except Exception as _re:
+                logger.debug(f"[post-auth render-crawl] {_re}")
+            if first or rc_added:
+                return (f"\n[authed re-crawl] {first} render-crawl added {rc_added} authenticated "
+                        f"form-param(s) to the KB — test them.")
         except Exception as _e:
             logger.debug(f"[post-auth recrawl] {_e}")
         return ""
