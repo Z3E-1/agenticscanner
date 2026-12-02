@@ -8,8 +8,12 @@ import subprocess
 import shutil
 import logging
 import time
+import shlex
 from typing import Optional
 from dataclasses import dataclass
+from agenticscanner.infra.guarded_curl import PolicyBlockedError, prepare_curl
+from agenticscanner.infra.ssh_policy import ssh_command_access, ssh_policy_active
+from agenticscanner.infra.execution_boundary import guarded_command_errors
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +58,16 @@ class BaseTool:
     description: str = "Base tool"
     binary_name: str = ""
 
-    def __init__(self):
+    def __init__(self, request_guard=None):
         self._available: Optional[bool] = None
         self._remote_available: Optional[bool] = None
+        self.request_guard = request_guard
 
     @property
     def is_available(self) -> bool:
         """Check if the tool is available (locally or remotely on Kali)."""
+        if getattr(self, "request_guard", None) is not None or ssh_policy_active():
+            raise PolicyBlockedError("availability_probe_unavailable")
         if self._available is None:
             # First check remote (Kali VM)
             ssh = _get_ssh_executor()
@@ -80,6 +87,7 @@ class BaseTool:
             _ = self.is_available  # triggers check
         return bool(self._remote_available)
 
+    @guarded_command_errors
     def _run_command(
         self,
         cmd: list[str],
@@ -91,23 +99,43 @@ class BaseTool:
         
         Automatically routes to SSH if Kali VM is configured and tool is available there.
         """
-        cmd_str = " ".join(cmd)
-        logger.info(f"[{self.name}] Running: {cmd_str}")
+        guarded = getattr(self, "request_guard", None) is not None
+        if not guarded and ssh_policy_active():
+            raise PolicyBlockedError("unguarded_command_profile")
+        if guarded:
+            cmd = prepare_curl(cmd, self.request_guard, timeout=timeout, cwd=cwd, sudo=sudo)
+        # The remote side is a shell: preserve the same argv semantics as local execution.
+        cmd_str = shlex.join(cmd)
+        display_command = "[policy-guarded curl]" if guarded else cmd_str
+        logger.info("[%s] Running: %s", self.name, display_command)
         start = time.time()
 
         # Try remote execution on Kali VM first
-        ssh = _get_ssh_executor()
+        try:
+            ssh = _get_ssh_executor()
+        except Exception:
+            if guarded:
+                raise PolicyBlockedError("guarded_transport_unavailable") from None
+            raise
         if ssh.is_configured:
             remote_cmd = cmd_str
             if cwd:
-                remote_cmd = f"cd {cwd} && {cmd_str}"
+                remote_cmd = f"cd {shlex.quote(cwd)} && {cmd_str}"
 
-            stdout, stderr, exit_code = ssh.execute(remote_cmd, timeout=timeout, sudo=sudo)
+            try:
+                with ssh_command_access(self.request_guard if guarded else None, remote_cmd, timeout=timeout, sudo=sudo):
+                    stdout, stderr, exit_code = ssh.execute(remote_cmd, timeout=timeout, sudo=sudo)
+            except Exception:
+                if guarded:
+                    raise PolicyBlockedError("guarded_transport_failed") from None
+                raise
             elapsed = time.time() - start
+            if guarded and exit_code != 0:
+                raise PolicyBlockedError("guarded_transport_failed")
 
             return ToolResult(
                 tool_name=self.name,
-                command=cmd_str,
+                command=display_command,
                 stdout=stdout,
                 stderr=stderr,
                 return_code=exit_code,
@@ -118,6 +146,44 @@ class BaseTool:
 
         # Fall back to local execution
         try:
+            guard = self.request_guard
+            if guard is not None:
+                error = guard.continuation_error()
+                if error:
+                    raise PolicyBlockedError(error)
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, cwd=cwd)
+                deadline = time.monotonic() + timeout
+                while True:
+                    error = guard.continuation_error()
+                    remaining = deadline - time.monotonic()
+                    if (error and error != "paused") or remaining <= 0:
+                        if proc.poll() is None:
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                        try:
+                            proc.communicate(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            raise PolicyBlockedError("guarded_transport_termination_unconfirmed") from None
+                        reason = f"guarded_transport_cancelled:{error}" if error and error != "paused" else "guarded_transport_timeout"
+                        raise PolicyBlockedError(reason)
+                    try:
+                        stdout, stderr = proc.communicate(timeout=min(remaining, 0.2))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                error = guard.continuation_error()
+                if error and error != "paused":
+                    raise PolicyBlockedError(f"guarded_transport_cancelled:{error}")
+                elapsed = time.time() - start
+                if proc.returncode != 0:
+                    raise PolicyBlockedError("guarded_transport_failed")
+                return ToolResult(
+                    tool_name=self.name, command=display_command, stdout=stdout, stderr=stderr,
+                    return_code=proc.returncode, execution_time=elapsed, success=True,
+                )
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -128,14 +194,18 @@ class BaseTool:
             elapsed = time.time() - start
             return ToolResult(
                 tool_name=self.name,
-                command=cmd_str,
+                command=display_command,
                 stdout=proc.stdout,
                 stderr=proc.stderr,
                 return_code=proc.returncode,
                 execution_time=elapsed,
                 success=proc.returncode == 0,
             )
+        except PolicyBlockedError:
+            raise
         except subprocess.TimeoutExpired:
+            if guarded:
+                raise PolicyBlockedError("guarded_transport_timeout") from None
             elapsed = time.time() - start
             return ToolResult(
                 tool_name=self.name,
@@ -147,6 +217,8 @@ class BaseTool:
                 success=False,
             )
         except FileNotFoundError:
+            if guarded:
+                raise PolicyBlockedError("guarded_transport_unavailable") from None
             return ToolResult(
                 tool_name=self.name,
                 command=cmd_str,
@@ -157,6 +229,8 @@ class BaseTool:
                 success=False,
             )
         except Exception as e:
+            if guarded:
+                raise PolicyBlockedError("guarded_transport_failed") from None
             elapsed = time.time() - start
             return ToolResult(
                 tool_name=self.name,
@@ -175,6 +249,8 @@ class BaseTool:
         cwd: Optional[str] = None,
     ) -> ToolResult:
         """Async version of command execution."""
+        if getattr(self, "request_guard", None) is None and ssh_policy_active():
+            raise PolicyBlockedError("unguarded_command_profile")
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
             None, lambda: self._run_command(cmd, timeout, cwd)

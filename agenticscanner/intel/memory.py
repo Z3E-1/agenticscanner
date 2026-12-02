@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -49,6 +50,9 @@ class ScanSession:
     total_tokens_used: int = 0
     ai_calls: int = 0
     elapsed_seconds: float = 0
+    execution_policy: Optional[dict] = None
+    policy_required: bool = False
+    policy_journal_required: bool = False
 
 
 class SessionManager:
@@ -59,14 +63,28 @@ class SessionManager:
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
     def _session_path(self, session_id: str) -> Path:
-        return self.sessions_dir / f"{session_id}.json"
+        if (not isinstance(session_id, str) or not session_id
+                or any(c in session_id for c in '/\\<>:"|?*')
+                or any(ord(c) < 32 for c in session_id)):
+            raise ValueError("Invalid session identifier")
+        path = self.sessions_dir / f"{session_id}.json"
+        if path.resolve().parent != self.sessions_dir.resolve():
+            raise ValueError("Session path outside storage directory")
+        return path
 
     def save(self, session: ScanSession) -> str:
         """Save session to disk. Returns session file path."""
         session.last_updated = datetime.now().isoformat()
         path = self._session_path(session.session_id)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(asdict(session), f, indent=2, ensure_ascii=False)
+        fd, temporary = tempfile.mkstemp(prefix=".session-", suffix=".tmp", dir=self.sessions_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(asdict(session), f, indent=2, ensure_ascii=False, allow_nan=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
         logger.info(f"[Session] Saved: {path}")
         return str(path)
 
@@ -108,7 +126,7 @@ class SessionManager:
                 })
             except Exception:
                 continue
-        return sessions
+        return sorted(sessions, key=lambda s: s["last_updated"], reverse=True)
 
     def delete(self, session_id: str) -> bool:
         """Delete a session."""

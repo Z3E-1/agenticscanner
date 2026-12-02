@@ -2,6 +2,10 @@
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
 from agenticscanner.agents._tool_executor import ToolExecutor  # noqa: F401
 from agenticscanner.agents._engine_exploitation import ExploitationMixin  # noqa: F401
+from agenticscanner.infra.execution_policy import ExecutionPolicy
+from agenticscanner.infra.execution_boundary import guard_engine_scope
+from agenticscanner.infra.ssh_policy import ssh_policy_active
+from agenticscanner.infra.session_policy import close_engine_session, release_engine_session, restore_engine_session
 
 
 
@@ -41,6 +45,8 @@ class _SecretMaskingFilter(logging.Filter):
 class AgenticPentestEngine(ExploitationMixin):
     """Autonomous AI-driven pentesting engine v5 - Bug Bounty Edition."""
 
+    @restore_engine_session
+    @guard_engine_scope
     def __init__(
         self,
         target: str,
@@ -50,12 +56,13 @@ class AgenticPentestEngine(ExploitationMixin):
         session_id: Optional[str] = None,
         resume: bool = False,
         enable_rag: bool = True,
+        execution_policy: Optional[ExecutionPolicy] = None,
     ):
         self.target = target
         self.max_iterations = max_iterations
         self.ai = ai or ai_provider
         self.kb = KnowledgeBase(target=target)
-        self.executor = ToolExecutor()
+        self.executor = ToolExecutor(execution_policy=execution_policy)
         self.iteration = 0
         self.start_time = None
         self.output_dir = Path(output_dir)
@@ -119,7 +126,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # v7: OOB detection server for blind vulnerabilities
         self._oob = None
-        if OOBServer:
+        if OOBServer and execution_policy is None:
             try:
                 self._oob = OOBServer(ssh_executor=ssh_executor)
                 if self._oob.initialize():
@@ -138,7 +145,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # v7: Finding verifier for false positive reduction
         self._verifier = None
-        if FindingVerifier:
+        if FindingVerifier and execution_policy is None:
             try:
                 self._verifier = FindingVerifier(
                     ssh_executor=ssh_executor,
@@ -153,7 +160,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # v7: CVE intelligence from NVD
         self._cve = None
         self._cve_results = []
-        if CVELookup:
+        if CVELookup and execution_policy is None:
             try:
                 nvd_key = os.environ.get("NVD_API_KEY", "")
                 self._cve = CVELookup(api_key=nvd_key, max_age_years=2)
@@ -164,7 +171,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # Session ID
         self.session_id = session_id or (
-            f"{target.replace('http://', '').replace('https://', '').replace('/', '_')}"
+            f"{re.sub(r'[^A-Za-z0-9_.-]', '_', target.replace('http://', '').replace('https://', ''))}"
             f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         )
 
@@ -176,7 +183,10 @@ class AgenticPentestEngine(ExploitationMixin):
             # Auto-add target to scope
             parsed = urlparse(target)
             host = parsed.hostname or target.replace("http://", "").replace("https://", "").split("/")[0]
-            self._scope.load_from_args([host, target])
+            if execution_policy is not None:
+                self._scope.load_from_args([*execution_policy.targets, *('!' + rule for rule in execution_policy.excludes)])
+            else:
+                self._scope.load_from_args([host, target])
         except ImportError:
             pass
 
@@ -216,13 +226,14 @@ class AgenticPentestEngine(ExploitationMixin):
         self._notifier = None
         try:
             from agenticscanner.reporting.notifications import NotificationManager
-            self._notifier = NotificationManager()
+            if execution_policy is None:
+                self._notifier = NotificationManager()
         except ImportError:
             pass
 
         # P6/P7/P10: RAG
         self._rag = None
-        if enable_rag:
+        if enable_rag and execution_policy is None:
             try:
                 from agenticscanner.intel.rag import RAGSystem
                 self._rag = RAGSystem()
@@ -317,14 +328,19 @@ class AgenticPentestEngine(ExploitationMixin):
         except Exception:
             pass
 
+    def close_session(self):
+        """Release an initialized engine that will not be run."""
+        close_engine_session(self)
+
     def _try_resume(self):
         """Resume from saved session."""
         if not self._session_mgr:
             return
-        sessions = self._session_mgr.list_sessions(target=self.target)
+        pinned = getattr(self, "_resume_session", None)
+        sessions = [{"session_id": pinned.session_id, "status": pinned.status}] if pinned else []
         for s in sessions:
             if s["status"] in ("running", "paused"):
-                loaded = self._session_mgr.load(s["session_id"])
+                loaded = pinned
                 if loaded:
                     self.iteration = loaded.iteration
                     self.kb.technologies = loaded.technologies
@@ -1763,6 +1779,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 try:
                     setattr(f, "param", wparam)
                     setattr(f, "technique", wf.get("technique", ""))   # exploit-writer reads this
+                    f.confirmed = bool(wf.get("verified"))
                 except Exception:
                     pass
                 self._verify_and_add_finding(
@@ -1809,13 +1826,26 @@ ITER: {self.iteration}/{self.max_iterations}
             ]
             injection_types, vuln_param = [], ""
             has_positive = False
-            for pat in sqli_positive_patterns:
+            for pattern_index, pat in enumerate(sqli_positive_patterns):
                 for m in re.finditer(pat, output, re.IGNORECASE):
                     has_positive = True
-                    if m.lastindex and m.lastindex >= 1:
+                    if pattern_index < 4 and m.lastindex and m.lastindex >= 1:
                         vuln_param = m.group(1)
-                    if m.lastindex and m.lastindex >= 2:
+                    if pattern_index < 2 and m.lastindex and m.lastindex >= 2:
                         injection_types.append(m.group(2))
+                    elif pattern_index == 5:
+                        injection_types.append(m.group(1))
+
+            # sqlmap's injection table names the parameter on a separate line.
+            # The dump handler includes its confirming run before enumeration.
+            parameter_line = re.search(
+                r"(?im)^Parameter:\s*'?([\w.\[\]-]+)'?\s*\((?:GET|POST|COOKIE|URI)", output)
+            if parameter_line:
+                vuln_param = parameter_line.group(1)
+            explicit_confirmation = bool(parameter_line or re.search(
+                r"(?i)(?:GET|POST) parameter '[^']+' is vulnerable|"
+                r"sqlmap identified the following injection point|"
+                r"parameter '[^']+' (?:is|appears to be) '[^']+' injectable", output))
 
             has_negative = any(re.search(pat, output, re.IGNORECASE) for pat in sqli_negative_patterns)
 
@@ -1825,48 +1855,69 @@ ITER: {self.iteration}/{self.max_iterations}
 
             # Anti-CSRF token params yield page-native DB errors, not real injection —
             # suppress (fixes the /setup.php?user_token false positive).
-            _cand = vuln_param or args.get("param", "")
-            if not _cand:
-                try:
-                    _cand = ",".join(parse_qs(urlparse(target_url).query).keys())
-                except Exception:
-                    _cand = ""
+            selected_param = vuln_param or args.get("param", "")
+            if not selected_param:
+                query_params = set(parse_qs(urlparse(target_url).query))
+                if len(query_params) == 1:
+                    selected_param = next(iter(query_params))
+                elif tool == "sqlmap_dump":
+                    hint = self.executor._sqlmap_confirmed_hint(target_url)
+                    selected_param = (hint or {}).get("param", "")
+            _cand = selected_param
             if _cand and all(_param_is_anti_csrf(p) for p in _cand.split(",") if p):
                 sqli_confirmed = False
 
             if sqli_confirmed:
                 base_path = urlparse(target_url).path
-                already = any(
+                existing = next((f for f in self.kb.findings if
                     f.category == "sqli" and "Dump" not in f.title
+                    and urlparse(f.url or "").netloc == urlparse(target_url).netloc
                     and urlparse(f.url or "").path == base_path
-                    for f in self.kb.findings
-                )
-                if not already:
+                    and (getattr(f, "param", "") or
+                         (next(iter(parse_qs(urlparse(f.url or "").query)))
+                          if len(parse_qs(urlparse(f.url or "").query)) == 1 else "")) == selected_param
+                    ), None)
+                if existing:
+                    existing.confirmed = existing.confirmed or explicit_confirmation
+                    if parameter_line:
+                        existing.verified = True
+                else:
                     evidence = [l.strip() for l in output.split("\n")
                                 if any(kw in l.lower() for kw in ["payload:", "type:", "is vulnerable", "injection point"])
                                 and "might not be" not in l.lower() and "does not appear" not in l.lower()]
                     types_str = ", ".join(set(injection_types[:4])) if injection_types else "confirmed"
                     f = Finding(
                         id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="sqli",
-                        title=f"SQLi in '{vuln_param or 'param'}' - {target_url.split('/')[-1].split('?')[0]}",
+                        title=f"SQLi in '{selected_param or 'param'}' - {target_url.split('/')[-1].split('?')[0]}",
                         description=f"Types: {types_str}",
                         evidence="\n".join(evidence[:10])[:500],
                         url=target_url, tool_used=tool,
                         timestamp=datetime.now().isoformat(), exploitable=True,
                     )
-                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
+                    f.param = selected_param
+                    f.confirmed = explicit_confirmation
+                    self._verify_and_add_finding(
+                        f, tool, {**args, "param": selected_param}, output,
+                        tool_confirmed=True, tool_confirmed_strong=bool(parameter_line))
 
-            if tool == "sqlmap_dump" and ("available databases" in output_lower or "database:" in output_lower):
-                if not any(f.category == "sqli" and "dump" in f.title.lower() for f in self.kb.findings):
-                    dbs = re.findall(r'\[\*\]\s+(\w+)', output)
-                    f = Finding(
-                        id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="sqli",
-                        title=f"DB Dump - {len(dbs)} databases",
-                        description=f"DBs: {', '.join(dbs[:5])}",
-                        evidence=output[:500], url=target_url, tool_used="sqlmap_dump",
-                        timestamp=datetime.now().isoformat(), exploitable=True,
-                    )
-                    self._verify_and_add_finding(f, tool, args, output, tool_confirmed=True)
+            if tool == "sqlmap_dump" and any(marker in output for marker in
+                                               ("--- TABLES", "--- DUMP", "--- TABLE DUMP", "available databases")):
+                selected_param = args.get("param", "") or vuln_param
+                if not selected_param:
+                    query_params = set(parse_qs(urlparse(target_url).query))
+                    if len(query_params) == 1:
+                        selected_param = next(iter(query_params))
+                    else:
+                        hint = self.executor._sqlmap_confirmed_hint(target_url)
+                        selected_param = (hint or {}).get("param", "")
+                if selected_param:
+                    has_rows = bool(("--- DUMP " in output or "--- TABLE DUMP ---" in output)
+                                    and re.search(r"\[[1-9]\d* entr(?:y|ies)\]", output, re.IGNORECASE)
+                                    and re.search(r"(?m)^Database:\s*\S+", output)
+                                    and re.search(r"(?m)^Table:\s*\S+", output))
+                    target = urlparse(target_url)
+                    self._attach_sqli_proof(target.netloc, target.path, selected_param,
+                                            output, extracted=has_rows)
 
         # XSS
         if tool in ("xss_test", "dalfox_xss"):
@@ -3263,12 +3314,33 @@ ITER: {self.iteration}/{self.max_iterations}
                 total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                 ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                 elapsed_seconds=time.time() - self.start_time if self.start_time else 0,
+                execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
+                policy_required=self.executor.execution_policy is not None,
+                policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
             )
             self._session_mgr.save(session)
         except Exception as e:
-            logger.debug(f"[Session] Save error: {e}")
+            logger.error(f"[Session] Save error: {e}")
+            if self.executor.execution_policy is not None:
+                raise
 
     # -- Action Routing & Post-Execution Helpers --
+
+    def _dump_action_allowed(self, action: str, action_input: dict) -> bool:
+        """Keep AI-selected database dumping in the post-exploitation phase."""
+        if self._current_phase == ScanPhase.POST_EXPLOIT:
+            return True
+        if action == "sqlmap_dump":
+            return False
+        if action == "multi_tool":
+            if action_input.get("tool") == "sqlmap_dump":
+                return False
+            for item in action_input.get("tools", []):
+                if isinstance(item, dict) and item.get("tool") == "sqlmap_dump":
+                    return False
+                if isinstance(item, str) and "sqlmap_dump" in item:
+                    return False
+        return True
 
     async def _handle_action_routing(
         self, action: str, action_input: dict
@@ -3276,6 +3348,11 @@ ITER: {self.iteration}/{self.max_iterations}
         """Route action before tool execution.
         Returns (should_break, should_continue, action, action_input).
         """
+        if not self._dump_action_allowed(action, action_input):
+            self._last_observation = (
+                "BLOCKED: sqlmap_dump is available in the post-exploitation phase after SQLi "
+                "confirmation. Continue confirmation or other testing in this phase.")
+            return False, True, action, action_input
         # Finish
         if action == "finish":
             # ORCH-4: gate an early finish — if high-value coverage cells (sqli/xss/lfi/cmdi on REAL
@@ -3528,29 +3605,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 return False, True, action, action_input
 
         # Unknown tool check
-        known_tools = {
-            "nmap_scan", "whatweb", "curl_get", "curl_post", "wafw00f", "ssl_test",
-            "dns_recon", "cloud_enum", "js_analyze", "shodan_search", "wayback_urls",
-            "theharvester", "gobuster_dir", "dirsearch", "nikto_scan", "nuclei_scan",
-            "subfinder", "fetch_page", "http_methods_test", "graphql_test", "recon_async", "web_audit",
-            "subdomain_takeover_test", "clickjacking_test", "sqli_probe", "sqlmap_url", "sqlmap_forms",
-            "sqlmap_post", "sqlmap_dump", "xss_test", "lfi_test", "ssrf_test",
-            "ssti_test", "commix_test", "dalfox_xss", "csrf_test", "cors_test",
-            "open_redirect_test", "idor_test", "jwt_test", "xxe_test", "file_upload_test",
-            "crlf_test", "host_header_test", "smuggling_test", "deserialization_test",
-            "websocket_test", "race_condition_test", "cache_poison_test", "rate_limit_test",
-            "http2_check",
-            "grpc_test",
-            "hydra_brute", "searchsploit", "security_headers", "ssh_command", "execute_exploit_chain",
-            "net_discover", "privesc_enum", "smb_enum", "snmp_enum", "ldap_enum", "ad_enum",
-            "set_auth", "login", "login_and_scan", "api_spec", "solve_captcha", "zap_scan", "zap_spider", "zap_alerts",
-            "burp_scan", "multi_tool", "add_finding", "add_note", "finish",
-            "browser_scan", "browser_crawl", "browser_xss",
-            "api_discover", "api_bola", "api_bfla", "api_ratelimit",
-            "api_mass_assign", "api_full_scan",
-            "auth_jwt_none", "auth_jwt_alg", "auth_oauth_state",
-            "auth_pwd_reset", "auth_2fa_bypass", "auth_session_fix",
-        }
+        known_tools = ENGINE_TOOL_NAMES
         if action not in known_tools:
             print(f"\n[!] Unknown tool: {action} — skipping")
             self._last_observation = (
@@ -3707,6 +3762,10 @@ ITER: {self.iteration}/{self.max_iterations}
         # Hold here while paused, yielding to the event loop so nothing freezes.
         announced = False
         while ctrl.is_paused and not ctrl.is_stopped:
+            policy = getattr(getattr(self, "executor", None), "execution_policy", None)
+            if policy is not None and policy.continuation_error(getattr(self, "target", None)):
+                self._interrupted = True
+                return False
             if not announced:
                 print("\n[CONTROL] PAUSED. Type 'resume' to continue, 'stop' to end, "
                       "or type an instruction to steer the AI.")
@@ -3727,6 +3786,8 @@ ITER: {self.iteration}/{self.max_iterations}
 
     # -- Main Loop --
 
+    @release_engine_session
+    @guard_engine_scope
     async def run(self) -> dict:
         self.start_time = time.time()
 
@@ -3746,7 +3807,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # stalling for minutes — the exact failure seen when the VM went down mid-session.
         try:
             from agenticscanner.config import config as _kcfg
-            if getattr(_kcfg.ssh, "enabled", False) and getattr(_kcfg.ssh, "host", ""):
+            if not ssh_policy_active() and getattr(_kcfg.ssh, "enabled", False) and getattr(_kcfg.ssh, "host", ""):
                 _khost, _kport = _kcfg.ssh.host, int(_kcfg.ssh.port or 22)
                 _kali_ok = False
                 try:
@@ -3808,7 +3869,8 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # K1/K6: start the live-control stdin listener (interactive TTY only).
         try:
-            start_stdin_listener(self._control)
+            if not getattr(self.executor, "_operator_approval", None):
+                start_stdin_listener(self._control)
         except Exception as _ctl_e:
             logger.debug(f"[Control] stdin listener not started: {_ctl_e}")
 
@@ -3817,7 +3879,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # cannot hand-craft exploits — so we run the Burp-class scanner automatically (crawl +
         # SQLi/XSS/LFI/SSTI/SSRF/… with real proof) and let the AI work from confirmed findings
         # instead of fumbling recon and fixating on ViewState. Disable with WEB_AUDIT_AUTORUN=false.
-        if os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if self.executor.execution_policy is None and os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
             # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
             # engine (a slow target, or a slow OOB collaborator during OAST correlation, could
             # otherwise block indefinitely). On timeout we abandon it and proceed to the AI loop.
@@ -3865,7 +3927,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # web_audit seeded a param and the phase jumped straight to EXPLOITATION). recon_async puts
         # nikto+nuclei+nmap+dns in the BACKGROUND on Kali (non-blocking, returns immediately); poll_bg
         # collects + ingests each result as it finishes, surfacing new findings to the AI mid-loop.
-        if os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if self.executor.execution_policy is None and os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _rok, _rout = self.executor._tool_recon_async({"target": self.target})
                 print("\n[*] recon: " + (_rout or "")[:240])
@@ -3876,7 +3938,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # deterministically render the app in a real browser ONCE so SPA routes, XHR/fetch endpoints
         # and DOM-based issues aren't invisible to the HTML-only crawler. Previously browser_scan was
         # LLM-discretionary and effectively never ran. Disable with BROWSER_AUTORUN=false.
-        if (os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
+        if (self.executor.execution_policy is None and os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
                 and ModernWebScanner and not getattr(self, "_browser_autorun_done", False)):
             _tech_blob = " ".join(self.kb.technologies).lower()
             if any(fw in _tech_blob for fw in ("react", "vue", "angular", "next", "nuxt",
@@ -3912,7 +3974,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # API AUTORUN — deterministically discover + DEEP-PARSE any OpenAPI/Swagger/GraphQL spec so the
         # full API operation surface (query params + nested JSON bodies) is actively fuzzed, instead of
         # depending on the worker to call api_spec. Disable with API_AUTORUN=false.
-        if os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if self.executor.execution_policy is None and os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _pre = len(getattr(self.executor, "_discovered_requests", []) or [])
                 _aok, _aout = self.executor._tool_api_spec({"url": self.target})
@@ -3937,7 +3999,8 @@ ITER: {self.iteration}/{self.max_iterations}
         # seen overnight, rarely drove sqlmap to dump). Runs the deterministic sqlmap dump tool on the
         # confirmed param(s), fed the proven param/technique. Bounded + env-gated (AUTO_EXPLOIT_SQLI).
         try:
-            self._auto_exploit_confirmed()
+            if self.executor.execution_policy is None:
+                self._auto_exploit_confirmed()
         except Exception as _aee:
             logger.warning(f"[auto-exploit] pass failed: {_aee}", exc_info=True)
 
@@ -3947,7 +4010,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # web_audit tool forwards the captured session cookie, so this crawls + actively tests the
         # post-login pages, then deterministically exploits whatever new SQLi/LFI/cmdi it confirms.
         try:
-            if getattr(self.executor, "_auth_cookies", None) and \
+            if self.executor.execution_policy is None and getattr(self.executor, "_auth_cookies", None) and \
                os.getenv("POST_LOGIN_WEB_AUDIT", "true").lower() in ("true", "1", "yes"):
                 print("\n[*] Session captured — re-running web_audit over the AUTHENTICATED surface...")
                 _pok, _pout = self.executor._tool_web_audit(
@@ -3978,6 +4041,13 @@ ITER: {self.iteration}/{self.max_iterations}
                 # K1/K6: apply live operator control (pause/resume/stop/steer) between iterations
                 if not await self._apply_scan_control():
                     break
+
+                if self.executor.execution_policy is not None:
+                    reason = self.executor.execution_policy.continuation_error(self.target)
+                    if reason:
+                        self._interrupted = True
+                        self.kb.notes.append("Policy ended scan: " + reason)
+                        break
 
                 self._consecutive_errors = 0  # Reset on successful iteration start
                 self._current_phase = self._determine_phase()
@@ -4338,7 +4408,19 @@ ITER: {self.iteration}/{self.max_iterations}
             "actions_taken": len(self.kb.actions_taken),
             "actions_failed": len(self.kb.failed_actions),
             "action_log": self.kb.actions_taken,
+            "web_audit_coverage": getattr(self.executor, "_web_audit_coverage", []),
+            "authentication": {
+                "verified": bool(getattr(self.executor, "_last_authenticated", False)),
+                "role": (getattr(self.executor, "_auth_login", {}) or {}).get("role", "unverified")
+                        if getattr(self.executor, "_last_authenticated", False) else "unverified",
+                "last_login_attempt": getattr(self.executor, "_last_login_verification", None),
+            },
         }
+
+        if self.executor.execution_policy is not None:
+            report["execution_policy"] = self.executor.execution_policy.summary()
+            if self._interrupted:
+                report["execution_policy"]["status"] = "incomplete"
 
         # M10/C14: Compliance mapping
         try:
@@ -4570,10 +4652,15 @@ CRITICAL RULES — follow exactly:
                     total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                     ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                     elapsed_seconds=elapsed,
+                    execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
+                    policy_required=self.executor.execution_policy is not None,
+                    policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
                 )
                 self._session_mgr.save(s)
             except Exception:
-                pass
+                logger.exception("[Session] Final save failed")
+                if self.executor.execution_policy is not None:
+                    raise
 
         return report
 

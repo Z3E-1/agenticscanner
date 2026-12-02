@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "corpus_id": "synthetic-report-contract",
+  "corpus_version": "1.0.0",
+  "profiles": ["kali", "blackarch"],
+  "fixtures": [
+    {
+      "id": "web-search", "version": "1.0.0", "surface": "web", "auth_state": "anonymous",
+      "scope_units": ["GET:/search", "GET:/help"],
+      "expected_findings": ["sqli:search:q", "xss:search:q"], "required_tools": ["http"]
+    },
+    {
+      "id": "api-orders", "version": "1.0.0", "surface": "api", "auth_state": "user",
+      "scope_units": ["GET:/orders/id", "POST:/orders"],
+      "expected_findings": ["bola:orders:id"], "required_tools": ["api_security"]
+    },
+    {
+      "id": "auth-roles", "version": "1.0.0", "surface": "auth", "auth_state": "user-vs-admin",
+      "scope_units": ["GET:/account", "GET:/admin"],
+      "expected_findings": ["bfla:admin:role"], "required_tools": ["auth_attack"]
+    }
+  ]
+}

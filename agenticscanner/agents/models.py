@@ -48,6 +48,7 @@ class Finding:
     timestamp: str = ""
     exploitable: bool = False
     verified: bool = False
+    confirmed: bool = False
     # C8: CVSS
     cvss_score: float = 0.0
     cvss_vector: str = ""
@@ -87,7 +88,7 @@ class Finding:
             "title": self.title, "description": self.description,
             "evidence": self.evidence[:500], "url": self.url,
             "tool_used": self.tool_used, "exploitable": self.exploitable,
-            "verified": self.verified,
+            "verified": self.verified, "confirmed": self.confirmed,
             "cvss_score": self.cvss_score, "cvss_vector": self.cvss_vector,
             "cwe_id": self.cwe_id, "cwe_name": self.cwe_name,
             "owasp_category": self.owasp_category, "owasp_id": self.owasp_id,
@@ -257,7 +258,7 @@ PHASE_TOOLS = {
                           "subfinder", "curl_get", "http_methods_test", "graphql_test",
                           "subdomain_takeover_test", "clickjacking_test",
                           "browser_scan", "browser_crawl", "browser_xss"],
-    ScanPhase.EXPLOITATION: ["sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump",
+    ScanPhase.EXPLOITATION: ["sqlmap_url", "sqlmap_forms", "sqlmap_post",
                               "xss_test", "lfi_test", "ssrf_test", "ssti_test", "ssh_command",
                               "commix_test", "dalfox_xss",
                               "csrf_test", "cors_test", "open_redirect_test", "idor_test",

@@ -64,6 +64,7 @@ class BountyPipeline:
                 port=config.ssh.port, username=config.ssh.username,
                 password=config.ssh.password, key_file=config.ssh.key_file,
                 timeout=config.ssh.timeout,
+                runner_profile=config.ssh.runner_profile,
             )
             ssh_executor.configure(ssh_cfg)
         ssh_executor.connect()

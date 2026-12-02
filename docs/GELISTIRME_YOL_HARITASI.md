@@ -1,16 +1,16 @@
-# AgenticScanner — Geliştirme Yol Haritası (Kod-Doğrulanmış)
+# AgenticScanner — Geliştirme Yol Haritası (Tarihsel analiz; kanıt durumu günceldir)
 
-> **Yöntem:** Bu belge, sana gönderilen tüm dış analizlerin **kodla tek tek doğrulanması** ile üretildi. Her "var / yok / kısmi" iddiası `grep`/AST/dosya-okuma ile kanıtlandı; halüsinasyon yok. Dış analizlerin en büyük kusuru **kodu okumadan "yok" demekti** — burada o hata tekrarlanmıyor.
+> **Durum kaynağı:** Güncel tanım/bağlantı/kanıt seviyesi için [Capability Status](CAPABILITY_STATUS.md) kullanın. Aşağıdaki dış analiz karşılaştırması tarihsel araştırma notudur; mevcut runtime veya sürüm garantisi değildir.
 >
 > **Kapsam dışı (senin isteğinle):** projenin kendi güncelliği/self-update, Kali makinesine sızma, UI.
 >
 > **Kalite kuralı:** Bu yol haritasındaki her madde uygulanırken **demo/placeholder/preview kod YASAK**. Kabul kriteri: "tamamlanmış + gerçekten çalışır özellik". Her maddenin altında **"Bitti sayılır (DoD)"** tanımı var.
 >
-> **Eşlik eden dosya:** [`FONKSIYON_ENVANTERI.md`](FONKSIYON_ENVANTERI.md) — 93 dosyadaki **229 sınıf + 1299 fonksiyonun** tamamı, satır numarasıyla.
+> **Eşlik eden dosyalar:** [Fonksiyon envanteri](FONKSIYON_ENVANTERI.md) AST ile üretilir; yetenek kanıtları [Capability Status](CAPABILITY_STATUS.md) içindedir.
 
 ---
 
-## 0. Kod Gerçeği (özet)
+## 0. Historical code snapshot
 
 | Ölçüt | Değer (doğrulandı) |
 |-------|--------------------|

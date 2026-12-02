@@ -12,9 +12,9 @@ running the operator often wants to:
 
 This module provides a small thread-safe control object plus an optional stdin
 listener. The control object is polled by the engine's main loop *between
-iterations* (the MVP granularity): a tool that is already running finishes
-before pause/stop/steer take effect. Steering messages are injected into the
-LLM prompt as high-priority OPERATOR GUIDANCE on the next iteration.
+iterations*. Policy-integrated transports can also react to stop while an
+operation is running; other tools still finish their current step. Steering
+messages are injected into the LLM prompt on the next iteration.
 
 The design is intentionally dependency-free and cross-platform (Windows/Linux):
 the engine's async loop checks the flags cooperatively, so nothing blocks the
@@ -127,7 +127,7 @@ def start_stdin_listener(control: ScanControl) -> "threading.Thread | None":
                     print("[CONTROL] Resumed.")
                 elif low in ("s", "stop", "q", "quit"):
                     control.stop()
-                    print("[CONTROL] Stop requested — the scan will finish the current step, then report and exit.")
+                    print("[CONTROL] Stop requested — guarded transports will be cancelled where supported; other work may finish first.")
                     return  # nothing more to read; let the engine wind down
                 elif low in ("h", "help", "?"):
                     print(_HELP)

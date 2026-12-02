@@ -1,5 +1,5 @@
 """
-Native web-audit engine (#14) — a Burp-class DETERMINISTIC scanner.
+Native deterministic web-audit engine (#14).
 
 The AI ReAct loop is great at orchestration but a small local model cannot hand-craft
 exploits (the live runs proved it: placeholder payloads, missed the obvious SQLi). This
@@ -14,9 +14,9 @@ Design:
   * separate deterministic core (this file) from the AI brain (the engine calls it as ONE tool).
   * every finding carries concrete evidence (the differential, the error, the timing, the OAST hit).
 
-This file is LAYER 1: HTTP client, the Request/Response/InsertionPoint model, crawler + SiteMap,
-and the PassiveAuditor. Layer 2 (ActiveAuditor: SQLi/XSS/… probes + OAST) and Layer 3 (engine
-`web_audit` tool + finding hand-off) build on these. No stubs — everything here runs.
+This file contains the HTTP model, crawler, passive/active auditors and orchestration.
+Detector fixture results establish only the exercised cases; competitive equivalence,
+browser execution and deployment compatibility require separate evidence.
 """
 from __future__ import annotations
 
@@ -32,6 +32,10 @@ import urllib.parse as _url
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Optional
+
+from agenticscanner.infra.execution_boundary import await_policy_io
+from agenticscanner.infra.guarded_curl import PolicyBlockedError
+from agenticscanner.infra.ssh_policy import ssh_policy_active
 
 logger = logging.getLogger(__name__)
 
@@ -441,11 +445,13 @@ class HttpClient:
     a Kali SOCKS/HTTP proxy for consistent egress on targets only reachable from the box)."""
 
     def __init__(self, concurrency: int = 12, timeout: float = 12.0, proxy: str = "",
-                 default_headers: Optional[dict] = None, verify: bool = False):
+                 default_headers: Optional[dict] = None, verify: bool = False, request_guard=None):
         self.concurrency = concurrency
         self.timeout = timeout
         self.proxy = proxy or None
         self.verify = verify
+        self.request_guard = request_guard
+        self.policy_denials: set[str] = set()
         self.default_headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
         if default_headers:
             self.default_headers.update(default_headers)
@@ -460,8 +466,14 @@ class HttpClient:
         self._sem = asyncio.Semaphore(self.concurrency)
         limits = httpx.Limits(max_connections=self.concurrency + 4,
                               max_keepalive_connections=self.concurrency)
-        kwargs = dict(timeout=self.timeout, follow_redirects=True, verify=self.verify,
+        if self.request_guard is None and ssh_policy_active():
+            raise PolicyBlockedError("web_audit_transport_unadmitted")
+        if self.request_guard is not None and self.proxy:
+            raise PolicyBlockedError("web_audit_proxy_unreviewed")
+        kwargs = dict(timeout=self.timeout, follow_redirects=self.request_guard is None, verify=self.verify,
                       limits=limits, headers=self.default_headers)
+        if self.request_guard is not None:
+            kwargs["trust_env"] = False
         if self.proxy:
             kwargs["proxies"] = self.proxy
         self._client = httpx.AsyncClient(**kwargs)
@@ -471,29 +483,75 @@ class HttpClient:
         if self._client:
             await self._client.aclose()
 
+    def reset_auth_session(self):
+        """A new credential attempt must not reuse an old authenticated identity."""
+        for key in list(self.default_headers):
+            if key.lower() in {"cookie", "authorization"}:
+                del self.default_headers[key]
+        if self._client is not None:
+            self._client.cookies.clear()
+            for key in ("cookie", "authorization"):
+                self._client.headers.pop(key, None)
+
+    async def _wait_backoff(self, delay: float):
+        import asyncio
+        if self.request_guard is None:
+            await asyncio.sleep(delay)
+            return
+        try:
+            await await_policy_io(self.request_guard, lambda: asyncio.sleep(delay))
+        except PolicyBlockedError as error:
+            self.policy_denials.add(error.reason)
+            raise
+
     async def send(self, req: Request, follow_redirects: Optional[bool] = None) -> Response:
-        import asyncio as _aio
         import time as _t
         import httpx
         async with self._sem:
             headers = dict(self.default_headers)
             headers.update(req.headers or {})
-            kw = {} if follow_redirects is None else {"follow_redirects": follow_redirects}
+            kw = ({"follow_redirects": False} if self.request_guard is not None else
+                  {} if follow_redirects is None else {"follow_redirects": follow_redirects})
             attempts = 0
             while True:
                 # Honor an active adaptive throttle: once the target starts rate-limiting, ALL in-flight
                 # probes slow down (not just the one that got 429'd).
                 _wait = self._throttle_until - _t.monotonic()
                 if _wait > 0:
-                    await _aio.sleep(min(_wait, 5.0))
+                    await self._wait_backoff(min(_wait, 5.0))
                 t0 = _t.perf_counter()
+                if self.request_guard is not None:
+                    forbidden = {"host", "connection", "transfer-encoding", "content-length", "proxy-authorization"}
+                    if any(not isinstance(name, str) or name.lower() in forbidden for name in headers):
+                        self.policy_denials.add("web_audit_header_unreviewed")
+                        raise PolicyBlockedError("web_audit_header_unreviewed")
+                    error = self.request_guard.admit(req.url, req.method)
+                    if error:
+                        self.policy_denials.add(error)
+                        raise PolicyBlockedError(error)
                 try:
-                    resp = await self._client.request(
-                        req.method, req.url,
-                        headers=headers,
-                        content=(req.body.encode() if req.body else None),
-                        **kw,
-                    )
+                    def send_request():
+                        return self._client.request(
+                            req.method, req.url,
+                            headers=headers,
+                            content=(req.body.encode() if req.body else None),
+                            **kw,
+                        )
+                    if self.request_guard is None:
+                        resp = await send_request()
+                    else:
+                        try:
+                            resp = await await_policy_io(self.request_guard, send_request)
+                        except PolicyBlockedError as error:
+                            self.policy_denials.add(error.reason)
+                            raise
+                        error = self.request_guard.continuation_error()
+                        if error and error != "paused":
+                            await resp.aclose()
+                            self.policy_denials.add(error)
+                            raise PolicyBlockedError(error)
+                    if self.request_guard is not None and 300 <= resp.status_code < 400 and "location" in resp.headers:
+                        self.policy_denials.add("redirect_disabled")
                     # RATE-LIMIT backoff: a 429 is throttling, NOT a real result — comparing a 200 to a
                     # 429 is what produced the brokencrystals phantom boolean-diff SQLi/NoSQLi. Retry
                     # after a short (Retry-After-aware, capped) wait so the differential checks see the
@@ -507,7 +565,7 @@ class HttpClient:
                             _delay = 0.0
                         _delay = min(max(_delay, 0.5 * (2 ** attempts)), 8.0)
                         self._throttle_until = _t.monotonic() + _delay
-                        await _aio.sleep(_delay)
+                        await self._wait_backoff(_delay)
                         continue
                     text = resp.text
                     hist = list(resp.history)
@@ -518,6 +576,9 @@ class HttpClient:
                                     elapsed_ms=(_t.perf_counter() - t0) * 1000,
                                     first_status=first_status, chain_set_cookie=chain_set_cookie)
                 except (httpx.HTTPError, OSError) as e:
+                    if self.request_guard is not None:
+                        self.policy_denials.add("web_audit_transport_failed")
+                        raise PolicyBlockedError("web_audit_transport_failed") from None
                     return Response(status=0, url=req.url,
                                     elapsed_ms=(_t.perf_counter() - t0) * 1000,
                                     error=f"{type(e).__name__}: {e}")
@@ -530,6 +591,7 @@ class SiteMap:
     requests: list[Request] = field(default_factory=list)
     responses: dict = field(default_factory=dict)   # request.key() -> Response
     passive: list[WebFinding] = field(default_factory=list)
+    coverage: dict = field(default_factory=lambda: {"status": "completed_configured_work", "errors": [], "pending_urls": 0})
 
 
 class Crawler:
@@ -564,8 +626,15 @@ class Crawler:
                 continue
             seen_pages.add(norm)
             req = Request(method="GET", url=norm)
-            resp = await self.client.send(req)
             fetched += 1
+            try:
+                resp = await self.client.send(req)
+            except Exception as exc:
+                sm.coverage["errors"].append({"stage": "fetch", "error_type": type(exc).__name__})
+                continue
+            if resp.error or not resp.status or resp.status in {401, 403, 429} or resp.status >= 500:
+                sm.coverage["errors"].append({"stage": "fetch", "reason": "unusable_response", "status_code": resp.status})
+                continue
             seen_reqkeys.add(req.key())
             ctype = resp.headers.get("content-type", "")
             # JS/CSS/font/image responses are fetched ONLY to MINE them for endpoints — they carry no
@@ -645,6 +714,10 @@ class Crawler:
                 # on nav chrome / marketing pages.
                 frontier[0:0] = prio_add
                 frontier.extend(norm_add)
+        sm.coverage["pending_urls"] = len({url.split("#")[0] for url, depth in frontier
+                                           if url.split("#")[0] not in seen_pages and depth <= self.max_depth})
+        if sm.coverage["pending_urls"] or sm.coverage["errors"]:
+            sm.coverage["status"] = "incomplete"
         return sm
 
     async def _seed_paths(self, seed: str) -> list[str]:
@@ -1922,6 +1995,7 @@ class ActiveAuditor:
         self._cache_seen: set = set()
         self._csrf_seen: set = set()      # CSRF is per-FORM — evaluate a POST form once
         self._massassign_seen: set = set()  # mass-assignment is per-JSON-request — evaluate once
+        self.coverage: list = []
 
     def _canary(self) -> str:
         self._n += 1
@@ -1929,7 +2003,21 @@ class ActiveAuditor:
 
     def _blocked(self, r) -> bool:
         """A response that looks WAF/block-page rejected (status or body signature)."""
-        return (not getattr(r, "status", 0)) or (r.status in _BLOCK_STATUS) or bool(_WAF_SIG.search(r.text or ""))
+        return (bool(getattr(r, "error", "")) or (not getattr(r, "status", 0))
+                or (r.status in _BLOCK_STATUS) or bool(_WAF_SIG.search(r.text or "")))
+
+    def _xss_response_usable(self, response) -> bool:
+        """Only successful executable-content responses can support reflected XSS."""
+        if self._blocked(response) or not 200 <= response.status < 300:
+            return False
+        headers = getattr(response, "headers", {}) or {}
+        content_type = next((str(value).lower() for key, value in headers.items()
+                             if str(key).lower() == "content-type"), "")
+        media_type = content_type.split(";", 1)[0].strip()
+        return not media_type or media_type in {
+            "text/html", "application/xhtml+xml", "application/xml", "text/xml", "image/svg+xml",
+            "text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript",
+        }
 
     def _raw_query_req(self, ip: "InsertionPoint", raw_value: str) -> "Request":
         """A GET Request with ip.name = raw_value spliced RAW into the query (no re-encoding), so a
@@ -1996,6 +2084,8 @@ class ActiveAuditor:
           time-based blind (MySQL/PG/MSSQL/Oracle, statistical + proportional re-confirm; the stacked
           templates double as stacked-query proof), OR-based auth-bypass (login points only),
           and OOB/DNS exfil (registered for later correlation when self.oob is wired)."""
+        if self._blocked(base) or not 200 <= base.status < 300:
+            return []
         base_has_err = bool(_SQL_ERRORS.search(base.text))
         base_sig = _volatile_stripped_len(base.text)
         # ---- error-based: syntax breakers + DBMS error-extraction payloads --------------------------
@@ -2005,7 +2095,7 @@ class ActiveAuditor:
         r_quote = await self._send_evasive(ip, "'")
         for suf, label in _SQL_ERR_PROBES:
             r = r_quote if suf == "'" else await self._send_evasive(ip, suf)
-            if r.status and _SQL_ERRORS.search(r.text) and not base_has_err:
+            if not self._blocked(r) and _SQL_ERRORS.search(r.text) and not base_has_err:
                 m = _SQL_ERRORS.search(r.text)
                 return [WebFinding("sqli", "high", ip.base.url, ip.name,
                         f"error-based ({label}): appending {suf!r} produced a DB error: "
@@ -2036,11 +2126,12 @@ class ActiveAuditor:
         # quote-differential — an odd quote breaks the query (response changes a lot) and a
         # balanced pair restores it. Reliable even when NO error string is shown (testaspnet:
         # id=2' returns a blank page, id=2'' returns the article again).
-        if base.status and ip.kind in self.HEAVY_KINDS and base_sig > 200:
+        if not self._blocked(r_quote) and ip.kind in self.HEAVY_KINDS and base_sig > 200:
             qsig = _volatile_stripped_len(r_quote.text)
             if r_quote.status and abs(qsig - base_sig) > max(200, 0.25 * base_sig):
                 rb = await self.client.send(ip.mutate(ip.original + "''"))
-                if _close(_volatile_stripped_len(rb.text), base_sig, tol=0.12, floor=200):
+                if (rb.status == base.status and not self._blocked(rb)
+                        and _close(_volatile_stripped_len(rb.text), base_sig, tol=0.12, floor=200)):
                     return [WebFinding("sqli", "high", ip.base.url, ip.name,
                             f"quote-differential: appending a single quote changed the response "
                             f"(sig {base_sig}->{qsig}) and a balanced '' restored it (sig "
@@ -2267,6 +2358,8 @@ class ActiveAuditor:
         and canary-near-DOM-sink reflections inside <script> are flagged as potential DOM XSS."""
         if ip.kind not in self.HEAVY_KINDS + ("header", "cookie"):
             return []
+        if not self._xss_response_usable(base):
+            return []
         # content-type gate: reflected markup only executes in HTML/XHTML/XML or script bodies —
         # skip JSON/CSS/plain/images/fonts so a raw `<svg` echoed into a non-executable response
         # is never mislabelled as XSS.
@@ -2283,6 +2376,8 @@ class ActiveAuditor:
 
         # ---- PHASE 1: clean canary -> find reflections + classify contexts ----
         probeA = await self._send_evasive(ip, mark)
+        if not self._xss_response_usable(probeA):
+            return []
         bodyA = probeA.text or ""
         if mark not in bodyA:
             return []
@@ -2333,6 +2428,8 @@ class ActiveAuditor:
                         # right after the canary ARE our payload. Scan every reflection and require
                         # the structural head to survive VERBATIM (encoding/escaping -> no match).
                         r = await self._send_evasive(ip, mark + payload)
+                        if not self._xss_response_usable(r):
+                            continue
                         b = r.text or ""
                         hit = False
                         jp = 0
@@ -2352,7 +2449,7 @@ class ActiveAuditor:
                         # it reflects raw inside an href/src-style attribute (scheme not encoded).
                         val = payload.replace("\x00M\x00", mark)
                         r = await self.client.send(ip.mutate(val))
-                        if self._blocked(r):
+                        if not self._xss_response_usable(r):
                             continue
                         b = r.text or ""
                         if mark in b and head.search(b):
@@ -2381,6 +2478,8 @@ class ActiveAuditor:
                    for f in findings):
             try:
                 r = await self._send_evasive(ip, mark + _XSS_POLYGLOT)
+                if not self._xss_response_usable(r):
+                    return findings
                 b = r.text or ""
                 j = b.find(mark)
                 if j >= 0:
@@ -3636,12 +3735,27 @@ class ActiveAuditor:
                                      "application/manifest", "application/font"))
 
     async def audit_point(self, ip: InsertionPoint) -> list[WebFinding]:
-        base = await self.client.send(ip.base)
+        if not hasattr(self, "coverage"):
+            self.coverage = []
+        record = self._coverage_point(ip)
+        self.coverage.append(record)
+        try:
+            base = await self.client.send(ip.base)
+        except Exception as exc:
+            record.update(status="error", reason="baseline_failed", errors=[{"stage": "baseline", "error_type": type(exc).__name__}])
+            return []
+        if base.error or not base.status or base.status >= 500:
+            record.update(status="error", reason="baseline_unusable")
+            return []
+        if self._blocked(base) or not 200 <= base.status < 300:
+            record.update(status="blocked", reason="baseline_http_" + str(base.status))
+            return []
         found: list[WebFinding] = []
         # FP-GUARD: never run injection checks on a static asset (css/js/image/font/manifest.json).
         # Deep-fuzzing those produces phantom boolean-diff "SQLi" — the manifest.json field and
         # google-fonts /css?family= false positives seen on the brokencrystals run.
         if self._is_static_asset(ip.base.url, base):
+            record.update(status="skipped", reason="static_asset")
             logger.debug(f"[web_audit] FP-guard: skipping active injection on static asset {ip.base.url}")
             return found
         for check in (self._sqli, self._nosql, self._xss, self._lfi, self._ssti, self._cmdi,
@@ -3651,24 +3765,46 @@ class ActiveAuditor:
                       self._bola, self._oast):
             try:
                 found += await check(ip, base)
-            except Exception as e:
-                logger.debug(f"[web_audit] {check.__name__} on {ip.name} failed: {e}")
+                record["checks_completed"] += 1
+            except Exception as exc:
+                record["errors"].append({"stage": check.__name__, "error_type": type(exc).__name__})
+        record["status"] = "error" if record["errors"] else "findings" if found else "completed_calls"
+        if record["errors"]:
+            record["reason"] = "detector_failed"
         return found
+
+    @staticmethod
+    def _coverage_point(ip):
+        return {"request_id": _hashlib.sha256(ip.base.key().encode()).hexdigest()[:20],
+                "kind": ip.kind, "param": ip.name, "status": "not_attempted", "reason": "",
+                "checks_completed": 0, "checks_total": 22, "errors": []}
 
     async def audit(self, points: list[InsertionPoint]) -> list[WebFinding]:
         """Active-scan every insertion point concurrently (the client caps real concurrency)."""
         pts = points[:self.max_points]
+        self.coverage = []
+        for point in points[self.max_points:]:
+            record = self._coverage_point(point)
+            record["reason"] = "point_budget"
+            self.coverage.append(record)
         results = await asyncio.gather(*(self.audit_point(p) for p in pts), return_exceptions=True)
         out: list[WebFinding] = []
         seen = set()
-        for r in results:
+        for point, r in zip(pts, results):
+            if isinstance(r, BaseException):
+                record = self._coverage_point(point)
+                record.update(status="error", reason="point_failed", errors=[{"stage": "point", "error_type": type(r).__name__}])
+                self.coverage.append(record)
             if isinstance(r, list):
                 for f in r:
                     k = (f.category, f.param, _url.urlparse(f.url).path)
                     if k not in seen:
                         seen.add(k)
                         out.append(f)
-        out += await self.correlate_oast()
+        try:
+            out += await self.correlate_oast()
+        except Exception as exc:
+            self.coverage.append({"status": "error", "reason": "oast_failed", "errors": [{"stage": "oast", "error_type": type(exc).__name__}]})
         return out
 
 
@@ -3677,28 +3813,37 @@ async def _establish_login(client: "HttpClient", login: dict) -> bool:
     """Log in before crawling so the audit reaches the POST-LOGIN attack surface. GETs the login
     page to pick up a CSRF/anti-forgery token, POSTs the credentials, and relies on the shared
     httpx cookie jar to carry the session into every subsequent crawl/audit request."""
-    lurl = login.get("url") or login.get("login_url")
-    if not lurl:
-        return False
-    user = str(login.get("username", login.get("user", "")))
-    pw = str(login.get("password", login.get("pass", "")))
-    uf = str(login.get("user_field", "username")) or "username"
-    pf = str(login.get("pass_field", "password")) or "password"
-    body_extra = ""
+    from agenticscanner.infra.auth_verification import (
+        validate_login_verification, evaluate_login_verification, build_login_fields,
+    )
+    client.auth_verification = {"verified": False, "status": "unverified", "reason": "verification_required", "role": "unverified"}
     try:
-        g = await client.send(Request(method="GET", url=lurl))
-        m = re.search(r'name=["\'](csrf[^"\']*|_token|authenticity_token|__RequestVerificationToken|'
-                      r'csrfmiddlewaretoken)["\'][^>]*value=["\']([^"\']+)', g.text or "", re.I)
-        if m:
-            body_extra = "&" + _url.quote(m.group(1)) + "=" + _url.quote(m.group(2))
-    except Exception:
-        pass
-    body = f"{_url.quote(uf)}={_url.quote(user)}&{_url.quote(pf)}={_url.quote(pw)}" + body_extra
-    r = await client.send(Request(method="POST", url=lurl, content_type="form", body=body,
-                                  headers={"Content-Type": "application/x-www-form-urlencoded"}))
-    ok = bool(getattr(r, "chain_set_cookie", False)) or (r.status in (200, 302, 303))
-    logger.info(f"[web_audit] login POST to {lurl} -> status={r.status} session={'yes' if ok else 'no'}")
-    return ok
+        config = validate_login_verification(login.get("url") or login.get("login_url"), login.get("verify_url"),
+                                             login.get("success_marker"), login.get("role", "user"))
+        reset = getattr(client, "reset_auth_session", None)
+        if reset is None:
+            return False
+        reset()
+        anonymous = await client.send(Request(url=config["verify_url"]), follow_redirects=False)
+        page = await client.send(Request(url=config["login_url"]), follow_redirects=False)
+        if page.error or not 200 <= page.status < 300:
+            return False
+        fields = build_login_fields(page.text, str(login.get("user_field", "username")),
+            str(login.get("pass_field", "password")), str(login.get("username", login.get("user", ""))),
+            str(login.get("password", login.get("pass", ""))), str(login.get("extra_data", "")))
+        posted = await client.send(Request(method="POST", url=config["login_url"], content_type="form",
+            body=_url.urlencode(fields), headers={"Content-Type": "application/x-www-form-urlencoded"}), follow_redirects=False)
+        if posted.error or not 200 <= posted.status < 400:
+            return False
+        authenticated = await client.send(Request(url=config["verify_url"]), follow_redirects=False)
+        def observation(response):
+            return {"status": response.status, "body": response.text, "headers": response.headers,
+                    "url": response.url, "error": response.error}
+        proof = evaluate_login_verification(config, observation(anonymous), observation(authenticated))
+        client.auth_verification = proof
+        return proof["verified"]
+    except ValueError:
+        return False
 
 
 # ── second-order / stored XSS ────────────────────────────────────────────────
@@ -3753,12 +3898,42 @@ async def _detect_stored_xss(client, sm: "SiteMap", points: list,
     return findings
 
 
+class _AuditObservedClient:
+    """Account for failures even when optional discovery/detectors catch them."""
+    def __init__(self, client):
+        self.inner = client
+        self.failures = 0
+        self.errors = []
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def _failure(self, request, reason, error_type=None):
+        self.failures += 1
+        if len(self.errors) < 100:
+            self.errors.append({"request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
+                                "reason": reason, "error_type": error_type})
+
+    async def send(self, request, **kwargs):
+        try:
+            response = await self.inner.send(request, **kwargs)
+        except Exception as exc:
+            self._failure(request, "transport_exception", type(exc).__name__)
+            raise
+        if response.error or not response.status:
+            self._failure(request, "transport_error")
+        elif response.status in {401, 403, 429}:
+            self._failure(request, "http_blocked_" + str(response.status))
+        return response
+
+
 # ── orchestrator (Layer 3) ──────────────────────────────────────────────────
 async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 25,
                         max_points: int = 60, time_checks: bool = True,
                         headers: Optional[dict] = None, client: "HttpClient" = None,
                         login: Optional[dict] = None,
-                        extra_requests: Optional[list] = None, crawl: bool = True) -> dict:
+                        extra_requests: Optional[list] = None, crawl: bool = True,
+                        request_guard=None) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
     Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
     Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
@@ -3769,20 +3944,32 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
     Pass `crawl=False` to SKIP the HTML BFS crawl (fetch only the seed) and audit just the seed +
     `extra_requests` — used for the targeted follow-up pass over render-crawl-discovered endpoints so
     the whole site isn't re-crawled a second time."""
+    if request_guard is None and ssh_policy_active():
+        raise PolicyBlockedError("web_audit_transport_unadmitted")
+    if request_guard is not None and (client is not None or oob is not None):
+        raise PolicyBlockedError("web_audit_adapter_unreviewed")
     own_client = client is None
     if own_client:
-        client = HttpClient(proxy=proxy, default_headers=headers)
+        client = HttpClient(proxy=proxy, default_headers=headers, request_guard=request_guard)
         await client.__aenter__()
+    client = _AuditObservedClient(client)
+    stages = []
     findings: list[WebFinding] = []
     try:
         if login and login.get("url", login.get("login_url")):
             try:
-                await _establish_login(client, login)
+                if not await _establish_login(client, login):
+                    stages.append({"stage": "login", "status": "error", "reason": "login_not_established"})
             except Exception as e:
-                logger.debug(f"[web_audit] login failed: {e}")
+                stages.append({"stage": "login", "status": "error", "error_type": type(e).__name__})
         # crawl=False → fetch only the seed (max_pages=1) so a targeted follow-up pass audits just the
         # seed + extra_requests (render-crawl-discovered endpoints) without re-crawling the whole site.
-        sm = await Crawler(client, max_pages=(max_pages if crawl else 1)).crawl(seed)
+        crawler = Crawler(client, max_pages=(max_pages if crawl else 1), max_depth=(3 if crawl else 0))
+        if not crawl:
+            async def no_discovery(_seed):
+                return []
+            crawler._seed_paths = no_discovery
+        sm = await crawler.crawl(seed)
         # caller-injected requests (e.g. API endpoints from api_discover / an OpenAPI spec, or XHR/fetch
         # endpoints + SPA routes from the headless render-crawl) — added to the SiteMap so their
         # insertion points (incl. JSON body fields) get actively tested.
@@ -3793,8 +3980,8 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                              content_type=er.get("content_type", "json"),
                              headers=er.get("headers", {}) or {})
                 sm.requests.append(rq)
-            except Exception:
-                pass
+            except Exception as exc:
+                stages.append({"stage": "extra_request", "status": "error", "error_type": type(exc).__name__})
         # HIDDEN-PARAMETER MINING (Arjun-style): discover unlinked GET params on param-less pages and
         # add them as new requests so their insertion points get actively tested. Env-gated + budgeted.
         try:
@@ -3822,7 +4009,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                         logger.info(f"[web_audit] param-mining found {len(_names)} hidden param(s) on "
                                     f"{_mr.url}: {_names}")
         except Exception as _pme:
-            logger.debug(f"[web_audit] param-mining skipped: {_pme}")
+            stages.append({"stage": "param_mining", "status": "error", "error_type": type(_pme).__name__})
         pa = PassiveAuditor()
         for req in sm.requests:
             resp = sm.responses.get(req.key())
@@ -3852,10 +4039,11 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             if _osx.getenv("WEB_AUDIT_STORED_XSS", "true").lower() in ("true", "1", "yes"):
                 findings += await _detect_stored_xss(client, sm, points)
         except Exception as _sxe:
-            logger.debug(f"[web_audit] stored-xss pass skipped: {_sxe}")
+            stages.append({"stage": "stored_xss", "status": "error", "error_type": type(_sxe).__name__})
     finally:
         if own_client:
             await client.__aexit__(None, None, None)
+    policy_denials = sorted(getattr(client, "policy_denials", set())) if request_guard is not None else []
     # dedup — collapse identical passive noise (missing headers repeat on every page)
     uniq: dict = {}
     for f in findings:
@@ -3879,8 +4067,19 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             discovered.append(u)
         if len(discovered) >= 200:
             break
-    return {"seed": seed, "pages": pages, "insertion_points": len(points),
-            "discovered": discovered, "findings": [f.to_dict() for f in fl]}
+    active_points = aa.coverage
+    authentication = getattr(client, "auth_verification", {"verified": False, "status": "unverified", "reason": "not_requested", "role": "unverified"})
+    for point in active_points:
+        point["identity"] = authentication["role"] if authentication["verified"] else "unverified"
+    incomplete = (sm.coverage["status"] == "incomplete" or bool(stages) or bool(client.failures) or bool(policy_denials)
+                  or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active_points))
+    coverage = {"status": "incomplete" if incomplete else "completed_configured_work",
+                "authentication": authentication,
+                "crawl": sm.coverage, "active": {"points": active_points}, "stages": stages,
+                "policy_denials": policy_denials,
+                "transport": {"failed_requests": client.failures, "errors": client.errors}}
+    return {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
+            "incomplete": incomplete, "authentication": authentication, "discovered": discovered, "findings": [f.to_dict() for f in fl]}
 
 
 def run_web_audit_sync(seed: str, **kwargs) -> dict:
@@ -3888,6 +4087,8 @@ def run_web_audit_sync(seed: str, **kwargs) -> dict:
     even when called from inside the engine's own running event loop (sync tool handler)."""
     import threading
     box: dict = {}
+    if ssh_policy_active() and kwargs.get("request_guard") is None:
+        raise PolicyBlockedError("web_audit_transport_unadmitted")
 
     def _runner():
         loop = asyncio.new_event_loop()

@@ -7,8 +7,7 @@
 *Groq • Gemini • Ollama • HuggingFace • OpenRouter × Kali Linux × Playwright*
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
-[![Tests](https://img.shields.io/badge/tests-200%20passed-brightgreen.svg)]()
-[![VulnDB](https://img.shields.io/badge/VulnDB-55%2B%20categories-orange.svg)]()
+[![Capability evidence](https://img.shields.io/badge/capabilities-evidence%20tracked-blue.svg)](docs/CAPABILITY_STATUS.md)
 
 </div>
 
@@ -16,13 +15,13 @@
 
 ## What is it?
 
-AgenticScanner is a fully autonomous AI pentester that combines:
+AgenticScanner is an AI-assisted security assessment product. Feature declarations, engine wiring, test-source coverage, and lab/release evidence are tracked separately in the [capability status catalog](docs/CAPABILITY_STATUS.md). A listed integration or vulnerability class is not, by itself, a claim of runtime or lab validation. It combines:
 
-- **60+ Kali Linux tools** via SSH (nmap, sqlmap, nuclei, nikto, gobuster, etc.)
+- **SSH tool integrations** (nmap, sqlmap, nuclei, nikto, gobuster, etc.; see the capability catalog for wiring and evidence)
 - **5 AI providers** with smart fallback routing + **native function calling** (Gemini/Groq/OpenRouter)
 - **Custom ReAct loop** — AI decides what to test, not you
-- **Command injection prevention** — all 60+ tool handlers validated & sanitized
-- **Real-time finding verification** — 96% → <10% false positive rate
+- **Input validation and shell-argument sanitization** in tool handlers
+- **Finding verification** — measured detection accuracy remains subject to fixture evaluation
 - **OOB blind vulnerability detection** (interactsh integration)
 - **Browser automation** (Playwright-based DOM XSS with console canary, SPA crawling)
 - **NVD CVE intelligence** (technology → known CVE mapping)
@@ -32,6 +31,24 @@ AgenticScanner is a fully autonomous AI pentester that combines:
 - **Professional bug bounty reports** (HTML, Markdown, JSON)
 
 ### Architecture
+
+Capability evidence is maintained in [capability_evidence.json](docs/capability_evidence.json).
+The [developer guide](docs/CAPABILITY_EVIDENCE.md) explains evidence scopes and regeneration;
+CI checks both the Markdown and [machine-readable catalog](docs/capability_status.json).
+The [SSH profile and offline evaluation guide](docs/RUNNER_EVALUATION.md) explains
+`runner-preflight`, `evaluate-offline`, and general `SCANNER_SSH_*` configuration
+with legacy Kali aliases. These commands assess saved observations without starting
+a scan; synthetic fixture scores do not establish VM support or detection accuracy.
+`evaluate-local` additionally runs real SQLi/XSS detector methods against built-in
+in-memory SQLite/HTML applications with safe controls. Its narrow regression results,
+limitations, and exit codes are documented in the same guide.
+Native audit failures and remaining work are exposed in structured
+[coverage reports](docs/WEB_AUDIT_COVERAGE.md), independently of findings.
+Login now requires [protected-page verification](docs/AUTH_VERIFICATION.md)
+(`verify_url` and `success_marker`), including the scan CLI login options.
+`evaluate-auth` runs the user/admin acceptance matrix entirely in memory.
+The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
+its remaining integration boundaries are documented before whole-engine mode support.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -45,7 +62,7 @@ AgenticScanner is a fully autonomous AI pentester that combines:
 │  └─────────────────────────────────────────────────────────┘    │
 ├──────────┬──────────┬───────────┬──────────┬────────────────────┤
 │ Verifier │ OOB Srv  │ CVE Intel │ WAF/EVA  │ Browser (Playwright)│
-│ FP<10%   │interactsh│ NVD 2.0   │ 9 sigs   │ DOM XSS, SPA crawl │
+│ Evidence │interactsh│ NVD 2.0   │ 9 sigs   │ DOM XSS, SPA crawl │
 ├──────────┴──────────┴───────────┴──────────┴────────────────────┤
 │          Bounty Platforms: HackerOne │ BugCrowd                  │
 │          Scope Resolve → Pipeline → Auto-Submit (dry-run)       │
@@ -150,65 +167,82 @@ agenticscanner tools     # List available tools
 
 ```bash
 # Default scan (50 iterations)
-agenticscanner scan https://target.com
+agenticscanner scan https://target.com --legacy
 
 # With specific AI provider
-agenticscanner scan https://target.com --provider groq
+agenticscanner scan https://target.com --provider groq --legacy
 
 # Authenticated scan
-agenticscanner scan https://target.com --cookies "PHPSESSID=abc123"
-agenticscanner scan https://target.com --auth-header "Authorization: Bearer eyJ..."
+agenticscanner scan https://target.com --cookies "PHPSESSID=abc123" --legacy
+agenticscanner scan https://target.com --auth-header "Authorization: Bearer eyJ..." --legacy
 
 # With extra scope
-agenticscanner scan https://target.com --scope "*.target.com,api.target.com"
+agenticscanner scan https://target.com --scope "*.target.com,api.target.com" --legacy
 ```
+
+Protected `scan` requires an explicit `observe`, `bounded` or `approved` policy,
+tool/call/request budgets and a UTC test window. See the
+[execution policy contract](docs/EXECUTION_POLICY.md) for a complete example and the
+generated per-tool profile matrix. Compatibility examples below use explicit `--legacy`;
+legacy behavior is outside SAFE-1. Protected mode does not launch unisolated browsers,
+external scanners, plugins or generated PoCs. Guarded HTTP and local profiles remain
+available; profile limits are reported as incomplete rather than clean scans.
 
 ### Scan Profiles
 
 ```bash
 # Quick: 15 iterations, recon + nuclei + headers only
-agenticscanner scan https://target.com --profile quick
+agenticscanner scan https://target.com --profile quick --legacy
 
 # Deep: 100 iterations, all tools, maximum coverage
-agenticscanner scan https://target.com --profile deep
+agenticscanner scan https://target.com --profile deep --legacy
 
 # Stealth: 30 iterations, slow timing, WAF evasion
-agenticscanner scan https://target.com --profile stealth
+agenticscanner scan https://target.com --profile stealth --legacy
 
 # API: 50 iterations, GraphQL/REST/JWT/CORS focus
-agenticscanner scan https://target.com --profile api
+agenticscanner scan https://target.com --profile api --legacy
 
 # WordPress: 40 iterations, wpscan + wp nuclei templates
-agenticscanner scan https://target.com --profile wp
+agenticscanner scan https://target.com --profile wp --legacy
 ```
 
 ### Multi-Target Hunt
 
 ```bash
-agenticscanner hunt targets.txt --iterations 30
+agenticscanner hunt targets.txt --iterations 30 --legacy
 ```
 
 ### Bug Bounty Platform Scan
 
 ```bash
 # List HackerOne programs
-agenticscanner bounty -p hackerone --list
+agenticscanner bounty -p hackerone --list --legacy
 
 # Scan a HackerOne program (scope auto-resolved)
-agenticscanner bounty -p hackerone --program paypal -i 50 --concurrent 3
+agenticscanner bounty -p hackerone --program paypal -i 50 --concurrent 3 --legacy
 
 # BugCrowd scan with auto-submit preview (dry-run)
-agenticscanner bounty -p bugcrowd --program tesla -i 100 --auto-submit
+agenticscanner bounty -p bugcrowd --program tesla -i 100 --auto-submit --legacy
 
 # Live submit verified critical/high findings (CAUTION!)
-agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high
+agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high --legacy
 ```
 
 ### Resume Interrupted Scan
 
 ```bash
 agenticscanner resume <session-id>
+# An old unprotected session must be selected explicitly:
+agenticscanner resume <legacy-session-id> --legacy
 ```
+
+Experimental `scan --policy-mode approved` asks for one operator approval per admitted
+tool action and requires an interactive terminal plus explicit scope/tool/budget/window
+options. `--yes` does not skip these prompts. Resuming an approved session asks again;
+opaque bodies/commands and credential fields are hidden in the summary. See the
+[policy modes and operator workflow](docs/EXECUTION_POLICY.md#cli-per-action-operator-approval)
+for options and current transport limitations.
 
 ### Other Commands
 

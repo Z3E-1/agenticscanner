@@ -3,11 +3,15 @@ Modern Web Scanner — Playwright-based browser automation for SPA/React/Vue app
 Features: JS rendering, API interception, form discovery, JWT detection, storage analysis.
 """
 import asyncio
+from collections import deque
 import json
 import logging
 import re
 from typing import Optional
 from urllib.parse import urlparse, urljoin, urlsplit, urlunsplit
+from agenticscanner.infra.execution_boundary import TransportPermit, await_policy_io
+from agenticscanner.infra.guarded_curl import PolicyBlockedError
+from agenticscanner.infra.ssh_policy import ssh_policy_active
 
 logger = logging.getLogger(__name__)
 
@@ -16,13 +20,16 @@ class ModernWebScanner:
     """Headless browser scanner for JavaScript-heavy applications."""
 
     def __init__(self, headless: bool = True, timeout: int = 30000,
-                 cookies: dict = None, extra_headers: dict = None):
+                 cookies: dict = None, extra_headers: dict = None,
+                 request_guard: Optional[TransportPermit] = None):
         self.headless = headless
         self.timeout = timeout
         self.api_calls: list[dict] = []
         self.js_errors: list[str] = []
         self._browser = None
         self._playwright = None
+        self._request_guard = request_guard
+        self.policy_denials: deque[str] = deque(maxlen=1000)
         # CRAWL-1: a captured session so the render-crawl browses the AUTHENTICATED app. Without this
         # the crawler loads the login page, finds only the login form, and never maps the post-login
         # surface (e.g. the app's menu → the real vuln endpoints) — the DVWA bench's discovery gap.
@@ -54,6 +61,10 @@ class ModernWebScanner:
         """Lazy-init Playwright browser."""
         if self._browser:
             return
+        if self._request_guard is not None or ssh_policy_active():
+            # HTTP routing does not contain WebRTC/WebTransport/background traffic.
+            # A policy session must not launch an unrestricted browser process.
+            raise PolicyBlockedError("isolated_browser_runner_required")
         try:
             from playwright.async_api import async_playwright
             self._playwright = await async_playwright().start()
@@ -64,16 +75,89 @@ class ModernWebScanner:
         except ImportError:
             raise RuntimeError("Playwright not installed. Run: pip install playwright && playwright install chromium")
 
+    async def _new_context(self, url: str, **options):
+        """Install request controls before any page can load or send credentials."""
+        guard = self._request_guard
+        if guard is not None:
+            error = guard.check(url)
+            if error:
+                raise RuntimeError(f"BLOCKED by execution policy: {error}")
+            options["service_workers"] = "block"
+        await self._ensure_browser()
+        context = await self._browser.new_context(**options)
+        try:
+            if guard is not None:
+                if not callable(getattr(context, "route_web_socket", None)):
+                    raise RuntimeError("Policy browser requires Playwright WebSocket routing support")
+
+                async def block_socket(socket):
+                    self.policy_denials.append("websocket_disabled")
+                    await socket.close()
+
+                async def guarded_route(route):
+                    response = None
+                    try:
+                        error = guard.admit(route.request.url, route.request.method)
+                        if error:
+                            self.policy_denials.append(error)
+                            await route.abort()
+                            return
+                        # Playwright routing alone does not re-check every redirect.
+                        # Fetch one hop and never deliver a redirect to the browser.
+                        response = await await_policy_io(
+                            guard, lambda: route.fetch(max_redirects=0, max_retries=0))
+                        error = guard.continuation_error()
+                        if error and error != "paused":
+                            self.policy_denials.append(error)
+                            await route.abort()
+                            return
+                        if 300 <= response.status < 400:
+                            self.policy_denials.append("redirect_disabled")
+                            await route.abort()
+                        else:
+                            await route.fulfill(response=response)
+                    except PolicyBlockedError as error:
+                        self.policy_denials.append(error.reason)
+                        await route.abort()
+                    except Exception:
+                        self.policy_denials.append("request_transport_error")
+                        await route.abort()
+                    finally:
+                        if response is not None:
+                            await response.dispose()
+
+                await context.route("**/*", guarded_route)
+                await context.route_web_socket("**/*", block_socket)
+            return context
+        except BaseException:
+            await context.close()
+            raise
+
+    async def check_dom_xss_canary(self, url: str, canary: str) -> bool:
+        """Check a console canary through the same guarded browser context."""
+        context = await self._new_context(url)
+        try:
+            page = await context.new_page()
+            console_logs = []
+            page.on("console", lambda message: console_logs.append(message.text))
+            try:
+                await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+                await page.wait_for_timeout(2000)
+            except Exception:
+                return False
+            return any(canary in message for message in console_logs)
+        finally:
+            await context.close()
+
     async def scan_page(self, url: str) -> dict:
         """
         Full page scan: render JS, intercept APIs, analyze forms/storage.
         Returns comprehensive page analysis.
         """
-        await self._ensure_browser()
         self.api_calls = []
         self.js_errors = []
 
-        context = await self._browser.new_context(
+        context = await self._new_context(url,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             viewport={"width": 1920, "height": 1080},
         )
@@ -125,9 +209,10 @@ class ModernWebScanner:
                 "dom_clobbering": _dc.get("dom_clobbering", []),
                 "clobber_surface": _dc.get("clobber_surface", 0),
                 "total_api_calls": len(self.api_calls),
+                "policy_denials": list(self.policy_denials),
             }
         except Exception as e:
-            return {"url": url, "error": str(e)}
+            return {"url": url, "error": str(e), "policy_denials": list(self.policy_denials)}
         finally:
             await context.close()
 
@@ -136,8 +221,7 @@ class ModernWebScanner:
         Places __proto__ / constructor.prototype payloads in BOTH the query string AND the URL
         fragment (SPAs are hash-routed: a query gadget reads location.search, a hash gadget reads
         location.hash), then asks the BROWSER whether Object.prototype was actually polluted."""
-        await self._ensure_browser()
-        ctx = await self._browser.new_context()
+        ctx = await self._new_context(url)
         page = await ctx.new_page()
         canary = "ppz9x"
         sp = urlsplit(url)
@@ -218,8 +302,7 @@ class ModernWebScanner:
   });
   return out;
 }"""
-        await self._ensure_browser()
-        ctx = await self._browser.new_context()
+        ctx = await self._new_context(url)
         page = await ctx.new_page()
         try:
             await page.goto(url, wait_until="networkidle", timeout=self.timeout)
@@ -239,12 +322,11 @@ class ModernWebScanner:
 
     async def crawl_spa(self, base_url: str, max_pages: int = 15) -> dict:
         """Crawl a SPA by clicking links and buttons, capturing all routes."""
-        await self._ensure_browser()
         visited = set()
         pages_data = []
         to_visit = [base_url]
 
-        context = await self._browser.new_context(
+        context = await self._new_context(base_url,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         )
         await self._apply_auth(context, base_url)   # CRAWL-1: crawl the AUTHENTICATED surface
@@ -285,7 +367,9 @@ class ModernWebScanner:
 
         return {
             "base_url": base_url,
-            "pages_crawled": len(visited),
+            "pages_crawled": len(pages_data),
+            "pages_attempted": len(visited),
+            "policy_denials": list(self.policy_denials),
             "pages": pages_data,
             "api_calls": self._categorize_api_calls(),
             "unique_endpoints": list(visited),
@@ -465,10 +549,14 @@ class ModernWebScanner:
 
     async def close(self):
         """Close browser."""
-        if self._browser:
-            await self._browser.close()
-        if self._playwright:
-            await self._playwright.stop()
+        browser, self._browser = self._browser, None
+        playwright, self._playwright = self._playwright, None
+        try:
+            if browser:
+                await browser.close()
+        finally:
+            if playwright:
+                await playwright.stop()
 
 
 class AuthTester:

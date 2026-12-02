@@ -56,8 +56,8 @@ class APISecurityTool(BaseTool):
     description = "API security testing (BOLA, BFLA, rate limits, mass assignment)"
     binary_name = "curl"
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, request_guard=None):
+        super().__init__(request_guard=request_guard)
         self._spec: Optional[dict] = None
         self._endpoints: list[dict] = []
 

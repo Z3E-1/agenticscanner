@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from agenticscanner.infra.execution_policy import target_matches
+
 logger = logging.getLogger(__name__)
 
 
@@ -128,28 +130,9 @@ class ScopeManager:
 
     def is_in_scope(self, target: str) -> bool:
         """Check if a target is within scope."""
-        target_lower = target.lower()
-        
-        # Check excludes first
-        for exc in self.scope.excludes:
-            exc_lower = exc.lower()
-            if exc_lower.startswith("*."):
-                if target_lower.endswith(exc_lower[1:]) or target_lower == exc_lower[2:]:
-                    return False
-            elif exc_lower in target_lower:
-                return False
-        
-        # Check includes
-        for inc in self.scope.includes:
-            inc_lower = inc.lower()
-            if inc_lower.startswith("*."):
-                base = inc_lower[2:]
-                if target_lower.endswith(base) or target_lower == base:
-                    return True
-            elif inc_lower in target_lower or target_lower in inc_lower:
-                return True
-        
-        return False
+        return not any(target_matches(target, rule) for rule in self.scope.excludes) and any(
+            target_matches(target, rule) for rule in self.scope.includes
+        )
 
     def classify_target(self, target: str) -> str:
         """Classify target type."""

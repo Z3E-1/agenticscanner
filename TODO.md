@@ -1,18 +1,28 @@
-# AgenticScanner — Engine Improvement TODO
+# AgenticScanner — General Engine Improvement TODO
 
-> **Derived from:** the DVWA 4-level bench analysis (`docs/scanner-dvwa-level-analysis.md`), 2026-10-29.
+> **Origin:** the DVWA 4-level bench analysis (`docs/scanner-dvwa-level-analysis.md`), 2026-10-29.
 > **Core finding:** detection tools work (manual `sqlmap` + valid session confirms SQLi in ~10s), but the
 > **AI orchestration loop** confirms **zero** injectable vulns even at DVWA `low`. Fix the **orchestration
-> and the exploitation routing**, not the individual tools. All tasks are **general** — none is a
-> DVWA-specific hack (DVWA is only the measurable test bench).
+> and the exploitation routing**, not individual tools. The goal is **general scanner improvement**;
+> DVWA is one integration fixture, not the product scope or the only acceptance test.
+
+## Scope and validation policy
+- Implement behavior for arbitrary authorized web applications. Do not add host-, path-, parameter-,
+  or framework-specific behavior to make the DVWA result pass.
+- Unit tests should use generic endpoints and form shapes. For integration-level behavior, cover at least
+  two different application layouts when practical; DVWA may be one of them.
+- The DVWA matrix is a supplemental regression benchmark. Passing it proves behavior only for the cases
+  it exercises; it does not prove broad vulnerability-class coverage or completion of this roadmap.
+- Mark a task done only when its app-agnostic acceptance criteria pass and its tests pass. Record the
+  fixture(s) and result in `Result:` so the evidence is clear.
 
 ## How to use this file
 - Work top-down by priority. **P0 blocks everything else** (without it, exploit tools never run so you
   cannot measure any other improvement).
 - Each task has a stable **ID** (`ORCH-1`, `EXPL-2`, …). Reference it in commits/PRs: `fix(ORCH-1): …`.
 - Check a box only when its **Acceptance criteria** pass **and** its **Test** is green.
-- The **regression gate** for all of this is the local DVWA bench (see `BENCH` at the bottom): after each
-  task, re-run the matrix and record the delta in the task's `Result:` line.
+- Run the focused generic tests for each task. Re-run the DVWA matrix (see `DVWA BENCH` at the bottom)
+  when the change affects the cases it covers, and record both results in the task's `Result:` line.
 
 ## Legend
 - Priority: **P0** critical (unblocks the engine) · **P1** high (correctness/coverage) · **P2** medium
@@ -22,34 +32,134 @@
 
 ---
 
-## ✅ CURRENT STATUS (updated 2026-10-31)
+## ✅ CURRENT STATUS (reviewed 2026-11-21)
 
-**Core goal ACHIEVED.** On the DVWA bench the scanner now autonomously **confirms and exploits a
-CRITICAL UNION-based SQLi and dumps `dvwa.users`** — it previously confirmed zero injectable vulns at
-any difficulty level. The full chain works end-to-end:
+**One integration milestone achieved.** The historical DVWA low run autonomously **confirmed one
+SQL injection and extracted the fixture's test data**. This demonstrates that one end-to-end path works;
+it does not establish general SQLi breadth, other vulnerability classes, or completion of this roadmap.
+The recorded chain was:
 `login (whole-form) → authenticated deep render-crawl → KB ingest (scope-gated) → coverage planner →
-companion URL ?id=1&Submit=Submit → sqlmap confirm → sqlmap_dump → [CRITICAL] SQLi verified=True`.
+companion form request → sqlmap confirmation → data extraction → verified SQLi finding`.
 
-**Shipped to `main` (merged):** ORCH-1, ORCH-2, ORCH-3 (PR #5) · the session-lifecycle fix (PR #4) ·
-the langchain-openai dep (PR #3).
-**In review (PR #6, not yet merged):** ORCH-4 + CRAWL-1 + the login submit-field fix + scope-gating.
-Branch `claude/agentic-pentester-scan-29f6a6`, **227 tests green**.
+The repository history shows PR #6 was merged. **227 tests were reported green on 2026-10-31.** I could
+not rerun the focused tests during this review: the local `.venv` and `.test-venv` point to Python
+installations that are unavailable on this host.
 
 | State | Tasks |
 |-------|-------|
-| **Done** | ORCH-1, ORCH-2, ORCH-3, **ORCH-4**, **CRAWL-1**, **AUTH-LOGIN** (submit-field), **SCOPE-GATE**; EXPL-1 (confirm→dump) proven; EXPL-2 (GET/POST routing) via the planner |
-| **Partial** | INFRA-1 (Playwright installed on this host; no bootstrap script yet) |
-| **Remaining (none block the core capability — breadth & quality)** | ORCH-5 · EXPL-3 (payload/tamper escalation) · EXPL-4 (real probe payloads + differential) · EXPL-5 (`login_and_scan` verify) · REPT-1/2/3 (report dedup / passive-vs-confirmed / AUTH verifier) · OBSV-1/2 (telemetry + bench harness) |
+| **Done (implementation evidence exists)** | ORCH-1, ORCH-2, ORCH-3, CRAWL-1 (authenticated crawl), SCOPE-GATE |
+| **Partial / needs broader acceptance** | ORCH-4 (planner currently covers only a subset of planned classes), AUTH-FORM (implemented; needs a direct form-submission test), EXPL-1 (GET dump ordering and KB link guarded; POST/form path and runtime pending), EXPL-2 (POST form discovery is present; complete method/body routing is not established), EXPL-3 (template expansion is unverified and has duplicate IDs), INFRA-1 |
+| **Open** | ORCH-5, AUTH-VERIFY, EXPL-4/5, REPT-1/2/3, CRAWL-2, OBSV-1/2 |
 
-**Next up (recommended order):** REPT-1/2 (make the report headline reflect confirmed exploitation,
-not header noise) → EXPL-3/EXPL-4 (confirm the other classes: XSS/LFI/cmdi, and at medium/high) →
-OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
+**Next up (recommended order):** finish ORCH-4's general coverage contract and EXPL-1's POST/form path;
+then improve report classification, authentication verification, and payload escalation. Keep the DVWA
+matrix as one regression fixture and add coverage from a second application layout.
 
 ---
 
 ## Progress log
+- **2026-12-02 — SAFE-1 shared SSH and registry boundaries (partial).** Engine constructor/run
+  scopes now preserve task-local policy. Shared SSH command entry requires a one-use exact
+  command/timeout/sudo ticket from an admitted native/BaseTool operation; connection/channel
+  work and post-lock continuation recheck it. Pools, SFTP, configuration/discovery APIs and
+  new keepalives are unavailable under policy. Guarded failures do not disable the shared
+  legacy driver. Startup TCP/SSH probing is skipped. Registry construction and fallback plugin
+  metadata/execution are blocked without a reviewed runner; BaseTool cannot drop to legacy
+  command execution or an async worker inside policy scope. Independent legacy tasks remain
+  unaffected. Private clients, raw sockets, fresh unscoped threads, other HTTP/browser channels,
+  isolated plugin runners, resume persistence and in-flight cancellation remain open.
+  Result: 252 focused offline tests passed on Python 3.12.10, using local pytest sources
+  with plugin autoload disabled. Changed Python diagnostics, generated catalog freshness and
+  diff whitespace checks passed. Fake Paramiko clients/process transports were used throughout;
+  no real SSH, TCP probe, plugin discovery or command execution was performed.
+
+- **2026-12-02 — SAFE-1 API/auth curl wrappers (partial).** Native factories allocate fresh
+  permit-bound tool instances under policy. BaseTool validates a reviewed, single-target curl
+  argv profile before transport lookup; blocks redirect/config/file/multiple-target/unknown
+  options and unsupported runners; reserves shared request budget; disables curl config, globbing,
+  ambient proxies, redirects and retries. SSH argv and legacy cwd are shell-quoted correctly.
+  Guarded failures raise sanitized errors so API/OAuth loops stop rather than treating an empty
+  failed transport as an accepted/clean test. Policy dispatcher logs omit argument bodies.
+  Generic SSH consumers, other HTTP clients, plugins, OS networking and cancellation remain open.
+  Result: 222 focused offline tests passed on Python 3.12.10, using existing local pytest sources
+  with plugin autoload disabled. Edited Python diagnostics, catalog freshness and diff whitespace
+  checks passed. All local/remote process transports were fakes; no command or target was run.
+
+- **2026-12-02 — SAFE-1 browser HTTP routing and request budgets (partial).** Added revocable
+  transport permits for explicit async-thread delegation. ModernWebScanner contexts and DOM-XSS
+  canary execution now share preflight/request checks; service workers and WebSockets are blocked
+  under policy, and route fetch uses zero redirects/retries before returning non-3xx responses.
+  Central curl and browser routes share a separate atomic request-attempt budget. Browser handlers
+  clean up in finally blocks, use running-loop detection and report policy-limited coverage.
+  Other HTTP clients, global SSH, plugins, opaque command effects, browser networking outside
+  route hooks and in-flight cancellation remain outside this phase. No browser/target was launched.
+  Result: 182 focused offline tests passed on Python 3.12.10 with local pytest sources and
+  plugin autoload disabled. Edited Python files have no editor diagnostics; generated Markdown/JSON
+  freshness and diff whitespace checks pass. The policy curl HTTP/2 detection probe is disabled
+  to avoid an uncounted request. Test transports, browser contexts and responses were all fakes.
+
+- **2026-12-02 — SAFE-1 direct-call and continuation guards (partial).** Current executor handler
+  methods and registry fallback now admit direct calls as well as dispatched calls. One-use
+  handoff avoids double charging; nested methods require separate admissions. Executor SSH and
+  central curl require an executor/policy/thread-bound operation; curl rechecks scope and disables
+  unchecked redirects/raw option pipelines under policy. Continuations and SSH retries recheck
+  stop/pause/time. Unguarded generated PoCs and local HTTP/login/stored-XSS fallbacks fail closed
+  under an installed policy. Global transports, other clients, plugins, opaque command behavior,
+  real request budgets and in-flight cancellation still require work; no sandbox guarantee is made.
+  Result after interruption recovery: 148 focused offline tests passed on Python 3.12.10,
+  reusing local pytest sources with plugin autoload disabled (the Python 3.13 venv's base
+  interpreter was unavailable). Generated catalog freshness and editor diagnostics passed.
+  The corrupted Git index was backed up and rebuilt from HEAD without changing working files.
+  No external system or real transport was contacted.
+
+- **2026-12-01 — SAFE-1 dispatcher admission foundation (partial).** Added optional, dependency-free
+  policy admission with explicit scope/allowlist, observe/approved/bounded modes, finite duration
+  and atomic tool-call budgets, one-use normalized-argument approvals, pause/stop checks and
+  argument-free decision auditing. The existing ScopeManager now matches host labels, CIDRs and
+  URL origin/path boundaries rather than substrings. Startup CLI login goes through execute();
+  extra scope is installed first and preserves the primary target. Direct handler/SSH/HTTP/browser
+  and generated-code boundaries remain outside the gate, so no whole-engine policy mode is claimed.
+  Per-request budgets, resume persistence and in-flight cancellation also remain open.
+  Result: 45 policy/scope/dispatcher/CLI tests and 131 focused regressions passed locally
+  under Python 3.13.12; changed Python files have no editor diagnostics. Generated catalog
+  freshness checks pass. All handlers in these tests are fakes; no target system was contacted.
+
+- **2026-12-01 — Capability evidence ledger and CI freshness gate added.** Repository-local JSON
+  records link explicit tool/template IDs to scoped test sources. The generator validates IDs,
+  duplicates, path containment and AST symbol references without executing them, and emits
+  Markdown plus machine-readable JSON. Catalog contract coverage remains distinct from template
+  syntax and isolated handler logic. No passing run, lab success or released support is inferred
+  from source presence. CI checks reference validity and generated output freshness before tests.
+  Removed unsupported accuracy percentages and blanket tool-sanitization claims from the README.
+  Lab and release records remain empty; no external system was accessed.
+  Result: 86 focused offline tests passed under Python 3.13.12; edited Python files have no
+  editor diagnostics. The CI workflow was updated locally, not executed on GitHub in this session.
+
+- **2026-12-01 — Tool catalog wiring reconciled (offline only).** Added native function-call
+  schemas for the four already advertised handlers `login`, `api_spec`, `grpc_test`, and
+  `http2_check`; login requires explicit URL/username/password. The engine's unknown-tool gate
+  now derives names from the advertised catalogs instead of maintaining another literal list.
+  Corrected inventory parsing so unrelated tuples cannot create phantom tool names; actual
+  totals are 96 executor handlers, 90 prompt tools and 91 native schemas (including engine-routed
+  `multi_tool`). Six executor-only handlers remain unadvertised and are explicitly visible as
+  such. Catalog generation no longer depends on today's date. Focused offline contract tests
+  cover catalog/handler consistency, required schema inputs and the phantom-name regression.
+  No tool handler or external system was exercised; BASE-1 still needs per-capability evidence.
+
+- **2026-12-01 — Template declaration and generation repairs (offline only).** Removed the four
+  appended duplicate IDs (LFI, SSRF, SSTI, XXE), keeping their earlier canonical definitions; all
+  16 unique classes remain. Replaced the unsafe append helper with a check-by-default, explicit
+  `--write` duplicate repair that preserves the rest of the module and is repeatable. Fixed missing
+  method/upload-field rendering inputs, brace escaping, generated string quoting, indentation,
+  and missing `re` imports. Context values now remain Python string literals even with quotes,
+  newlines, backslashes or Unicode. The AST verifier additionally renders literal templates and
+  compiles the generated code without importing source or executing probes. **47 focused offline
+  tests passed on Python 3.13.12**, with syntax warnings treated as errors. No live scans, SSH,
+  generated probes or external systems were used. This establishes generation/syntax only;
+  EXPL-3/4 runtime behavior, detection quality and general method/body routing remain open.
+
 - **2026-10-29 — P0 (ORCH-1/2/3) done + merged with the auth-fix (PR #4) + `--login` CLI added.**
-  Verified live on DVWA low: `sqlmap_url`/`sqlmap_forms` now RUN (were 0), the ORCH-1 confirm driver
+  Verified live on the test bench: `sqlmap_url`/`sqlmap_forms` now RUN (were 0), the ORCH-1 confirm driver
   fires, supervisor `STOP` is binding (`BLOCKED: ... STOP curl_get` seen), and with `--login` the
   session stays alive the whole scan (0 dead-session warnings). **But SQLi is still NOT confirmed** —
   the gap moved downstream: the (weak) worker sqlmapped the WRONG targets (`/config/?C=N;O=D` Apache
@@ -87,7 +197,7 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
   add crawl-result logging to `_ingest_render_crawl_forms`, confirm the CLI `--login` session is
   menu-authenticated at ingest time, re-bench.
 
-- **2026-10-31 (DONE) — END-TO-END SQLi CONFIRMED on DVVA low, autonomously.** Root cause of the
+- **2026-10-31 — One end-to-end SQLi milestone confirmed on DVWA low.** Root cause of the
   in-scan miss was two more bugs, now fixed: (a) `_tool_login` POSTed only user/pass/token and
   **omitted the submit button** → DVWA ignored the login → unauthenticated session (yet reported ok);
   now it submits the whole login form. (b) third-party links (youtube/irongeek) leaked into the KB and
@@ -95,29 +205,42 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
   coverage planner are **scope-gated**. Final bench chain: login → authenticated render-crawl ingest
   (18 pages / 34 params incl. `/vulnerabilities/sqli/?id=1`) → scope-filtered planner → companion URL
   `?id=1&Submit=Submit` → **sqlmap confirms UNION SQLi (MySQL/MariaDB)** → **sqlmap_dump extracts
-  dvwa.users** → report records `[CRITICAL] SQLi 'UNION' verified=True` (28 findings). CRAWL-1 + its
-  fixes = 8 commits, 227 tests green. The orchestration overhaul is complete end-to-end.
+  the fixture's test data** → report records a verified SQLi finding. CRAWL-1 and related fixes were
+  reported as 8 commits with 227 tests green. This is one integration milestone; broader coverage remains.
+
+- **2026-11-21 — EXPL template expansion reviewed; still in progress.** The working tree adds 14
+  template entries for additional classes, but four identifiers (LFI, SSRF, SSTI, XXE) also already occur
+  earlier in `EXPLOIT_TEMPLATES`, so Python silently replaces those earlier dictionary values. The previous
+  verifier checked only string presence and syntax; it could therefore report success despite duplicate
+  IDs. `verify_templates.py` now reports duplicate source lines and statically checks missing IDs, required
+  metadata, and syntax without importing or executing generated code. Five pure-AST regression tests cover
+  duplicate IDs, metadata, literal entries, missing IDs, and nonexecution of source. All five passed under
+  Python 3.12 when invoked directly (pytest is not installed). Running the verifier on the current source
+  reported duplicate LFI, SSRF, SSTI, and XXE IDs and exited with status 1. The additions have no runtime
+  or fixture evidence and do not complete EXPL-3 or EXPL-4.
 
 ## Summary board
 
 | ID | Title | RC | Prio | Effort | Status |
 |----|-------|----|------|--------|--------|
-| ORCH-1 | Stop vetoing the confirming tool (`sqlmap_url` must be allowed to run once) | RC1 | P0 | M | [x] |
+| ORCH-1 | Do not let the supervisor veto the first confirming check | RC1 | P0 | M | [x] |
 | ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
-| ORCH-3 | Hard per-URL / per-tool action caps (kill the fetch_page loop) | RC1/RC7 | P0 | S | [x] |
-| ORCH-4 | Deterministic coverage planner over endpoint × vuln-class | RC7 | P1 | L | [x] |
+| ORCH-3 | Hard per-URL / per-tool action caps | RC1/RC7 | P0 | S | [x] |
+| ORCH-4 | General deterministic coverage planner over endpoint × parameter × applicable class | RC7 | P1 | L | [~] |
 | ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
-| AUTH-LOGIN | `_tool_login` submits the WHOLE login form (submit button + hidden) + verifies auth | — | P1 | S | [x] |
+| AUTH-FORM | `_tool_login` submits the discovered login form fields | — | P1 | S | [~] |
+| AUTH-VERIFY | Verify the authenticated state before reporting login success | — | P1 | S | [ ] |
 | SCOPE-GATE | Scope-gate the render-crawl ingest AND the coverage planner (never target a foreign host) | — | P1 | S | [x] |
-| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [x] |
-| EXPL-2 | GET vs POST/form param routing (`sqlmap_url` vs `sqlmap_forms`/`post`) | RC2 | P1 | M | [ ] |
-| EXPL-3 | Deterministic payload escalation (tamper/encoding/technique) | RC2 | P1 | L | [ ] |
+| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [~] |
+| EXPL-2 | Complete GET vs POST/form parameter routing | RC2 | P1 | M | [~] |
+| EXPL-3 | Bounded, class-specific escalation for supported checks | RC2 | P1 | L | [~] |
 | EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
 | EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [ ] |
 | REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
 | REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
 | REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
-| CRAWL-1 | **Authenticated DEEP render-crawl** (inject session cookie into the browser, crawl post-login menu) + non-JS fallback | RC6 | P1 | M | [x] |
+| CRAWL-1 | Authenticated deep render-crawl after login | RC6 | P2 | M | [x] |
+| CRAWL-2 | Static fallback and reduced-coverage notice when browser rendering is unavailable | RC6 | P2 | M | [ ] |
 | INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
 | OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
 | OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
@@ -126,7 +249,7 @@ OBSV-2 (wire the DVWA matrix as a repeatable eval) → ORCH-5 / EXPL-5 / REPT-3.
 
 ## P0 — Orchestration (without these the engine can't exploit anything)
 
-### [ ] ORCH-1 — Stop vetoing the confirming tool
+### [x] ORCH-1 — Do not veto the first confirming check
 **RC1 · P0 · M**
 
 **Problem.** The supervisor is prompted to emit `STOP <tool>` and *"if a param's SQLi is already recorded,
@@ -154,16 +277,18 @@ was ever confirmed**.
 4. Never let `_break_loop`/`_enforce_supervisor` pivot **away** from a param that has not yet had its one
    confirming run.
 
-**Acceptance.** On a DVWA `low` scan, `sqlmap_url` (or forms/post) runs at least once against
-`/vulnerabilities/sqli/` and `/vulnerabilities/sqli_blind/`, and the report contains a **CONFIRMED** SQLi
-finding. `grep -c 'STOP sqlmap_url'` on a healthy run is 0 for unconfirmed params.
+**Acceptance.** On generic endpoint and form fixtures, each unconfirmed parameter gets one correctly
+routed confirmation attempt before it can be marked clean or exhausted. A supervisor STOP cannot remove
+the first confirming check.
 
 **Test.** Unit: a KB with an unconfirmed sqli param → `_parse_supervisor_directive`/`_enforce_supervisor`
-must not strip/drop the confirming tool. Bench: DVWA low → ≥1 confirmed SQLi. `Result:` _tbd_.
+must not strip/drop the confirming tool. Historical evidence: the 2026-10-31 suite was reported green;
+the focused tests could not be rerun in this review because the configured Python runtimes are unavailable.
+`Result:` implemented; general live-app coverage remains a separate requirement.
 
 ---
 
-### [ ] ORCH-2 — Make supervisor STOP directives binding
+### [x] ORCH-2 — Make supervisor STOP directives binding
 **RC1 · P0 · M**
 
 **Problem.** The supervisor correctly diagnoses *"worker trapped in a fetch_page loop on the root URL"*
@@ -181,15 +306,16 @@ dispatch that applies `_force_this_action`.
 2. Reduce the deviation tolerance for a STOP from ≥2 to **immediate** for `fetch_page`/`curl_get` churn.
 3. Keep an allow-list exception: STOP must never block a confirming tool on an unconfirmed param (ORCH-1).
 
-**Acceptance.** When the supervisor says `STOP fetch_page`, `fetch_page` does not run again until a
-different productive action has run. Bench: `fetch_page` count per scan drops from ~12 to ≤4.
+**Acceptance.** In generic dispatcher tests, when the supervisor says `STOP fetch_page`, it does not run
+again until a different productive action has run. Scan-level action caps prevent repeated root fetches.
 
 **Test.** Unit: inject a STOP directive, feed the worker another `fetch_page` → dispatcher substitutes.
-Bench: fetch_page share of the iteration budget < 20%. `Result:` _tbd_.
+Historical evidence: the 2026-10-31 suite was reported green; the focused tests could not be rerun in this
+review because the configured Python runtimes are unavailable. `Result:` implemented.
 
 ---
 
-### [ ] ORCH-3 — Hard per-URL / per-tool action caps
+### [x] ORCH-3 — Hard per-URL / per-tool action caps
 **RC1/RC7 · P0 · S**
 
 **Problem.** ~half of the 27–30 iterations were spent re-fetching the **root URL**. `_already_tested`
@@ -202,20 +328,22 @@ differing query) slip through, and there is no hard cap.
    On cap hit, return a terminal observation that forces a pivot (feeds ORCH-4).
 3. Expose the caps as config (`SCAN_URL_FETCH_CAP`, default 2).
 
-**Acceptance.** No normalized (tool,url) runs more than its cap in a scan. Bench: 0 occurrences of the
+**Acceptance.** No normalized (tool,url) runs more than its cap in a scan. Generic multi-endpoint fixtures show 0 occurrences of the
 "stuck in fetch_page loop" supervisor diagnosis.
 
-**Test.** Unit: call `execute("fetch_page", same url)` 3× → 3rd returns the cap message. `Result:` _tbd_.
+**Test.** Unit: call `execute("fetch_page", same url)` 3× → 3rd returns the cap message. Historical evidence: the 2026-10-31 suite was reported green; focused tests could not be rerun in this review because the configured Python runtimes are unavailable. `Result:` implemented.
 
 ---
 
 ## P1 — Orchestration planner & exploitation routing
 
-### [ ] ORCH-4 — Deterministic coverage planner (endpoint × vuln-class)
+### [~] ORCH-4 — General deterministic coverage planner (endpoint × parameter × applicable class)
 **RC7 · P1 · L**
 
-**Problem.** The next action is re-decided by a small LLM every step, which fixates. A `_coverage_summary`
-exists (`_engine.py:523`) but is only *advisory text* in the supervisor map.
+**Problem.** The next action is re-decided by a small LLM every step, which fixates. A deterministic
+planner now emits several cell types, but the implementation does not yet cover the classes promised by
+the original acceptance list. Its current rules also infer some checks from parameter names, which needs
+validation across different applications.
 
 **Implementation.**
 1. Build a deterministic worklist from the KB: for each discovered endpoint+param, the set of applicable
@@ -225,12 +353,44 @@ exists (`_engine.py:523`) but is only *advisory text* in the supervisor map.
    (ties into ORCH-3). The LLM still reasons/handles novel cases; the planner guarantees breadth.
 4. `finish` is only allowed when the worklist is exhausted or the iteration budget is spent.
 
-**Acceptance.** On DVWA low, every vuln-class page is attempted at least once within the budget (sqli,
-sqli_blind, xss_r, xss_s, xss_d, fi, exec/cmdi, upload, csrf, brute). Bench: ≥8 distinct vuln-class tools
-invoked (vs 3–5 today).
+**Acceptance.** On generic fixtures containing multiple endpoints, query parameters, and GET/POST forms,
+the planner emits every applicable supported check once, never targets an out-of-scope host, and does not
+repeat attempted cells. Extend supported checks to the planned classes (SQLi, XSS, LFI, command injection,
+SSRF, IDOR, upload, CSRF, redirect, CRLF, and XXE) or document a justified exclusion for each missing class.
+Run the integration suite against DVWA and at least one different application layout.
 
 **Test.** Unit: seed a KB with 5 endpoints → planner yields each untested cell before any repeat.
-`Result:` _tbd_.
+`Result:` partial. Code and unit tests currently cover SQLi, XSS, parameter-hinted LFI/command injection,
+POST-form discovery, and scope filtering; the full planned class set and cross-application evidence are
+not established.
+
+---
+
+### [~] AUTH-FORM — Submit the discovered login form fields
+**P1 · S**
+
+**Implementation.** `_tool_login` collects named controls from the login form and submits those fields
+with the supplied credentials and any extracted CSRF token.
+
+**Acceptance.** A generic login form with a named submit control and hidden fields sends all discovered
+fields in its POST body. `Result:` implementation is present and was used in the historical DVWA run;
+a direct regression test for the submitted form fields is still needed.
+
+---
+
+### [ ] AUTH-VERIFY — Verify authentication before reporting login success
+**P1 · S**
+
+**Problem.** `_tool_login` treats a captured cookie and the absence of a password field or known failure
+message as sufficient proof. Some applications issue anonymous cookies or return a login page without
+those markers, so the current heuristic can still report a false success.
+
+**Implementation.** After login, request a caller-configured or discovered protected URL with the new
+session and verify an application-specific authenticated signal. Do not update shared auth state until
+the check passes.
+
+**Acceptance.** Generic tests cover successful login, rejected credentials, and an anonymous-cookie
+response that must return `ok=False` and leave `_last_authenticated` unset. `Result:` _tbd_.
 
 ---
 
@@ -251,78 +411,96 @@ came back negative. `Result:` _tbd_.
 
 ---
 
-### [ ] EXPL-1 — Enforce confirm → exploit → dump ordering
+### [~] EXPL-1 — Enforce confirm → exploit → dump ordering
 **RC3 · P1 · M**
 
-**Problem.** The agent ran `sqlmap_dump` (`_tool_executor.py:1260`) before `sqlmap_url`
-(`_tool_executor.py:1178`) → "not injectable" → nothing recorded.
+**Current state.** `_tool_sqlmap_dump` now requires a matching confirmed URL parameter or runs
+`sqlmap_url` confirmation first. It refuses enumeration after failed confirmation and requires an explicit
+`param` for ambiguous query strings. The AI action router now limits dumping to POST_EXPLOIT, including
+`multi_tool`. The confirming output reaches finding detection; a `confirmed` field is recorded, and dump
+evidence attaches only to the same endpoint and parameter. Nine offline unit tests passed across ordering
+and KB linkage. Live SSH/target behavior and POST/form confirmation remain untested.
 
 **Implementation.**
 1. In `_tool_sqlmap_dump`, if no confirmed injection exists for the (url,param), **auto-run the
    confirmation first** (call the `sqlmap_url` path), and only dump when confirmed.
 2. Gate `sqlmap_dump` in the tool schema/phase (`agenticscanner/agents/models.py` `ScanPhase`,
-   `_agp_common.py` phase hints) so it is a POST_EXPLOIT-only action.
+   `_agp_common.py` phase hints) so it is a POST_EXPLOIT-only action. The AI action router enforces this;
+   direct deterministic executor calls still use the confirmation guard.
 3. Record a `confirmed` flag on the KB finding so dump/exploit-chain can rely on it.
 
-**Acceptance.** Calling `sqlmap_dump` on an unconfirmed param triggers confirmation first; a real dump
-produces a CONFIRMED SQLi + extracted data finding on DVWA low. `Result:` _tbd_.
+**Acceptance.** On a generic test fixture, calling `sqlmap_dump` on an unconfirmed parameter runs the
+confirmation step first. A successful dump must be linked to that confirmed finding. `Result:` partial;
+the GET ordering and KB link are covered by offline tests, but POST/form routing and live behavior remain.
 
-**Test.** Unit (mock `_ssh`): `sqlmap_dump` with empty confirm-state issues the confirm command first.
+**Test.** Unit (mock `_ssh`): `sqlmap_dump` with empty confirm-state issues the confirm command first,
+and refuses the dump if confirmation fails.
 
 ---
 
-### [ ] EXPL-2 — GET vs POST/form param routing
+### [~] EXPL-2 — Complete GET vs POST/form parameter routing
 **RC2 · P1 · M**
 
-**Problem.** DVWA medium turns SQLi into a **POST form** (`mysql_real_escape_string`); the scanner kept
-using GET `sqli_probe`/`sqlmap_url` and never used `sqlmap_forms` (`_tool_executor.py:1241`) or
-`sqlmap_post` (`:1250`). Same for XSS/LFI where the param is in a form.
+**Problem.** The scan can discover POST form actions, but the planner currently sends a form action to
+`sqlmap_forms` without preserving and routing the discovered field names and values through all relevant
+checks. GET, URL-encoded POST, and other supported form encodings need consistent handling.
 
 **Implementation.**
 1. When mapping a param (crawl / `_summarize_web_surface`), record its **method** and **form** context.
 2. Route: GET param → `sqlmap_url`; POST/form param → `sqlmap_forms`/`sqlmap_post` with the right body.
    Do the same routing for xss/lfi/cmdi drivers (use `curl_post` bodies, not GET query).
 
-**Acceptance.** On DVWA medium, SQLi is tested via the POST form and confirmed. `Result:` _tbd_.
+**Acceptance.** Generic GET and POST form fixtures route to the correct tool with the intended parameter
+and request body. Confirm the behavior on at least two application layouts. `Result:` partial; only POST
+form discovery/planner dispatch is evidenced.
 
 **Test.** Unit: a form-param KB entry routes to `sqlmap_forms`/`sqlmap_post`, not `sqlmap_url`.
 
 ---
 
-### [ ] EXPL-3 — Deterministic payload escalation
+### [~] EXPL-3 — Bounded, class-specific escalation for supported checks
 **RC2 · P1 · L**
 
-**Problem.** No tamper/encoding/alternate-technique escalation when a baseline probe is inconclusive
-(bench: ~0 real tamper use across all levels). WAF/tamper helper exists (`_waf_sqlmap_tamper`,
-`_tool_executor.py:148`; `scanners/waf.py:288 get_sqlmap_tamper`) but isn't driven by a differential.
+**Problem.** The current worktree has new template entries for additional vulnerability classes, but template
+presence is not the same as a scanner check or a successful validation. Escalation needs a bounded policy
+per active test class and must not apply one class's probes to another class.
 
 **Implementation.**
-1. A small deterministic escalation ladder per class: baseline → encoding (url/double/unicode) →
-   comment/whitespace tamper → alternate technique (time-based when boolean fails), bounded to N rungs.
-2. Trigger escalation on an **inconclusive** differential, not on the LLM's whim; stop at first confirm.
-3. Reuse `get_sqlmap_tamper()` / fingerprinted-WAF tamper for the sqlmap rungs.
+1. Define an app-agnostic test contract for every **active detector class**: prerequisites, safe baseline,
+   candidate evidence, independent verifier, and an explicit skip reason when the class cannot be tested.
+2. Escalate only after an inconclusive result, with a small configured budget and a stop on confirmation,
+   policy denial, or exhausted budget.
+3. Keep passive taxonomy/report categories separate from active test classes. The 55+ VulnDB labels are
+   not a claim that every label has an executable test.
 
-**Acceptance.** On DVWA high (stricter filter), at least the classes that are still exploitable are
-confirmed via an escalated payload. `Result:` _tbd_.
+**Acceptance.** Generic controlled fixtures cover every active detector class across applicable methods
+and authentication states. Each candidate is independently verified or reported as unconfirmed; repeated
+runs stay within the same per-class budget. Use DVWA only as a supplemental fixture.
+`Result:` in progress. Recent template expansion adds 14 entries, but static review found duplicate IDs for
+LFI, SSRF, SSTI, and XXE. No runtime or fixture evidence was produced; keep these entries unaccepted until
+the duplicates and per-class validation are resolved.
 
 ---
 
 ### [ ] EXPL-4 — Real manual-probe payloads + differential detection
 **RC4 · P1 · M**
 
-**Problem.** "Manual testing" used non-triggering values (`?id=test`, `page=include.php`) → no error →
-gave up.
+**Problem.** Manual checks do not consistently define a safe baseline, an observable differential, and an
+independent verifier for each active vulnerability class. One generic probe cannot establish coverage for
+unrelated vulnerability families.
 
 **Implementation.**
-1. Replace probe literals with real detection payloads per class: SQLi `1' AND SLEEP(2)-- -` /
-   `1' OR '1'='1' -- -`; LFI `../../../../etc/passwd` + php filter wrapper; cmdi `;id` / `|id`;
-   XSS unique-marker `"><svg onload=…>`.
-2. Detect by **differential** (baseline vs payload: length/status/timing/marker-reflection), not error-
-   string matching. (Native `_curl_sqli_probe` already does some of this — extend it and make the manual
-   path use the same comparator.)
+1. Build a registry of class-specific, non-destructive checks and response comparators. Use synthetic
+   canaries or inert fixture behavior where possible; require an explicit fixture for tests with side effects.
+2. Compare baseline and check results using class-appropriate evidence; do not infer a confirmed result
+   from response length or status changes alone.
+3. Route every candidate to its independent verifier and preserve the distinction between candidate,
+   confirmed, clean, blocked, skipped, and error.
 
-**Acceptance.** A manual curl probe on DVWA low SQLi/LFI/cmdi flips to "candidate" and feeds confirmation.
-`Result:` _tbd_.
+**Acceptance.** The generic fixture suite covers every active detector class in the capability inventory,
+including negative cases and more than one application layout. Each class has a documented comparator and
+verifier; unsupported cases show a coverage reason rather than being silently counted as clean.
+`Result:` open. The recent template additions do not implement or demonstrate this manual-probe path.
 
 ---
 
@@ -381,17 +559,28 @@ a missing-lockout check) OR downgrade unverified AUTH to INFO/LOW until a verifi
 
 ---
 
-### [ ] CRAWL-1 — Non-JS fallback + reduced-coverage flag when Playwright absent
+### [x] CRAWL-1 — Authenticated deep render-crawl after login
 **RC6 · P2 · M**
 
-**Problem.** `[render-crawl] failed: RuntimeError: Playwright not installed` → JS/DOM surface (and
-DOM-XSS) invisible, silently.
+**Implementation.** After authentication, pass the session cookies/headers to the browser context, crawl
+the post-login surface, ingest discovered forms into the knowledge base, and scope-gate discovered URLs.
 
-**Implementation.** When the renderer is unavailable, fall back to a static link/param extractor over the
-fetched HTML, and attach an explicit `coverage: reduced (no JS rendering)` banner to the report so the
-blind spot is visible rather than silent.
+**Acceptance.** A protected test application is crawled with the authenticated session; its protected
+links and forms reach the knowledge base, and an out-of-scope link is excluded. Historical DVWA evidence
+records this end-to-end. `Result:` implemented; current focused tests were unavailable in this review.
 
-**Acceptance.** A scan without Playwright still enumerates static links/params and the report states the
+---
+
+### [ ] CRAWL-2 — Static fallback and reduced-coverage notice when browser rendering is unavailable
+**RC6 · P2 · M**
+
+**Problem.** If Playwright is unavailable, the JS/DOM surface is invisible and the reduced coverage is
+not clearly reported.
+
+**Implementation.** Fall back to a static link/parameter extractor over fetched HTML, and attach an
+explicit reduced-coverage notice to the scan report.
+
+**Acceptance.** A scan without Playwright still enumerates static links/parameters and reports the
 reduced-coverage caveat. `Result:` _tbd_.
 
 ---
@@ -428,25 +617,27 @@ error}. Makes regressions obvious at a glance and feeds the eval harness.
 **Implementation.** Script the 4-level matrix (session setup per level via the `security` cookie + an
 authenticated PHPSESSID, then scan) into a single `make bench` / `scripts/bench_dvwa.sh` that prints the
 results matrix and the per-class coverage, so every orchestration change is measured the same way.
-Expected baseline today: 0 confirmed injectable vulns at all levels — the target is ≥ the DVWA low set
-confirmed at low, degrading sensibly at medium/high, and **0 false positives at impossible** (already true).
+Expected baseline: the low setting confirms the known fixture cases; findings should decrease at medium/high
+according to the fixture's behavior, and impossible should produce no confirmed injectable findings.
 
 **Acceptance.** `scripts/bench_dvwa.sh` reproduces the matrix in `docs/scanner-dvwa-level-analysis.md`.
 
 ---
 
-## Definition of done (for the whole P0+P1 block)
-On the DVWA bench, authenticated, 30 iterations:
-- **low:** confirms SQLi (incl. blind), reflected+stored XSS, command injection, LFI, file upload, CSRF.
-- **medium:** confirms the same via POST-form routing + basic bypass.
-- **high:** confirms the subset still exploitable via escalated payloads.
-- **impossible:** **0** confirmed injectable findings (no false positives) — already satisfied.
-- Across all: `fetch_page` ≤ 20% of actions, 0 "stuck in fetch_page loop" diagnoses, `sqlmap_url`/forms
-  runs at least once per unconfirmed injectable param, report headline reflects confirmed exploitation.
+## Definition of done (for general engine improvements)
+- Behaviors are implemented without special-casing DVWA hosts, paths, or known fixture parameter names.
+- Unit and integration tests use generic endpoints/forms and cover successful, negative, and error cases.
+- For changed discovery or routing behavior, integration evidence covers at least two application layouts;
+  DVWA may be one of them.
+- Every reported confirmation is tied to an in-scope target and a successful verifier. A negative or failed
+  check is not reported as confirmed.
+- Orchestration caps and coverage counters work across endpoints and classes, and the report separates
+  passive observations from confirmed findings.
 
-## BENCH — how to reproduce the measurement
+## DVWA BENCH (supplemental) — regression measurement
 Target: local DVWA at `http://<bench-host>:8080/` (Docker `vulnerables/web-dvwa`).
 Per level ∈ {low, medium, high, impossible}: get an authenticated `PHPSESSID` (admin/password, CSRF-aware
 login), then scan with `--cookies "PHPSESSID=<authed>; security=<level>"` (DVWA reads the level from the
-`security` cookie). Compare confirmed-exploit findings + the per-class coverage table against the
-Definition of done. Baseline snapshot: `docs/scanner-dvwa-level-analysis.md`.
+`security` cookie). Compare confirmed-exploit findings and coverage against the DVWA-specific expectations
+in `docs/scanner-dvwa-level-analysis.md`. This benchmark complements the generic test suite; it is not the
+Definition of done for the general roadmap.

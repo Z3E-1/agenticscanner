@@ -45,6 +45,7 @@ from agenticscanner.agents.models import KnowledgeBase, Finding  # noqa: E402
 
 def _executor(cookies=None, headers=None):
     ex = object.__new__(ToolExecutor)
+    ex._scope_manager = None
     ex._auth_cookies = cookies or {}
     ex._auth_headers = headers or {}
     ex._http2_supported = False
@@ -388,43 +389,44 @@ def test_get_target_prefers_own_attr():
     assert ex._get_target() == "http://own"
 
 
+def _verified_login_ssh(fail=False):
+    probes = 0
+    def send(command, timeout=300):
+        nonlocal probes
+        if command.startswith("cat "):
+            return "t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tAUTHED\n", "", 0
+        if "http://t/account" in command:
+            probes += 1
+            return ("HTTP/1.1 401 Unauthorized\r\n\r\nLogin required" if probes == 1 or fail
+                    else "HTTP/1.1 200 OK\r\n\r\nAccount identity verified"), "", 0
+        if "-X POST" in command:
+            return "HTTP/1.1 302 Found\r\nLocation: /account\r\n\r\n", "", 0
+        return ('HTTP/1.1 200 OK\r\n\r\n<form><input name="username"><input name="password" type="password"></form>'), "", 0
+    return send
+
+
 def test_login_triggers_authenticated_recrawl():
     ex = _executor()
     ex.target = "http://t"
-
-    def fake_ssh(cmd, timeout=300):
-        if cmd.startswith("cat "):
-            # Netscape cookie jar line: domain flag path secure expiry name value
-            return ("# Netscape HTTP Cookie File\nt\tFALSE\t/\tFALSE\t0\tSESSION\tabc\n", "", 0)
-        return ("HTTP/1.1 200 OK\r\n\r\nWelcome back", "", 0)
-
-    ex._ssh = fake_ssh
+    ex._ssh = _verified_login_ssh()
     called = {}
-
-    def fake_crawl(a):
-        called["url"] = a.get("url")
-        return True, "[*] Crawled 3 page(s) on t (authenticated)."
-
-    ex._tool_crawl_and_extract_params = fake_crawl
-    ok, out = ex._tool_login({"url": "http://t/login", "username": "a", "password": "b"})
-    assert ok
-    assert "authenticated" in out.lower()
-    assert "[authed re-crawl]" in out
-    assert called.get("url") == "http://t"
+    def crawl(args):
+        called["url"] = args["url"]
+        return True, "Crawled 3 pages"
+    ex._tool_crawl_and_extract_params = crawl
+    ok, out = ex._tool_login({"url":"http://t/login", "username":"a", "password":"b",
+        "verify_url":"http://t/account", "success_marker":"Account identity verified"})
+    assert ok and "authenticated" in out.lower()
+    assert "[authed re-crawl]" in out and called["url"] == "http://t"
 
 
 def test_login_recrawl_can_be_disabled():
     ex = _executor()
-    ex.target = "http://t"
-    ex._ssh = lambda cmd, timeout=300: (
-        ("# Netscape\nt\tFALSE\t/\tFALSE\t0\tSESSION\tabc\n", "", 0)
-        if cmd.startswith("cat ") else ("HTTP/1.1 200 OK\r\n\r\nok", "", 0))
-    hit = {"n": 0}
-    ex._tool_crawl_and_extract_params = lambda a: (hit.__setitem__("n", hit["n"] + 1), (True, "x"))[1]
-    ok, out = ex._tool_login({"url": "http://t/login", "username": "a", "password": "b", "recrawl": "false"})
-    assert ok
-    assert hit["n"] == 0
-    assert "[authed re-crawl]" not in out
+    ex._ssh = _verified_login_ssh()
+    ex._post_auth_recrawl = lambda: pytest.fail("recrawl disabled")
+    ok, out = ex._tool_login({"url":"http://t/login", "username":"a", "password":"b",
+        "verify_url":"http://t/account", "success_marker":"Account identity verified", "recrawl":"false"})
+    assert ok and "[authed re-crawl]" not in out
 
 
 def test_set_auth_triggers_recrawl():
@@ -974,9 +976,12 @@ def test_sqli_test_skips_anti_csrf_param():
 def test_sqlmap_dump_runs_once_per_url():
     ex = _executor(cookies={"sid": "1"})
     calls = {"n": 0}
+    ex._curl_sqli_probe = lambda url: ("clean", "no differential")
 
     def fake_ssh(cmd, timeout=300):
         calls["n"] += 1
+        if "--dbs" not in cmd and "--current-db" not in cmd:
+            return ("Parameter: id (GET)\nType: boolean-based blind", "", 0)
         return ("[*] no databases found", "", 0)
 
     ex._ssh = fake_ssh
@@ -986,6 +991,44 @@ def test_sqlmap_dump_runs_once_per_url():
     ok2, out2 = ex._tool_sqlmap_dump({"url": "http://t/p.php?id=1"})   # same URL again
     assert "skipped" in out2.lower()
     assert calls["n"] == first          # NO extra sqlmap runs on the repeat
+
+
+def test_sqlmap_dump_confirms_before_enumeration():
+    ex = _executor()
+    ex._curl_sqli_probe = lambda url: ("clean", "no differential")
+    commands = []
+
+    def fake_ssh(cmd, timeout=300):
+        commands.append(cmd)
+        if "--dbs" not in cmd and "--current-db" not in cmd:
+            return ("Parameter: id (GET)\nType: boolean-based blind", "", 0)
+        return ("[*] no databases found", "", 0)
+
+    ex._ssh = fake_ssh
+    ok, _out = ex._tool_sqlmap_dump({"url": "http://t/p?id=1", "db": "app"})
+    assert ok
+    assert "-p 'id'" in commands[0] and "--dbs" not in commands[0]
+    assert "--dbs" in commands[1]
+
+
+def test_sqlmap_dump_refuses_unconfirmed_parameter():
+    ex = _executor()
+    ex._curl_sqli_probe = lambda url: ("clean", "no differential")
+    commands = []
+    ex._ssh = lambda cmd, timeout=300: (commands.append(cmd) or "no injection", "", 0)
+
+    ok, out = ex._tool_sqlmap_dump({"url": "http://t/p?id=1"})
+    assert not ok and "not confirmed" in out
+    assert commands and all("--dbs" not in cmd and "--dump" not in cmd for cmd in commands)
+    assert not ex._dumped_urls
+
+
+def test_sqlmap_dump_requires_param_on_multi_parameter_url():
+    ex = _executor()
+    ex._ssh = lambda cmd, timeout=300: (_ for _ in ()).throw(AssertionError("no SSH expected"))
+
+    ok, out = ex._tool_sqlmap_dump({"url": "http://t/p?id=1&mode=2"})
+    assert not ok and "specify param" in out
 
 
 def test_central_guard_drops_sqli_on_anti_csrf_param():
@@ -1250,9 +1293,9 @@ def _auth_executor(cookies=None):
 
 
 def test_session_alive_true_on_200():
-    ex = _auth_executor(cookies={"PHPSESSID": "x"})
-    ex._curl = lambda *a, **k: ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>", "", 0)
-    assert ex._session_alive("http://t/vulnerabilities/sqli/") is True
+    ex = _auth_executor(cookies={"PHPSESSID":"x"})
+    ex._curl = lambda *a, **k: ("HTTP/1.1 200 OK\r\n\r\n<html>", "", 0)
+    assert ex._session_alive("http://t/account") is None  # HTTP success alone is not identity proof.
 
 
 def test_session_alive_false_on_login_redirect():
@@ -1308,33 +1351,18 @@ def test_ensure_session_throttled_when_recently_verified():
 
 
 def test_login_and_scan_does_not_clobber_good_session_on_failed_login():
-    ex = _auth_executor(cookies={"PHPSESSID": "good", "security": "low"})
+    ex = _auth_executor(cookies={"PHPSESSID":"good", "security":"low"})
     ex._last_authenticated = True
-
-    def fake_ssh(cmd, timeout=300):
-        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
-            return ("HTTP/1.1 302 Found\r\nLocation: login.php\r\n", "", 0)  # bounced back to login
-        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tNEWUNAUTH\n", "", 0)       # fresh unauth session
-    ex._ssh = fake_ssh
-
-    ok, msg = ex._tool_login_and_scan(
-        {"url": "http://t/login.php", "username": "admin", "password": "wrong"})
-    assert ok is False
-    assert ex._auth_cookies["PHPSESSID"] == "good"  # the good session was NOT clobbered
-    assert "KEEPING" in msg
+    ex._ssh = _verified_login_ssh(fail=True)
+    ok, msg = ex._tool_login_and_scan({"url":"http://t/login", "username":"admin", "password":"wrong",
+        "verify_url":"http://t/account", "success_marker":"Account identity verified"})
+    assert not ok and ex._auth_cookies["PHPSESSID"] == "good" and "KEEPING" in msg
 
 
 def test_login_and_scan_commits_and_stores_creds_on_success():
-    ex = _auth_executor()  # no existing session
-
-    def fake_ssh(cmd, timeout=300):
-        if "scanner_headers" in cmd and cmd.strip().startswith("cat"):
-            return ("HTTP/1.1 302 Found\r\nLocation: index.php\r\n", "", 0)  # not a login page -> success
-        return ("t\tFALSE\t/\tFALSE\t0\tPHPSESSID\tAUTHED\n", "", 0)
-    ex._ssh = fake_ssh
-
-    ok, msg = ex._tool_login_and_scan(
-        {"url": "http://t/login.php", "username": "admin", "password": "password"})
-    assert ok is True
-    assert ex._auth_cookies["PHPSESSID"] == "AUTHED"
-    assert ex._auth_login.get("username") == "admin"  # creds stored for later re-login
+    ex = _auth_executor()
+    ex._ssh = _verified_login_ssh()
+    ok, msg = ex._tool_login_and_scan({"url":"http://t/login", "username":"admin", "password":"password",
+        "verify_url":"http://t/account", "success_marker":"Account identity verified"})
+    assert ok and ex._auth_cookies["PHPSESSID"] == "AUTHED"
+    assert ex._auth_login["username"] == "admin" and ex._auth_login["verify_url"] == "http://t/account"

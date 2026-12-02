@@ -1,5 +1,8 @@
 # AUTO-SPLIT from the former monolith agentic_pentest.py (behavior-identical).
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
+from agenticscanner.infra.execution_boundary import admitted_operation, guard_registry_call, guard_tool_handlers, io_policy_error, make_transport_permit, reviewed_ssh_command, reviewed_ssh_error
+from agenticscanner.infra.guarded_curl import PolicyBlockedError
+from agenticscanner.infra.ssh_policy import ssh_command_access, ssh_policy_active
 
 
 _ANTI_CSRF_PARAM_MARKERS = (
@@ -38,18 +41,22 @@ def _normalize_url(u: str) -> str:
     except Exception:
         return u
 
+@guard_tool_handlers
 class ToolExecutor:
     """Executes pentesting tools on remote Kali VM via SSH."""
+    _enforce_policy_profiles = True
 
     # Regex matching shell metacharacters that could enable command injection
     _SHELL_METACHARS = re.compile(r'[;|`$&\(\)\{\}\[\]<>]')
     # URL-safe variant: allows & (query param separator) and [] (IPv6 brackets)
     _URL_UNSAFE_METACHARS = re.compile(r'[;|`$\(\)\{\}<>]')
 
-    def __init__(self):
+    def __init__(self, execution_policy=None):
         self._dumped_urls = getattr(self, '_dumped_urls', set())
         self._tested_targets = getattr(self, '_tested_targets', set())
-        self._ensure_ssh()
+        self.execution_policy = execution_policy
+        if execution_policy is None:
+            self._ensure_ssh()
         self._scope_manager: Optional[Any] = None  # Set by engine (ScopeManager)
         self._engine_ref: Optional[Any] = None     # Back-reference to AgenticPentestEngine
         self._oob_server: Optional[Any] = None     # OOBServer for blind vuln detection
@@ -80,13 +87,14 @@ class ToolExecutor:
             self._rate_limiter = None
         # ToolRegistry bridge: fallback for tools not handled by _tool_* methods
         self._tool_registry = None
-        try:
-            from agenticscanner.tools.registry import ToolRegistry
-            self._tool_registry = ToolRegistry()
-            logger.info("[ToolExecutor] ToolRegistry bridge active — %d external tools",
-                        len(self._tool_registry._tool_instances))
-        except Exception as e:
-            logger.debug(f"[ToolExecutor] ToolRegistry not available: {e}")
+        if execution_policy is None and not ssh_policy_active():
+            try:
+                from agenticscanner.tools.registry import ToolRegistry
+                self._tool_registry = ToolRegistry()
+                logger.info("[ToolExecutor] ToolRegistry bridge active — %d external tools",
+                            len(self._tool_registry._tool_instances))
+            except Exception as e:
+                logger.debug(f"[ToolExecutor] ToolRegistry not available: {e}")
 
     def _detect_http2(self, url: str) -> bool:
         """Detect if target supports HTTP/2. Result is cached per session."""
@@ -161,12 +169,16 @@ class ToolExecutor:
 
     def _get_api_tool(self):
         """Lazy-init APISecurityTool (may not be available)."""
+        if getattr(self, "execution_policy", None) is not None:
+            return APISecurityTool(request_guard=make_transport_permit(self)) if APISecurityTool else None
         if self._api_tool is None and APISecurityTool:
             self._api_tool = APISecurityTool()
         return self._api_tool
 
     def _get_auth_tool(self):
         """Lazy-init AuthAttackTool (may not be available)."""
+        if getattr(self, "execution_policy", None) is not None:
+            return AuthAttackTool(request_guard=make_transport_permit(self)) if AuthAttackTool else None
         if self._auth_tool is None and AuthAttackTool:
             self._auth_tool = AuthAttackTool()
         return self._auth_tool
@@ -253,12 +265,15 @@ class ToolExecutor:
         return "'" + arg.replace("'", "'\\''") + "'"
 
     def _ensure_ssh(self):
+        if io_policy_error(self):
+            return
         if not ssh_executor.is_configured:
             ssh_cfg = SSHConfig(
                 enabled=config.ssh.enabled, host=config.ssh.host,
                 port=config.ssh.port, username=config.ssh.username,
                 password=config.ssh.password, key_file=config.ssh.key_file,
                 timeout=config.ssh.timeout,
+                runner_profile=config.ssh.runner_profile,
             )
             ssh_executor.configure(ssh_cfg)
         ssh_executor.connect()
@@ -321,32 +336,39 @@ class ToolExecutor:
     _LOGIN_REDIRECT_RE = re.compile(r"(?i)(?:log[-_]?in|sign[-_]?in|logon|/sso|/auth\b|/account/login)")
 
     def _session_alive(self, url: str) -> Optional[bool]:
-        """Cheap liveness probe for the authenticated session.
-
-        GETs ``url`` with the current cookie jar WITHOUT following redirects. A 3xx whose Location is a
-        login/sign-in page means the session is dead (the server bounced us to login); a 2xx means it is
-        still authenticated. Returns None when it cannot tell (network error / ambiguous) so the caller
-        does NOT disrupt the scan on a false negative."""
-        if not url:
+        """Recheck the declared protected page; generic HTTP 200 is inconclusive."""
+        from agenticscanner.infra.auth_verification import (
+            validate_login_verification, evaluate_login_verification, parse_raw_http_response,
+        )
+        stored = getattr(self, "_auth_login", {}) or {}
+        try:
+            config = validate_login_verification(stored.get("url", ""), stored.get("verify_url", ""),
+                                                stored.get("success_marker", ""), stored.get("role", "user"))
+        except ValueError:
+            config = None
+        target = config["verify_url"] if config else url
+        if not target or self._check_scope({"url": target}):
             return None
-        out, _err, _code = self._curl(
-            url, follow=False, include_response_headers=True, head=False,
-            use_auth=True, use_waf=False, use_stealth=True, timeout=10)
-        if not out:
+        def probe(auth):
+            out, error, code = self._curl(target, follow=False, include_response_headers=True, head=False,
+                use_auth=auth, use_waf=False, use_stealth=True, timeout=10)
+            result = parse_raw_http_response(out or "", exit_code=code, error=error or "")
+            result["url"] = target
+            return result
+        authenticated = probe(True)
+        if authenticated["error"]:
             return None
-        status_m = re.search(r"HTTP/\d(?:\.\d)?\s+(\d{3})", out)
-        if not status_m:
+        if not config:
+            if authenticated["status"] in {401, 403}:
+                return False
+            location = authenticated["headers"].get("location", "")
+            if 300 <= authenticated["status"] < 400 and self._LOGIN_REDIRECT_RE.search(location):
+                return False
             return None
-        status = int(status_m.group(1))
-        if 300 <= status < 400:
-            loc_m = re.search(r"(?im)^location:\s*(.+)$", out)
-            loc = (loc_m.group(1).strip() if loc_m else "")
-            if loc and self._LOGIN_REDIRECT_RE.search(loc):
-                return False          # bounced to login → session dead
-            return None               # some other redirect → inconclusive
-        if 200 <= status < 300:
-            return True
-        return None
+        anonymous = probe(False)
+        proof = evaluate_login_verification(config, anonymous, authenticated)
+        self._last_login_verification = proof
+        return True if proof["verified"] else None if anonymous["error"] else False
 
     def _relogin(self) -> tuple[bool, str]:
         """Re-establish the session using stored credentials (if any). Reuses the robust _tool_login
@@ -376,6 +398,7 @@ class ToolExecutor:
             self._last_authenticated = True
             return ""
         if alive is None:
+            self._last_authenticated = False
             return ""                 # inconclusive — don't disrupt the scan
         # alive is False → the session was bounced to login. Try to re-establish it.
         self._last_authenticated = False
@@ -412,9 +435,25 @@ class ToolExecutor:
                 a["url"] = f"{url}?{pname}={_up.quote(str(pval), safe='')}"
         return a
 
+    def approve_execution(self, tool_name: str, args: dict) -> None:
+        """Operator-only API: approve one call after normalizing its arguments."""
+        policy = getattr(self, "execution_policy", None)
+        if policy is None:
+            raise ValueError("An execution policy must be installed before approving calls")
+        policy.approve(tool_name, self._normalize_args(tool_name, args))
+
     def execute(self, tool_name: str, args: dict) -> tuple[bool, str]:
+        policy = getattr(self, "execution_policy", None)
+        if policy is None and ssh_policy_active():
+            return False, "BLOCKED by execution policy: policy_required"
         try:
             args = self._normalize_args(tool_name, args)
+            if policy is not None:
+                from agenticscanner.infra.operator_approval import admit_with_operator
+                decision = admit_with_operator(self, tool_name, args)
+                if not decision.allowed:
+                    logger.info("[Policy] denied tool=%s reason=%s", tool_name, decision.reason)
+                    return False, f"BLOCKED by execution policy: {decision.reason}"
             # C10: Scope enforcement
             scope_err = self._check_scope(args)
             if scope_err:
@@ -439,26 +478,34 @@ class ToolExecutor:
             handler = getattr(self, f"_tool_{tool_name}", None)
             if handler is None:
                 # Fallback: try ToolRegistry for external tools (tools/ directory)
-                result = self._execute_via_registry(tool_name, args)
+                with admitted_operation(self, tool_name, args):
+                    result = self._execute_via_registry(tool_name, args)
                 if result is not None:
                     return result
                 return False, f"Unknown tool: {tool_name}"
             # Session guard: before a heavy exploit tool, make sure the auth session is still alive
             # (and re-login if it died) so sqlmap/etc. test the AUTHENTICATED app instead of a login
             # redirect. No-op on unauthenticated scans; throttled so it costs at most one probe / 30s.
-            sess_note = ""
-            if tool_name in self._HEAVY_AUTH_TOOLS and self._auth_cookies:
-                try:
-                    sess_note = self._ensure_session(args.get("url") or args.get("target") or "")
-                except Exception as _se:
-                    logger.debug("[session guard] %s: %s", tool_name, _se)
-            success, output = handler(args)
+            with admitted_operation(self, tool_name, args):
+                sess_note = ""
+                if tool_name in self._HEAVY_AUTH_TOOLS and self._auth_cookies:
+                    try:
+                        sess_note = self._ensure_session(args.get("url") or args.get("target") or "")
+                    except Exception as _se:
+                        logger.debug("[session guard] %s: %s", tool_name, _se)
+                success, output = handler(args)
             # Strip ANSI escape codes from output to save tokens
             output = re.sub(r'\x1b\[[0-9;]*m', '', output)
             if sess_note:
                 output = sess_note + output
             return success, output
+        except PolicyBlockedError as exc:
+            logger.info("[Policy] tool=%s reason=%s", tool_name, exc.reason)
+            return False, str(exc)
         except Exception as e:
+            if policy is not None:
+                logger.error("[tool:%s] Guarded execution failed (%s)", tool_name, type(e).__name__)
+                return False, f"Guarded tool error: {type(e).__name__}"
             # LOCALISED failure: log the tool, its args, and the FULL traceback (with file:line) so a
             # crash is findable instead of a bare "Tool error: <msg>". The exact crash site is also
             # returned to the caller/AI so the observation itself says WHERE it broke.
@@ -470,8 +517,11 @@ class ToolExecutor:
                          tool_name, type(e).__name__, e, str(args)[:200], tb)
             return False, f"Error in tool '{tool_name}': {type(e).__name__}: {e}" + (f"  [{loc}]" if loc else "")
 
+    @guard_registry_call
     def _execute_via_registry(self, tool_name: str, args: dict) -> Optional[tuple[bool, str]]:
         """Bridge to ToolRegistry: execute tools from tools/ directory as fallback."""
+        if getattr(self, "execution_policy", None) is not None or ssh_policy_active():
+            raise PolicyBlockedError("registry_plugin_unreviewed")
         if not self._tool_registry:
             return None
         # Check if tool exists in registry
@@ -497,12 +547,20 @@ class ToolExecutor:
             success = result.success if hasattr(result, 'success') else bool(result)
             output = re.sub(r'\x1b\[[0-9;]*m', '', output)
             return success, self._truncate(output)
+        except PolicyBlockedError:
+            raise
         except Exception as e:
             logger.error("[ToolRegistry] %s executing %s: %s | args=%s", type(e).__name__, tool_name, e, str(args)[:200], exc_info=True)
             return False, f"Registry tool error in '{tool_name}': {type(e).__name__}: {e}"
 
     def _ssh(self, cmd: str, timeout: int = 300) -> tuple[str, str, int]:
         """Execute SSH command with circuit breaker, rate limiting and retry logic."""
+        policy_error = io_policy_error(self)
+        if policy_error:
+            raise PolicyBlockedError(policy_error)
+        policy_error = reviewed_ssh_error(self, cmd)
+        if policy_error:
+            raise PolicyBlockedError(policy_error)
         # FAST-FAIL: a startup probe already found the Kali VM unreachable → return immediately so
         # SSH-dependent tools don't each burn ~30s of connect retries (which stalled whole scans for
         # minutes when the VM was down). web_audit-local + the local-HTTP exploitation fallback carry on.
@@ -525,8 +583,14 @@ class ToolExecutor:
         last_err = ""
         try:
             for attempt in range(3):
+                policy_error = io_policy_error(self)
+                if policy_error:
+                    raise PolicyBlockedError(policy_error)
                 try:
-                    out, err, code = ssh_executor.execute(cmd, timeout=timeout)
+                    with ssh_command_access(make_transport_permit(self), cmd, timeout=timeout):
+                        out, err, code = ssh_executor.execute(cmd, timeout=timeout)
+                    if getattr(self, "execution_policy", None) is not None and code != 0:
+                        raise PolicyBlockedError("guarded_ssh_transport_failed")
                     if self._cb_registry:
                         self._cb_registry.get("ssh").record_success()
                     if self._rate_limiter and target_host:
@@ -539,7 +603,14 @@ class ToolExecutor:
                         else:
                             self._rate_limiter.report_success(target_host)
                     return out, err, code
+                except PolicyBlockedError:
+                    raise
                 except Exception as e:
+                    if getattr(self, "execution_policy", None) is not None:
+                        # The remote command may already have made its request.
+                        # Replaying it would escape the reserved attempt budget.
+                        logger.warning("[SSH] Guarded command failed (%s); not retried", type(e).__name__)
+                        raise PolicyBlockedError("guarded_ssh_transport_failed") from None
                     last_err = str(e)
                     logger.warning(f"[SSH] Attempt {attempt+1}/3 failed: {e}")
                     if self._cb_registry:
@@ -550,7 +621,8 @@ class ToolExecutor:
                         _t.sleep(2 ** (attempt + 1))
                         # Try reconnecting
                         try:
-                            ssh_executor.connect()
+                            if not io_policy_error(self):
+                                ssh_executor.connect()
                         except Exception:
                             pass
             return "", f"SSH failed after 3 attempts: {last_err}", 1
@@ -605,6 +677,9 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
+        if getattr(self, "execution_policy", None) is not None:
+            out, err, code = self._curl(url, timeout=30)
+            return code == 0, self._truncate(out or err)
         auth = self._get_cookie_flag() + self._get_auth_header_flags()
         out, err, code = self._ssh(f"curl -s -i -L{auth} {self._sanitize_shell_arg(url)}", timeout=30)
         return True, self._truncate(out or err)
@@ -624,10 +699,9 @@ class ToolExecutor:
             for _field, _tok in self._captcha_tokens.items():
                 if _field not in data:
                     data = (data + "&" if data else "") + f"{_field}={_tok}"
-        auth = self._get_cookie_flag() + self._get_auth_header_flags()
-        out, err, code = self._ssh(
-            f"curl -s -i -X POST -H 'Content-Type: {ct}'{auth} -d {self._sanitize_shell_arg(data)} {self._sanitize_shell_arg(url)}", timeout=30)
-        return True, self._truncate(out or err)
+        out, err, code = self._curl(url, method="POST", data=data,
+                                    headers={"Content-Type": ct}, timeout=30)
+        return code == 0, self._truncate(out or err)
 
     # -- A.2: Authenticated scanning --
 
@@ -736,9 +810,7 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        h2 = self._get_http2_flag(url)
-        auth = self._get_cookie_flag() + self._get_auth_header_flags()   # reach the AUTHENTICATED page
-        out, err, code = self._ssh(f"curl -s -L{auth}{h2} --max-filesize 200000 {self._sanitize_shell_arg(url)}", timeout=30)
+        out, err, code = self._curl(url, include_response_headers=False, timeout=30)
         raw = out or err
         # Extract important HTML comments from FULL output before truncation
         # (comments near bottom of page may contain flags/hints beyond truncation limit)
@@ -753,7 +825,7 @@ class ToolExecutor:
         result = self._truncate(raw)
         if important_comments:
             result += "\n[IMPORTANT HTML COMMENTS from full source]:\n" + "\n".join(important_comments)
-        return True, result
+        return code == 0, result
 
     def _schema_sample(self, schema, defs: dict, depth: int = 0):
         """Build a minimal SCHEMA-VALID example value for an OpenAPI/Swagger schema — resolves $ref,
@@ -1185,12 +1257,11 @@ class ToolExecutor:
 
             variants = {"base": val, "quote": val + "'",
                         "true": val + " AND 1=1", "false": val + " AND 1=2"}
-            _auth = self._get_cookie_flag() + self._get_auth_header_flags()   # authenticated SQLi probe
             body = {}
             for name, v in variants.items():
-                out, _e, _c = self._ssh(
-                    f"curl -s -m 8 -A 'Mozilla/5.0'{_auth} {self._sanitize_shell_arg(build(v))} | head -c 20000",
-                    timeout=15)
+                out, _e, _c = self._curl(build(v), include_response_headers=False, timeout=8)
+                if _c != 0:
+                    return "error", "SQLi probe transport failed"
                 body[name] = out or ""
             SQL_ERR = re.compile(
                 r"SQL syntax|mysql_fetch|valid MySQL result|ORA-\d{4,}|ODBC .*Driver|OLE DB|"
@@ -1270,7 +1341,10 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""), require_params=True)
         if not url:
             return False, "ERROR: Invalid URL or missing ?param=value. Use sqlmap_forms instead."
-        if self._already_tested("sqlmap_url", url, args.get("param", "")):
+        requested_param = args.get("param", "")
+        if requested_param and requested_param not in parse_qs(urlparse(url).query):
+            return False, "ERROR: requested parameter is not present in the URL"
+        if not args.get("_force_confirm") and self._already_tested("sqlmap_url", url, args.get("param", "")):
             return True, ("[*] sqlmap_url SKIPPED — this endpoint/param was already sqlmap-tested this "
                           "session. sqlmap is heavy (minutes/run); re-running wastes the scan. Move to a "
                           "DIFFERENT endpoint/param, or use the fast native sqli_test for a quick re-check.")
@@ -1289,11 +1363,15 @@ class ToolExecutor:
         # level-1 pass, and focus sqlmap on the proven param + technique so it doesn't give up at
         # default settings (the "not injectable" miss seen on testasp showforum/showthread).
         _hint = self._sqlmap_confirmed_hint(url)
+        if requested_param and _hint and _hint.get("param") != requested_param:
+            _hint = None
         # If the proven param isn't in this URL, ADD it so sqlmap actually tests the confirmed param
         # instead of skipping ("...parameters are not present within the given request data").
         if _hint and _hint.get("absent") and _hint.get("param") and re.match(r"^[\w.\[\]-]{1,64}$", _hint["param"]):
             url = f"{url}{'&' if '?' in url else '?'}{_hint['param']}=1"
         _conf_flags = self._sqlmap_confirmed_flags(_hint)
+        if requested_param and not _hint:
+            _conf_flags = f"-p {self._sanitize_shell_arg(requested_param)}"
         if _hint:
             eff_level, eff_risk, eff_timeout = max(level, 4), max(risk, 2), 300
         elif probe_verdict == "clean":
@@ -1354,40 +1432,67 @@ class ToolExecutor:
             return False, "ERROR: Invalid URL"
         table = args.get("table", "")
         db = args.get("db", "")
+        query_params = set(parse_qs(urlparse(url).query))
+        requested_param = args.get("param", "")
+        if requested_param and requested_param not in query_params:
+            return False, "ERROR: requested parameter is not present in the URL"
+        hint = self._sqlmap_confirmed_hint(url)
+        if hint and (hint.get("absent") or hint.get("param") not in query_params or
+                     (requested_param and hint.get("param") != requested_param)):
+            hint = None
+        if not requested_param and hint:
+            requested_param = hint["param"]
+        if not requested_param:
+            if len(query_params) != 1:
+                return False, "ERROR: sqlmap_dump needs one confirmed query parameter; specify param for multi-parameter URLs"
+            requested_param = next(iter(query_params))
         # HARD dedup guard: each sqlmap_dump internally fires up to ~6 sqlmap runs, each up to
         # 300s. Enforce one dump per URL/param-set/db/table in code (the LLM ignores the prompt).
         try:
             _p = urlparse(url)
             _pnames = ",".join(sorted(k for k in parse_qs(_p.query))) if _p.query else ""
-            dump_key = f"{_p.scheme}://{_p.netloc}{_p.path}?{_pnames}|db={db}|t={table}"
+            dump_key = f"{_p.scheme}://{_p.netloc}{_p.path}?{_pnames}|p={requested_param}|db={db}|t={table}"
         except Exception:
-            dump_key = f"{url}|db={db}|t={table}"
+            dump_key = f"{url}|p={requested_param}|db={db}|t={table}"
         if dump_key in self._dumped_urls:
             return True, (f"[*] sqlmap_dump SKIPPED — this URL/param-set was already dumped this "
                           f"session ({url}). Re-dumping wastes ~minutes for no new data; use the "
                           f"earlier dump output, or target a DIFFERENT db/table/URL.")
+        confirmed_params = getattr(self, "_confirmed_sqlmap_params", set())
+        confirmation_key = (urlparse(url).scheme, urlparse(url).netloc,
+                            urlparse(url).path, requested_param)
+        confirmation_output = ""
+        if not hint and confirmation_key not in confirmed_params:
+            confirmed, confirmation_output = self._tool_sqlmap_url(
+                {"url": url, "param": requested_param, "_force_confirm": True})
+            if not confirmed:
+                return False, ("sqlmap_dump blocked: SQL injection was not confirmed for "
+                               f"parameter {requested_param}. {confirmation_output}")
+            confirmed_params.add(confirmation_key)
+            self._confirmed_sqlmap_params = confirmed_params
         self._dumped_urls.add(dump_key)
         # If web_audit already CONFIRMED the SQLi here, feed sqlmap the proven param/technique + a
         # higher level so the --dbs step can actually FIND the injection (at default level/risk it
         # said "not injectable" on a param we had verified, e.g. testasp showforum.asp?id).
-        _hint = self._sqlmap_confirmed_hint(url)
-        if _hint and _hint.get("absent") and _hint.get("param") and re.match(r"^[\w.\[\]-]{1,64}$", _hint["param"]):
-            url = f"{url}{'&' if '?' in url else '?'}{_hint['param']}=1"
+        _hint = hint
         _cf = self._sqlmap_confirmed_flags(_hint)
+        if not _hint:
+            _cf = f"-p {self._sanitize_shell_arg(requested_param)}"
         _lvl = "--level=5 --risk=3 " if _hint else ""
         # Phase 1: List databases
         out_dbs, err_dbs, _ = self._ssh(
             f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} {_cf} {_lvl}--batch --random-agent --dbs --timeout=15 2>/dev/null",
             timeout=int(os.getenv("SQLMAP_DBS_TIMEOUT_S", "240")))   # 120s wasn't enough to FIND the injection at level 5
-        result = (out_dbs or err_dbs or "")
+        result = (f"--- SQLMAP CONFIRMATION ({requested_param}) ---\n{confirmation_output}\n"
+                  if confirmation_output else "") + (out_dbs or err_dbs or "")
         # Phase 2: If table specified, dump it; otherwise try to find users/credentials
         if table and db:
             out_dump, err_dump, _ = self._ssh(
-                f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --batch --random-agent -D {self._sanitize_shell_arg(db)} -T {self._sanitize_shell_arg(table)} --dump --timeout=15 2>/dev/null", timeout=300)
+                f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} {_cf} --batch --random-agent -D {self._sanitize_shell_arg(db)} -T {self._sanitize_shell_arg(table)} --dump --timeout=15 2>/dev/null", timeout=300)
             result += "\n--- TABLE DUMP ---\n" + (out_dump or err_dump or "")
         elif db:
             out_tables, err_tables, _ = self._ssh(
-                f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --batch --random-agent -D {self._sanitize_shell_arg(db)} --tables --timeout=15 2>/dev/null", timeout=120)
+                f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} {_cf} --batch --random-agent -D {self._sanitize_shell_arg(db)} --tables --timeout=15 2>/dev/null", timeout=120)
             result += "\n--- TABLES ---\n" + (out_tables or err_tables or "")
         else:
             # #11: auto-discover using the REAL databases sqlmap just enumerated (not a
@@ -1405,12 +1510,12 @@ class ToolExecutor:
             if not dbs:
                 # No user DBs parsed — fall back to whatever the app is currently using.
                 out_cur, _e, _c = self._ssh(
-                    f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --batch --random-agent --current-db --timeout=15 2>/dev/null", timeout=90)
+                    f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} {_cf} --batch --random-agent --current-db --timeout=15 2>/dev/null", timeout=90)
                 result += "\n--- CURRENT DB ---\n" + (out_cur or "")
                 dbs = re.findall(r"current database:\s*'?([A-Za-z0-9_$]+)'?", out_cur or "", re.IGNORECASE)
             for cand in dbs[:3]:  # bound the work to the first few real databases
                 out_tables, err_tables, _ = self._ssh(
-                    f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --batch --random-agent -D {self._sanitize_shell_arg(cand)} --tables --timeout=15 2>/dev/null", timeout=120)
+                    f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} {_cf} --batch --random-agent -D {self._sanitize_shell_arg(cand)} --tables --timeout=15 2>/dev/null", timeout=120)
                 tables_result = out_tables or err_tables or ""
                 result += f"\n--- TABLES in {cand} ---\n" + tables_result
                 # Prefer a credentials-bearing table; else the first listed table (prove impact).
@@ -1423,7 +1528,7 @@ class ToolExecutor:
                 if target_table:
                     out_creds, err_creds, _ = self._ssh(
                         f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --batch --random-agent -D {self._sanitize_shell_arg(cand)} "
-                        f"-T {self._sanitize_shell_arg(target_table)} --dump --timeout=15 2>/dev/null", timeout=300)
+                        f"-T {self._sanitize_shell_arg(target_table)} {_cf} --dump --timeout=15 2>/dev/null", timeout=300)
                     result += f"\n--- DUMP {cand}.{target_table} ---\n" + (out_creds or err_creds or "")
                     break
         return True, self._truncate(result)
@@ -1552,23 +1657,38 @@ class ToolExecutor:
         try:
             import asyncio
             import concurrent.futures
-            scanner = ModernWebScanner(headless=True)
+            scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
+            async def scan_and_close():
+                try:
+                    return await scanner.scan_page(url)
+                finally:
+                    await scanner.close()
             # Python 3.10+ deprecates asyncio.get_event_loop() outside async context.
             # Use asyncio.get_running_loop() to detect an already-running loop instead.
             try:
                 asyncio.get_running_loop()
+            except RuntimeError:
+                running = False
+            else:
+                running = True
+            if running:
                 # A loop is running (e.g. we are inside an async framework).
                 # Offload to a fresh thread so asyncio.run() can create its own loop.
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    result = pool.submit(asyncio.run, scanner.scan_page(url)).result()
-            except RuntimeError:
+                    result = pool.submit(asyncio.run, scan_and_close()).result()
+            else:
                 # No running loop — safe to call asyncio.run() directly.
-                result = asyncio.run(scanner.scan_page(url))
+                result = asyncio.run(scan_and_close())
 
             # RENDER-CRAWL -> WEB_AUDIT: queue discovered XHR/API endpoints, SPA routes and rendered
             # forms so the deterministic auditor actively tests the JS-only attack surface.
+            if result.get("error"):
+                return False, self._truncate(f"Browser scan incomplete: {result['error']}")
             self._ingest_browser_requests(result)
             output = []
+            if result.get("policy_denials"):
+                reasons = ", ".join(sorted(set(result["policy_denials"])))
+                output.append(f"Policy-limited coverage: {reasons}")
             if result.get("title"):
                 output.append(f"Title: {result['title']}")
             if result.get("frameworks"):
@@ -1621,20 +1741,33 @@ class ToolExecutor:
             return False, "Browser automation not available."
         try:
             import asyncio
-            scanner = ModernWebScanner(headless=True)
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
+            scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
+            async def crawl_and_close():
+                try:
+                    return await scanner.crawl_spa(url, max_pages=max_pages)
+                finally:
+                    await scanner.close()
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                running = False
+            else:
+                running = True
+            if running:
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor() as pool:
-                    result = pool.submit(lambda: asyncio.run(scanner.crawl_spa(url, max_pages=max_pages))).result()
+                    result = pool.submit(asyncio.run, crawl_and_close()).result()
             else:
-                result = asyncio.run(scanner.crawl_spa(url, max_pages=max_pages))
+                result = asyncio.run(crawl_and_close())
 
             # RENDER-CRAWL -> WEB_AUDIT: queue crawled SPA routes + captured XHR/API calls for testing.
             self._ingest_browser_requests(result)
             # crawl_spa returns 'unique_endpoints' (the old code read 'urls' and always got []).
             urls = result if isinstance(result, list) else (result.get("unique_endpoints") or result.get("urls", []))
             output = f"[*] Browser crawl found {len(urls)} URLs:\n"
+            if isinstance(result, dict) and result.get("policy_denials"):
+                reasons = ", ".join(sorted(set(result["policy_denials"])))
+                output += f"Policy-limited coverage: {reasons}\n"
             for u in urls[:50]:
                 output += f"  {u}\n"
             return True, self._truncate(output)
@@ -1679,22 +1812,18 @@ class ToolExecutor:
 
     async def _check_dom_xss_canary(self, url: str, canary: str) -> bool:
         """Check if canary appears in browser console after navigating to URL."""
+        scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
         try:
-            from playwright.async_api import async_playwright
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=True)
-                page = await browser.new_page()
-                console_logs = []
-                page.on("console", lambda msg: console_logs.append(msg.text))
-                try:
-                    await page.goto(url, wait_until="networkidle", timeout=30000)
-                    await page.wait_for_timeout(2000)
-                except Exception:
-                    pass
-                await browser.close()
-                return any(canary in log for log in console_logs)
+            result = await scanner.check_dom_xss_canary(url, canary)
+            if getattr(self, "execution_policy", None) is not None and scanner.policy_denials:
+                raise RuntimeError("Policy-limited DOM XSS coverage: " + ", ".join(sorted(set(scanner.policy_denials))))
+            return result
         except Exception:
+            if getattr(self, "execution_policy", None) is not None:
+                raise
             return False
+        finally:
+            await scanner.close()
 
     # -- Research --
     def _tool_searchsploit(self, args: dict) -> tuple[bool, str]:
@@ -1709,8 +1838,11 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        out, err, code = self._ssh(f"curl -s -I {self._sanitize_shell_arg(url)}", timeout=20)
+        out, err, code = self._curl(url, head=True, timeout=20)
+        if code != 0:
+            return False, self._truncate(err or "Header request failed")
         headers = (out or err).lower()
+        import re as _re
         issues = []
         # Check all security-relevant headers
         checks = {
@@ -1728,7 +1860,6 @@ class ToolExecutor:
                 issues.append(f"[!] {desc}")
         # Check for dangerous headers
         if "server:" in headers:
-            import re as _re
             srv = _re.search(r"server:\s*(.+)", headers)
             if srv:
                 issues.append(f"[INFO] Server version disclosed: {srv.group(1).strip()}")
@@ -2754,7 +2885,6 @@ class ToolExecutor:
             return False, "ERROR: Invalid URL"
         try:
             from agenticscanner.tools.js_analyzer import JSAnalyzerTool
-            import requests as _rq
         except Exception as e:
             return False, f"js analyzer unavailable: {e}"
         try:
@@ -2762,10 +2892,20 @@ class ToolExecutor:
         except Exception:
             _jb = None
         jsa = JSAnalyzerTool()
-        sess = _rq.Session()
+        if getattr(self, "execution_policy", None) is not None:
+            from agenticscanner.infra.guarded_http import GuardedSession
+            headers = dict(self._auth_headers)
+            if self._auth_cookies:
+                headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
+            sess = GuardedSession(make_transport_permit(self), headers=headers)
+        else:
+            import requests as _rq
+            sess = _rq.Session()
         sess.headers["User-Agent"] = "Mozilla/5.0 (AgenticScanner js_analyze)"
         try:
             page = sess.get(url, timeout=15, verify=False).text
+        except PolicyBlockedError:
+            raise
         except Exception as e:
             return False, f"[js] page fetch failed: {e}"
         try:
@@ -2776,6 +2916,8 @@ class ToolExecutor:
         for ju in js_urls[:12]:
             try:
                 content = sess.get(ju, timeout=15, verify=False).text
+            except PolicyBlockedError:
+                raise
             except Exception:
                 continue
             fn = ju.split("/")[-1][:40]
@@ -2805,7 +2947,8 @@ class ToolExecutor:
                         pmsg.append(f"postMessage handler without origin validation in {fn}")
                 sm = jsa._check_source_map(ju, content)
                 if isinstance(sm, dict) and (sm.get("exposed") or sm.get("has_source_map") or sm.get("url")):
-                    smaps.append(sm.get("url") or (ju + ".map"))
+                    from urllib.parse import urljoin as _map_urljoin
+                    smaps.append(_map_urljoin(ju, sm.get("url") or (ju + ".map")))
             except Exception as _ae:
                 logger.debug(f"[js] analyze {fn} failed: {_ae}")
         # SOURCE-MAP RECONSTRUCTION: a live .map usually embeds the ORIGINAL de-minified source in
@@ -2814,7 +2957,10 @@ class ToolExecutor:
         recovered_srcs = 0
         for smurl in list(dict.fromkeys(smaps))[:6]:
             try:
-                mp = sess.get(smurl, timeout=15, verify=False).json()
+                import urllib.parse as _source_url
+                mp = sess.get(_source_url.urljoin(url, smurl), timeout=15, verify=False).json()
+            except PolicyBlockedError:
+                raise
             except Exception:
                 continue
             srcs = mp.get("sourcesContent") or []
@@ -2964,76 +3110,12 @@ class ToolExecutor:
 
     # -- Login and capture session --
     def _tool_login_and_scan(self, args: dict) -> tuple[bool, str]:
-        """Login to target and capture session for authenticated scanning."""
-        login_url = self._validate_url(args.get("url", ""))
-        if not login_url:
-            return False, "ERROR: Invalid URL"
-        username = args.get("username", "")
-        password = args.get("password", "")
-        # Reject obvious placeholder credentials (but allow if they appear in findings/dump)
-        placeholders = {"dumped_username", "dumped_password", "placeholder", "example",
-                       "username", "passwd"}
-        if username.lower() in placeholders and password.lower() in placeholders:
-            return False, (
-                f"REJECTED: Credentials '{username}'/'{password}' look like placeholders. "
-                f"To use login_and_scan, first run sqlmap_dump to extract REAL credentials "
-                f"from the database, then use those actual credentials."
-            )
-        username_field = args.get("username_field", "username")
-        password_field = args.get("password_field", "password")
-        
-        # Per-scan unique jar/header files so concurrent scans don't clobber each other on Kali.
-        _cj = f"/tmp/scanner_cookies_{self._tmp_tag}.txt"
-        _hj = f"/tmp/scanner_headers_{self._tmp_tag}.txt"
-        out, err, code = self._ssh(
-            f"curl -s -c {_cj} -L -X POST {self._sanitize_shell_arg(login_url)} "
-            f"-d {self._sanitize_shell_arg(f'{username_field}={username}&{password_field}={password}')} "
-            f"-D {_hj} 2>/dev/null && "
-            f"cat {_cj} 2>/dev/null",
-            timeout=30)
-        
-        resp = out or err or ""
-        # Parse cookies into a LOCAL dict first — never commit them to the shared jar until we know the
-        # login actually succeeded, so a failed login (which still issues a fresh UNAUTHENTICATED
-        # session cookie) can't clobber a good session. This is the cookie-clobber bug the DVWA bench
-        # surfaced: an authed scan silently dropped to an unauth session and sqlmap then missed the vuln.
-        captured = self._load_cookie_jar(resp)
-        # Did it work? Fail if the response says so, or if the server bounced us back to the login page.
-        hdr, _h, _c = self._ssh(f"cat {_hj} 2>/dev/null", timeout=10)
-        redirected_to_login = any(
-            self._LOGIN_REDIRECT_RE.search(m)
-            for m in re.findall(r"(?im)^location:\s*(.+)$", hdr or ""))
-        failed = bool(re.search(
-            r"(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)",
-            resp))
-        ok = bool(captured) and not failed and not redirected_to_login
-        had_session = bool(self._auth_cookies)
-
-        if not ok:
-            # Do NOT overwrite a known-good session with an unverified one.
-            if had_session:
-                return False, (
-                    f"Login at {login_url} did not verify "
-                    f"({'redirect->login' if redirected_to_login else 'failure/no cookies'}); "
-                    f"KEEPING the existing authenticated session ({had_session and len(self._auth_cookies)} "
-                    f"cookie(s)) instead of clobbering it.")
-            return False, (f"Login attempted at {login_url} but no valid session was captured "
-                           f"(login likely failed). Check credentials / field names.")
-
-        # Success: commit cookies and remember the creds so the session can be auto-refreshed later.
-        self._auth_cookies.update(captured)
-        self._last_authenticated = True
-        self._auth_login = {"url": login_url, "username": username, "password": password,
-                            "user_field": username_field, "pass_field": password_field}
-        # M12: Propagate auth to engine
-        if hasattr(self, '_engine_ref') and self._engine_ref:
-            self._engine_ref._auth_cookies.update(self._auth_cookies)
-            self._engine_ref._auth_headers.update(self._auth_headers)
-
-        result = (f"Login succeeded at {login_url}\nCookies captured: {len(captured)}\n"
-                  f"Cookie names: {', '.join(captured.keys())}\n"
-                  f"Session authenticated. Subsequent requests will include these cookies.")
-        return True, result
+        """Use the same protected-page proof as login; never infer auth from cookies."""
+        forwarded = dict(args)
+        forwarded.setdefault("user_field", args.get("username_field", "username"))
+        forwarded.setdefault("pass_field", args.get("password_field", "password"))
+        forwarded.setdefault("recrawl", "false")
+        return self._tool_login(forwarded)
 
     # ── API Security Tool Handlers (Phase C) ──
 
@@ -3944,8 +4026,30 @@ class ToolExecutor:
         always shell-escaped. Returns ``(stdout, stderr, exit_code)`` like
         :meth:`_ssh`.
         """
+        from agenticscanner.infra.execution_boundary import record_transport_failure
+        def blocked(reason):
+            record_transport_failure(self, reason)
+            raise PolicyBlockedError(reason)
+
         if not url:
             return "", "ERROR: empty URL", 1
+        policy_error = io_policy_error(self, url)
+        if policy_error:
+            blocked(policy_error)
+        if getattr(self, "execution_policy", None) is not None:
+            if extra or post_pipe:
+                blocked("unreviewed_curl_options")
+            if self.execution_policy.mode == "observe" and (data is not None or (method or "GET").upper() not in {"GET", "HEAD"}):
+                blocked("observation_mode")
+            request_method = method or ("POST" if data is not None else "HEAD" if head else "GET")
+            permit = make_transport_permit(self)
+            if permit is None:
+                blocked("policy_changed")
+            request_error = permit.check(url, request_method)
+            if request_error:
+                blocked(request_error)
+            use_http2 = False  # Avoid a separate, unbudgeted HTTP/2 detection probe.
+            follow = False  # Return redirects to the caller; never follow unchecked destinations.
         cmd = "curl"
         if silent:
             cmd += " -s"
@@ -3975,7 +4079,24 @@ class ToolExecutor:
         cmd += f" {self._sanitize_shell_arg(url)}"
         if post_pipe:
             cmd += f" {post_pipe}"
-        result = self._ssh(cmd, timeout=timeout)
+        if getattr(self, "execution_policy", None) is not None:
+            import shlex
+            from agenticscanner.infra.guarded_curl import prepare_curl
+            try:
+                # Validate the complete command, including helper-generated flags,
+                # then reserve exactly one request before reaching the SSH adapter.
+                cmd = shlex.join(prepare_curl(shlex.split(cmd), permit, timeout=timeout))
+            except PolicyBlockedError as error:
+                blocked(error.reason)
+            except ValueError:
+                blocked("invalid_curl_arguments")
+        try:
+            with reviewed_ssh_command(self, cmd):
+                result = self._ssh(cmd, timeout=timeout)
+        except PolicyBlockedError as error:
+            blocked(error.reason)
+        if getattr(self, "execution_policy", None) is not None and result[2] != 0:
+            blocked("guarded_http_transport_failed")
         # Feed the RAW response (headers included) to the WAF detector so header-only
         # fingerprints (cf-ray, x-iinfo, server: cloudflare) are caught deterministically
         # — the engine's body-only analysis missed Cloudflare entirely on ginandjuice.
@@ -4223,7 +4344,7 @@ class ToolExecutor:
             if pf:
                 return [], f"render-crawl skipped ({pf})"
         except Exception:
-            pass
+            return [], "render-crawl skipped (preflight failed)"
         try:
             import asyncio
             import concurrent.futures
@@ -4232,20 +4353,22 @@ class ToolExecutor:
             # surface). When authenticated, crawl deeper so the app's menu → vuln endpoints are reached.
             _ck = dict(self._auth_cookies or {})
             _hd = dict(self._auth_headers or {})
-            scanner = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+            scanner = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None), request_guard=make_transport_permit(self))
             _max = max(max_pages, 18) if _ck else max_pages
 
             async def _go():
-                page = await scanner.scan_page(url)
-                spa = {}
                 try:
-                    spa = await scanner.crawl_spa(url, max_pages=_max)
-                except Exception:
+                    page = await scanner.scan_page(url)
                     spa = {}
-                # raw intercepted XHR/fetch (with post bodies) accumulate on the scanner across BOTH
-                # scan_page and crawl_spa — the categorized result dicts drop the body, so grab these.
-                raw = list(getattr(scanner, "api_calls", []) or [])
-                return page, spa, raw
+                    try:
+                        spa = await scanner.crawl_spa(url, max_pages=_max)
+                    except Exception:
+                        spa = {}
+                    # Capture request bodies before closing the browser resources.
+                    raw = list(getattr(scanner, "api_calls", []) or [])
+                    return page, spa, raw
+                finally:
+                    await scanner.close()
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 page, spa, raw = pool.submit(asyncio.run, _go()).result(timeout=timeout_s)
@@ -4265,30 +4388,28 @@ class ToolExecutor:
         eng = getattr(self, "_engine_ref", None)
         if not eng or not hasattr(eng, "kb"):
             return 0
+        if self._browser_preflight(base):
+            return 0
         try:
             import asyncio, concurrent.futures
             _ck = dict(self._auth_cookies or {})
             _hd = dict(self._auth_headers or {})
-            sc = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None))
+            sc = ModernWebScanner(headless=True, cookies=(_ck or None), extra_headers=(_hd or None), request_guard=make_transport_permit(self))
 
             async def _go():
                 try:
-                    await sc.scan_page(base)
-                except Exception:
-                    pass
-                spa = {}
-                try:
-                    spa = await sc.crawl_spa(base, max_pages=max_pages)
-                except Exception:
+                    try:
+                        await sc.scan_page(base)
+                    except Exception:
+                        pass
                     spa = {}
-                try:
-                    if sc._browser:
-                        await sc._browser.close()
-                    if sc._playwright:
-                        await sc._playwright.stop()
-                except Exception:
-                    pass
-                return spa
+                    try:
+                        spa = await sc.crawl_spa(base, max_pages=max_pages)
+                    except Exception:
+                        spa = {}
+                    return spa
+                finally:
+                    await sc.close()
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 spa = pool.submit(asyncio.run, _go()).result(timeout=150)
@@ -4346,6 +4467,13 @@ class ToolExecutor:
         """Return an actionable message if the browser (local Playwright) cannot be
         used for ``url``, else None. Routes the agent to the Kali-based curl tools
         instead of letting a browser tool fail silently."""
+        if getattr(self, "execution_policy", None) is not None:
+            # Let the guarded browser make the first budgeted request. A separate
+            # reachability probe adds no coverage and could otherwise escape routing.
+            error = io_policy_error(self, url)
+            return f"BLOCKED by execution policy: {error}" if error else None
+        if ssh_policy_active():
+            return "BLOCKED by execution policy: unadmitted_operation"
         if self._local_can_reach(url):
             return None
         out, _, _ = self._curl(url, head=True, timeout=8)
@@ -4367,16 +4495,40 @@ class ToolExecutor:
         return empty pages. A 4xx/5xx is still 'reachable' — we only care that an
         HTTP response comes back at all.
         """
+        guarded = getattr(self, "execution_policy", None) is not None
+        if guarded:
+            if io_policy_error(self, url):
+                return False
+            permit = make_transport_permit(self)
+            if permit is None or permit.admit(url, "HEAD"):
+                return False
+        elif ssh_policy_active():
+            return False
+        response = None
         try:
             import urllib.request as _r, urllib.error as _e
-            req = _r.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            req = _r.Request(url, headers={"User-Agent": "Mozilla/5.0"},
+                             method="HEAD" if guarded else "GET")
+            if guarded:
+                class NoRedirect(_r.HTTPRedirectHandler):
+                    def redirect_request(self, req, fp, code, msg, headers, newurl):
+                        return None
+
+                opener = _r.build_opener(_r.ProxyHandler({}), NoRedirect())
+                open_request = opener.open
+            else:
+                open_request = _r.urlopen
             try:
-                _r.urlopen(req, timeout=timeout)
+                response = open_request(req, timeout=timeout)
                 return True
-            except _e.HTTPError:
+            except _e.HTTPError as error:
+                response = error
                 return True  # got an HTTP status → reachable
         except Exception:
             return False
+        finally:
+            if response is not None:
+                response.close()
 
     def _fetch_identity(self, url: str, cookie_str: str = "") -> tuple:
         """Fetch ``url`` AS a specific identity (explicit Cookie, no shared jar) and
@@ -5686,6 +5838,15 @@ class ToolExecutor:
         from agenticscanner.scanners.web_audit import run_web_audit_sync
         import random
 
+        policy = getattr(self, "execution_policy", None)
+        if policy is None and ssh_policy_active():
+            raise PolicyBlockedError("web_audit_transport_unadmitted")
+        permit = make_transport_permit(self)
+        if policy is not None and permit is None:
+            raise PolicyBlockedError("policy_changed")
+        if permit is not None and os.getenv("WEB_AUDIT_PROXY", ""):
+            raise PolicyBlockedError("web_audit_proxy_unreviewed")
+
         def _bool_arg(value, default):
             if isinstance(value, bool):
                 return value
@@ -5720,7 +5881,7 @@ class ToolExecutor:
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
         oob = None
-        if self._oob_server:
+        if self._oob_server and permit is None:
             try:
                 active = self._oob_server.is_active() if callable(getattr(self._oob_server, "is_active", None)) \
                     else bool(getattr(self._oob_server, "is_active", False))
@@ -5835,16 +5996,29 @@ class ToolExecutor:
         crawl = _bool_arg(args.get("crawl", True), True)
         time_checks = _bool_arg(args.get("time_checks", True), True)
         try:
+            guarded_options = {"request_guard": permit} if permit is not None else {}
             result = run_web_audit_sync(
                 url, oob=oob, proxy=proxy, max_pages=max_pages,
                 headers=headers, time_checks=time_checks, crawl=crawl,
-                extra_requests=forwarded)
+                extra_requests=forwarded, **guarded_options)
         except Exception as e:
+            if permit is not None:
+                logger.warning("[web_audit] Guarded audit failed (%s)", type(e).__name__)
+                return False, "web_audit error: guarded_audit_failed"
             return False, f"web_audit error: {type(e).__name__}: {e}"
+        if result.get("coverage"):
+            from copy import deepcopy
+            from hashlib import sha256
+            if not hasattr(self, "_web_audit_coverage"):
+                self._web_audit_coverage = []
+            self._web_audit_coverage.append({"seed_id": sha256(url.encode()).hexdigest()[:20],
+                                             "coverage": deepcopy(result["coverage"])})
         if result.get("error"):
+            if permit is not None and not result["error"].startswith("PolicyBlockedError: BLOCKED by execution policy: "):
+                return False, "web_audit error: guarded_audit_failed"
             return False, f"web_audit error: {result['error']}"
 
-        if pool and forwarded_keys:
+        if pool and forwarded_keys and not result.get("incomplete"):
             remaining = []
             for request in pool:
                 validated = _validated_request(request)
@@ -5875,7 +6049,9 @@ class ToolExecutor:
         if discovered:
             lines.append("\nDiscovered URLs (sample):")
             lines.extend(f"  {u}" for u in discovered[:25])
-        return True, self._truncate("\n".join(lines), 9000)
+        if result.get("incomplete"):
+            lines.insert(0, "INCOMPLETE: some configured work failed, was blocked or remained unattempted; findings are retained.")
+        return not result.get("incomplete", False), self._truncate("\n".join(lines), 9000)
 
     _CRAWL_AVOID = ("logout", "signout", "sign-out", "log-out", "delete", "destroy", "/api/logout")
 
@@ -6035,92 +6211,83 @@ class ToolExecutor:
         return True, "[*] No dangerous file upload confirmed (uploads rejected and no shell executed)."
 
     def _tool_login(self, args: dict) -> tuple[bool, str]:
-        """A.2: Automated authentication — GET the login page, extract a CSRF/anti-forgery
-        token if present, POST the credentials, capture the session cookie into the shared
-        auth jar; from then on ALL requests are authenticated. Unlocks vulns behind login."""
-        url = self._validate_url(args.get("url", ""))
-        if not url:
-            return False, "ERROR: Invalid login URL"
-        username = str(args.get("username", "test"))
-        password = str(args.get("password", "test"))
-        user_field = re.sub(r'[^A-Za-z0-9_\-\[\]]', '', str(args.get("user_field", "username")))[:40] or "username"
-        pass_field = re.sub(r'[^A-Za-z0-9_\-\[\]]', '', str(args.get("pass_field", "password")))[:40] or "password"
-        extra = str(args.get("extra_data", ""))
-        _sid = re.sub(r'[^A-Za-z0-9_]', '', str(getattr(self, 'session_id', 'scan')))[:40] or 'scan'
-        jar = f"/tmp/scanner_auth_{_sid}.txt"
-
-        # 1) GET the login page (persist cookies to the jar) and read it for a CSRF token.
-        page, _, _ = self._ssh(f"curl -s -c {jar} -b {jar} {self._sanitize_shell_arg(url)}", timeout=20)
-        csrf_field, csrf_val = self._extract_csrf(page or "")
-
-        # 2) Build the POST body from the WHOLE login form, not just user/pass/token. Many apps gate
-        # login on the submit button being present (e.g. DVWA checks isset($_POST['Login'])): omit it
-        # and the server silently ignores the POST → the session stays UNauthenticated while the login
-        # still "looks" ok. So submit every field of the login <form> (submit buttons + hidden fields),
-        # with the credentials + CSRF token overriding the matching names. General companion-field fix.
-        import urllib.parse as _up
-        fields: dict = {}
-        _fm = re.search(r'<form\b[^>]*>(.*?)</form>', page or "", re.I | re.S)
-        _scope = _fm.group(1) if _fm else (page or "")
-        for _im in re.finditer(r'<(?:input|button)\b([^>]*)>', _scope, re.I):
-            _a = _im.group(1)
-            _nm = re.search(r'\bname=["\']([^"\']+)["\']', _a, re.I)
-            if not _nm:
-                continue
-            _vl = re.search(r'\bvalue=["\']([^"\']*)["\']', _a, re.I)
-            fields[_nm.group(1)] = _vl.group(1) if _vl else ""
-        # credentials + token take precedence over the scraped placeholder values
-        fields[user_field] = username
-        fields[pass_field] = password
-        if csrf_field and csrf_val:
-            fields[csrf_field] = csrf_val
-        parts = [f"{_up.quote(k)}={_up.quote(str(v))}" for k, v in fields.items()]
-        if extra:
-            parts.append(extra)
-        data = "&".join(parts)
-
-        # 3) POST the login (send + persist cookies), following redirects.
-        out, err, code = self._ssh(
-            f"curl -s -i -L -b {jar} -c {jar} -X POST "
+        """Commit a new session only after anonymous/authenticated protected-page proof."""
+        self._last_login_verification = {"verified": False, "status": "unverified", "reason": "verification_required", "role": "unverified"}
+        from agenticscanner.infra.auth_verification import (
+            validate_login_verification, evaluate_login_verification,
+            parse_raw_http_response, build_login_fields,
+        )
+        from urllib.parse import urlencode
+        from uuid import uuid4
+        try:
+            config = validate_login_verification(args.get("url", ""), args.get("verify_url", ""),
+                                                args.get("success_marker", ""), args.get("role", "user"))
+        except ValueError:
+            return False, "Login unverified: valid same-origin verify_url and success_marker are required; existing session is unchanged."
+        self._last_login_verification.update(reason="login_attempt_incomplete", role=config["role"])
+        for target in (config["login_url"], config["verify_url"]):
+            if not self._validate_url(target):
+                return False, "Login unverified: invalid verification target."
+            if self._check_scope({"url": target}):
+                return False, "Login unverified: verification target is outside scope."
+        user_field, pass_field = str(args.get("user_field", "username")), str(args.get("pass_field", "password"))
+        username, password = str(args.get("username", "")), str(args.get("password", ""))
+        jar = "/tmp/scanner_auth_" + uuid4().hex + ".txt"
+        def fetch(target, cookie_args=""):
+            output, error, code = self._ssh(
+                f"curl -q -s -i --max-redirs 0 --max-time 20 {cookie_args} {self._sanitize_shell_arg(target)}", timeout=25)
+            response = parse_raw_http_response(output or "", exit_code=code, error=error or "")
+            response["url"] = target
+            return response
+        anonymous = fetch(config["verify_url"])
+        page = fetch(config["login_url"], f"-c {jar} -b {jar}")
+        if page["error"] or not 200 <= page["status"] < 300:
+            return False, "Login unverified: login form unavailable; existing session unchanged."
+        try:
+            fields = build_login_fields(page["body"], user_field, pass_field, username, password,
+                                        str(args.get("extra_data", "")))
+        except ValueError:
+            return False, "Login unverified: ambiguous or invalid login form; existing session unchanged."
+        output, error, code = self._ssh(
+            f"curl -q -s -i --max-redirs 0 --max-time 20 -b {jar} -c {jar} -X POST "
             f"-H 'Content-Type: application/x-www-form-urlencoded' "
-            f"-d {self._sanitize_shell_arg(data)} {self._sanitize_shell_arg(url)}", timeout=30)
-
-        # 4) Load session cookies from the jar into the shared auth jar used by every request.
-        jar_txt, _, _ = self._ssh(f"cat {jar} 2>/dev/null", timeout=10)
-        loaded = self._load_cookie_jar(jar_txt or "")
-        body = (out or "") + (err or "")
-        failed = bool(re.search(r'(?i)(login failed|invalid (password|credential|user)|incorrect password|authentication failed)', body))
-        # Don't over-report success: if the response (after following redirects) STILL serves a
-        # password field, the login did not take — the server re-rendered the login form. Treat that
-        # as failure so the session guard / caller knows the session is not authenticated.
-        if not failed and re.search(r'type=["\']password["\']', body, re.I):
-            failed = True
-        if loaded and not failed:
-            self._auth_cookies.update(loaded)
-            self._last_authenticated = True
-            # Remember creds so the session guard can transparently re-login if it later expires.
-            self._auth_login = {"url": url, "username": username, "password": password,
-                                "user_field": user_field, "pass_field": pass_field,
-                                "extra_data": extra}
-            msg = (f"Logged in to {url} as '{username}'. Session cookies captured: {list(loaded.keys())}. "
-                   f"ALL subsequent requests are now AUTHENTICATED.")
-            if csrf_field:
-                msg += f" (CSRF token '{csrf_field}' handled.)"
-            # Auto-map the authenticated surface right now so the exploitation phase
-            # has post-login params/forms in the KB without waiting for the LLM to
-            # think of re-crawling (most real vulns are behind this login).
-            recrawl = str(args.get("recrawl", "true")).lower() not in ("false", "0", "no")
-            if recrawl:
-                msg += self._post_auth_recrawl()
-            return True, msg
-        return False, (f"Login POST sent to {url} but no valid session was captured. "
-                       f"Try different user_field/pass_field names or credentials. "
-                       f"Response head: {self._truncate(body, 300)}")
+            f"-d {self._sanitize_shell_arg(urlencode(fields))} {self._sanitize_shell_arg(config['login_url'])}", timeout=25)
+        posted = parse_raw_http_response(output or "", exit_code=code, error=error or "")
+        if posted["error"] or not 200 <= posted["status"] < 400:
+            return False, "Login unverified: login submission failed; existing session unchanged."
+        authenticated = fetch(config["verify_url"], f"-b {jar} -c {jar}")
+        proof = evaluate_login_verification(config, anonymous, authenticated)
+        self._last_login_verification = proof
+        if not proof["verified"]:
+            return False, "Login unverified: " + proof["reason"] + "; KEEPING existing session unchanged."
+        jar_text, jar_error, jar_code = self._ssh(f"cat {jar}", timeout=10)
+        loaded = self._load_cookie_jar(jar_text or "") if jar_code == 0 and not jar_error else {}
+        if not loaded:
+            return False, "Login unverified: verified session cookies could not be imported; existing session unchanged."
+        # Replace rather than merge: a previous admin session must not contaminate a user identity.
+        self._auth_cookies = dict(loaded)
+        self._auth_headers = {key: value for key, value in self._auth_headers.items()
+                              if key.lower() not in {"cookie", "authorization"}}
+        self._last_authenticated = True
+        self._auth_login = {"url": config["login_url"], "username": username, "password": password,
+                            "user_field": user_field, "pass_field": pass_field,
+                            "extra_data": str(args.get("extra_data", "")),
+                            "verify_url": config["verify_url"], "success_marker": config["success_marker"], "role": config["role"]}
+        if getattr(self, "_engine_ref", None):
+            self._engine_ref._auth_cookies = dict(self._auth_cookies)
+            self._engine_ref._auth_headers = dict(self._auth_headers)
+        message = "Authenticated session verified against protected page for role " + config["role"] + "."
+        if str(args.get("recrawl", "true")).lower() not in {"false", "0", "no"}:
+            message += self._post_auth_recrawl()
+        return True, message
 
     def _tool_set_auth(self, args: dict) -> tuple[bool, str]:
         """Set authentication cookies/headers for authenticated scanning."""
         cookies_str = args.get("cookies", "")
         headers_str = args.get("headers", "")
+        if cookies_str or headers_str:
+            self._last_authenticated = False
+            self._auth_login = {}
         
         if cookies_str:
             for cookie in cookies_str.split(";"):

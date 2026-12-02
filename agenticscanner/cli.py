@@ -21,14 +21,14 @@ Commands:
   burp       - Burp Suite integration
 
 Usage:
-  agenticscanner hunt targets.txt --name vodafone-bounty
-  agenticscanner hunt "*.vodafone.com" "*.vodacom.co.za" --concurrent 3
-  agenticscanner scan http://target.com --iterations 50 --rag
+  agenticscanner hunt targets.txt --name vodafone-bounty --legacy
+  agenticscanner hunt "*.vodafone.com" "*.vodacom.co.za" --concurrent 3 --legacy
+  agenticscanner scan http://target.com --iterations 50 --rag --legacy
   agenticscanner resume
   agenticscanner sessions
   agenticscanner ai
-  agenticscanner scope "*.example.com"
-  agenticscanner zap http://target.com
+  agenticscanner scope "*.example.com" --legacy
+  agenticscanner zap http://target.com --legacy
 """
 import asyncio
 import json
@@ -36,8 +36,10 @@ import os
 import signal
 import sys
 import logging
+import hashlib
 from pathlib import Path
 from typing import Optional
+from agenticscanner.infra.session_policy import own_cli_resources, track_cli_resource
 
 # #17: never crash on emoji (⚠, ✓, …) hitting a legacy Windows console (cp1254). Keep the
 # console encoding but substitute unencodable chars instead of raising UnicodeEncodeError.
@@ -114,8 +116,8 @@ def setup_logging(level: str = "INFO"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-def _ensure_ssh():
-    """Ensure SSH connection to Kali VM."""
+def _ensure_ssh(*, connect: bool = True):
+    """Configure the selected SSH runner; optionally establish the connection."""
     from agenticscanner.tools.ssh_executor import ssh_executor, SSHConfig
     from agenticscanner.config import config
     
@@ -125,9 +127,92 @@ def _ensure_ssh():
             port=config.ssh.port, username=config.ssh.username,
             password=config.ssh.password, key_file=config.ssh.key_file,
             timeout=config.ssh.timeout,
+            runner_profile=config.ssh.runner_profile,
         )
         ssh_executor.configure(ssh_cfg)
-    ssh_executor.connect()
+    if connect:
+        ssh_executor.connect()
+
+
+def _operator_terminal_available():
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _require_legacy_cli(legacy, command):
+    if not legacy:
+        console.print(f"[red]{command} has no protected execution profile. Use policy-enabled scan or explicitly select --legacy.[/red]")
+        raise typer.Exit(1)
+
+
+def _require_scan_policy(legacy, mode):
+    if legacy and mode:
+        raise ValueError("--legacy cannot be combined with --policy-mode")
+    if not legacy and not mode:
+        raise ValueError("Scans require --policy-mode and explicit budgets; --legacy selects unprotected compatibility behavior")
+
+
+def _require_resume_policy(legacy, loaded):
+    if legacy and loaded.execution_policy is not None:
+        raise ValueError("--legacy cannot discard a saved execution policy")
+    if not legacy and loaded.execution_policy is None:
+        raise ValueError("A legacy session requires explicit --legacy; start a policy-enabled scan for protected execution")
+
+
+def _check_policy_result(result):
+    if result.get("execution_policy", {}).get("status") == "incomplete":
+        console.print("[yellow]Scan incomplete: one or more profile actions were blocked or failed. See execution_policy in the report.[/yellow]")
+        raise typer.Exit(2)
+
+
+def _attach_cli_approval(engine):
+    executor = getattr(engine, "executor", None)
+    policy = getattr(executor, "execution_policy", None)
+    if policy is None or policy.mode != "approved":
+        return
+    if not _operator_terminal_available():
+        engine.close_session()
+        raise ValueError("Approved mode requires an interactive terminal")
+    from rich.text import Text
+    from agenticscanner.infra.operator_approval import ApprovalPrompt
+    executor._operator_approval = ApprovalPrompt(
+        render=lambda text: console.print(Panel(Text(text), title="Approve one action")),
+        ask=lambda: Prompt.ask("Allow this action? (y / n / stop)", choices=["y", "n", "stop"], default="n"),
+        stop=engine._control.stop,
+    )
+
+
+def _scan_execution_policy(target, scope, mode, tools, max_calls, max_requests,
+                           duration, window_start, window_end):
+    from agenticscanner.infra.execution_policy import ExecutionPolicy, PolicyMode
+
+    values = (tools, max_calls, max_requests, duration, window_start, window_end)
+    if not mode:
+        if any(value not in ("", None) for value in values):
+            raise ValueError("Policy options require --policy-mode")
+        return None
+    if mode not in ("observe", "bounded", "approved"):
+        raise ValueError("CLI policy mode must be observe, bounded or approved")
+    if not tools or any(value is None for value in (max_calls, max_requests, duration, window_start, window_end)):
+        raise ValueError("Policy requires tools, both budgets, duration and both test-window timestamps")
+    tool_names = [name.strip() for name in tools.split(",")]
+    if not all(tool_names):
+        raise ValueError("Policy tool list contains an empty name")
+    extra = [item.strip() for item in scope.split(",") if item.strip()]
+    targets = [target, *(item for item in extra if not item.startswith("!"))]
+    excludes = [item[1:] for item in extra if item.startswith("!")]
+    policy = ExecutionPolicy(targets=tuple(targets), excludes=tuple(excludes),
+                             allowed_tools=frozenset(tool_names), mode=PolicyMode(mode),
+                             max_calls=max_calls, max_requests=max_requests,
+                             duration_seconds=duration, window_start=window_start, window_end=window_end)
+    error = policy.continuation_error(target)
+    if error:
+        raise ValueError(f"Policy cannot start: {error}")
+    if mode == "approved" and not _operator_terminal_available():
+        raise ValueError("Approved mode requires an interactive terminal")
+    return policy
 
 
 def _startup_health_check(verbose: bool = False):
@@ -195,6 +280,7 @@ def hunt(
     iterations: int = typer.Option(30, "--iterations", "-i", help="Max iterations per target"),
     output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Multi-target bug bounty scan.
@@ -202,11 +288,12 @@ def hunt(
     Supports: domains, wildcards (*.example.com), URLs, IPs, CIDR, target files.
     
     Examples:\n
-      agenticscanner hunt targets.txt\n
-      agenticscanner hunt "*.vodafone.com" --name vodafone --concurrent 3\n
-      agenticscanner hunt http://target1.com http://target2.com -i 50\n
-      agenticscanner hunt 10.0.0.0/24 --iterations 20
+      agenticscanner hunt targets.txt --legacy\n
+      agenticscanner hunt "*.vodafone.com" --name vodafone --concurrent 3 --legacy\n
+      agenticscanner hunt http://target1.com http://target2.com -i 50 --legacy\n
+      agenticscanner hunt 10.0.0.0/24 --iterations 20 --legacy
     """
+    _require_legacy_cli(legacy, "hunt")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -283,6 +370,7 @@ def hunt(
 # ═══════════════════════════════════════════════════════════════
 
 @app.command()
+@own_cli_resources
 def scan(
     target: str = typer.Argument(..., help="Target URL, domain, or IP"),
     iterations: int = typer.Option(50, "--iterations", "-i", help="Max iterations"),
@@ -298,10 +386,21 @@ def scan(
     login_pass: str = typer.Option("", "--login-pass", help="Password for --login-url"),
     login_user_field: str = typer.Option("username", "--login-user-field", help="Login form username field name"),
     login_pass_field: str = typer.Option("password", "--login-pass-field", help="Login form password field name"),
+    login_verify_url: str = typer.Option("", "--login-verify-url", help="Same-origin protected page used to verify login"),
+    login_success_marker: str = typer.Option("", "--login-success-marker", help="Literal identity signal present only after login"),
+    login_role: str = typer.Option("user", "--login-role", help="Declared identity label for verified login"),
     scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
+    policy_mode: str = typer.Option("", "--policy-mode", help="Experimental policy: observe, bounded or approved (not a sandbox)"),
+    policy_tools: str = typer.Option("", "--policy-tools", help="Explicit comma-separated policy tool allowlist"),
+    policy_max_calls: Optional[int] = typer.Option(None, "--policy-max-calls", help="Maximum admitted tool calls"),
+    policy_max_requests: Optional[int] = typer.Option(None, "--policy-max-requests", help="Maximum integrated HTTP attempts"),
+    policy_duration: Optional[float] = typer.Option(None, "--policy-duration", help="Maximum duration in seconds"),
+    policy_start: Optional[float] = typer.Option(None, "--policy-start", help="Test window start (UTC Unix timestamp)"),
+    policy_end: Optional[float] = typer.Option(None, "--policy-end", help="Test window end, exclusive (UTC Unix timestamp)"),
     language: str = typer.Option("", "--language", "--lang", help="Report language: tr, en, de, fr, es, ja, zh"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip authorization confirmation"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip initial authorization confirmation, not action approvals"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Single target agentic pentest v7. AI decides everything autonomously.
@@ -310,13 +409,13 @@ def scan(
     CVSS/CWE scoring, compliance mapping, authenticated scanning.
     
     Examples:\n
-      agenticscanner scan http://target.com\n
-      agenticscanner scan http://target.com --provider ollama\n
-      agenticscanner scan http://target.com --cookies "PHPSESSID=abc123"\n
-      agenticscanner scan http://target.com --auth-header "Authorization: Bearer eyJ..."\n
-      agenticscanner scan http://target.com --scope "*.target.com,api.target.com"\n
-      agenticscanner scan 10.0.0.1 --iterations 100 -p gemini --rag\n
-      agenticscanner scan example.com -o ./my-reports --session myscan1
+      agenticscanner scan http://target.com --legacy\n
+      agenticscanner scan http://target.com --provider ollama --legacy\n
+      agenticscanner scan http://target.com --cookies "PHPSESSID=abc123" --legacy\n
+      agenticscanner scan http://target.com --auth-header "Authorization: Bearer eyJ..." --legacy\n
+      agenticscanner scan http://target.com --scope "*.target.com,api.target.com" --legacy\n
+      agenticscanner scan 10.0.0.1 --iterations 100 -p gemini --rag --legacy\n
+      agenticscanner scan example.com -o ./my-reports --session myscan1 --legacy
     """
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
@@ -337,7 +436,7 @@ def scan(
         f"[bold]AI Provider:[/bold] {ai_label}\n"
         f"[bold]Profile:[/bold] {profile or 'default'}\n"
         f"[bold]Iterations:[/bold] {iterations}\n"
-        f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag else 'Disabled'}\n"
+        f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag and not policy_mode else 'Disabled'}\n"
         f"[bold]Auth Cookies:[/bold] {'Set' if cookies else 'None'}\n"
         f"[bold]Auth Header:[/bold] {'Set' if auth_header else 'None'}\n"
         f"[bold]Extra Scope:[/bold] {scope or 'Auto'}\n"
@@ -354,65 +453,34 @@ def scan(
     if not target.startswith("http"):
         target = f"http://{target}"
 
-    # Prevent concurrent scans against the same target
-    from urllib.parse import urlparse
-    lock_name = urlparse(target).hostname or target
-    lock_file = Path(f"./sessions/.scan_lock_{lock_name}")
-    lock_file.parent.mkdir(parents=True, exist_ok=True)
-
-    # Atomic lock check using OS-level file locking (no TOCTOU race)
-    _lock_fd = None
     try:
-        _lock_fd = open(lock_file, "a+")
-        import msvcrt
-        _lock_fd.seek(0)
-        try:
-            msvcrt.locking(_lock_fd.fileno(), msvcrt.LK_NBLCK, max(1, _lock_fd.seek(0, 2) or 1))
-            _lock_fd.seek(0)
-        except (OSError, IOError):
-            # Lock held by another process — read existing lock data
-            _lock_fd.seek(0)
-            try:
-                lock_data = json.loads(_lock_fd.read())
-                pid = lock_data.get("pid", 0)
-                console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid}, session: {lock_data.get('session_id', '?')})[/bold red]")
-            except (json.JSONDecodeError, ValueError):
-                console.print(f"[bold red]Another scan for {lock_name} is already running[/bold red]")
-            _lock_fd.close()
-            raise typer.Exit(1)
-    except ImportError:
-        # Fallback for non-Windows: try fcntl, then simple file check
-        try:
-            import fcntl
-            _lock_fd = open(lock_file, "a+")
-            try:
-                fcntl.flock(_lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except (OSError, IOError):
-                _lock_fd.seek(0)
-                try:
-                    lock_data = json.loads(_lock_fd.read())
-                    pid = lock_data.get("pid", 0)
-                    console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid})[/bold red]")
-                except (json.JSONDecodeError, ValueError):
-                    console.print(f"[bold red]Another scan for {lock_name} is already running[/bold red]")
-                _lock_fd.close()
-                raise typer.Exit(1)
-        except ImportError:
-            # Last resort: psutil-based check (original approach)
-            if lock_file.exists():
-                try:
-                    lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
-                    pid = lock_data.get("pid", 0)
-                    import psutil
-                    if psutil.pid_exists(pid):
-                        console.print(f"[bold red]Another scan for {lock_name} is already running (PID {pid})[/bold red]")
-                        raise typer.Exit(1)
-                    else:
-                        lock_file.unlink()
-                except (json.JSONDecodeError, ImportError):
-                    lock_file.unlink()
+        _require_scan_policy(legacy, policy_mode)
+        if login_url:
+            from agenticscanner.infra.auth_verification import validate_login_verification
+            validate_login_verification(login_url, login_verify_url, login_success_marker, login_role)
+        execution_policy = _scan_execution_policy(
+            target, scope, policy_mode, policy_tools, policy_max_calls, policy_max_requests,
+            policy_duration, policy_start, policy_end)
+    except ValueError as error:
+        console.print(f"[red]Invalid execution policy: {escape(str(error))}[/red]")
+        raise typer.Exit(1)
+    if execution_policy is not None:
+        console.print("[yellow]Experimental policy: not all network paths are contained; this is not a sandbox.[/yellow]")
 
-    _ensure_ssh()
+    # Keep a persistent OS lock inode until every startup/run/cleanup path exits.
+    from urllib.parse import urlparse
+    from agenticscanner.intel.memory import SessionManager
+    from agenticscanner.infra.session_journal import SessionJournal
+    lock_name = urlparse(target).hostname or target
+    lock_id = "target_" + hashlib.sha256(lock_name.encode("utf-8")).hexdigest()
+    try:
+        target_lock = SessionJournal(SessionManager(), lock_id)
+    except RuntimeError as error:
+        console.print(f"[red]Cannot acquire target lock: {escape(str(error))}[/red]")
+        raise typer.Exit(1)
+    track_cli_resource(target_lock.close)
+
+    _ensure_ssh(connect=execution_policy is None)
 
     # ── Scan Profiles ──
     SCAN_PROFILES = {
@@ -458,7 +526,10 @@ def scan(
         ai=ai_instance,
         enable_rag=rag,
         session_id=session_id if session_id else None,
+        execution_policy=execution_policy,
     )
+    track_cli_resource(getattr(engine, "close_session", None))
+    _attach_cli_approval(engine)
 
     # Apply profile settings to engine
     if profile:
@@ -481,14 +552,21 @@ def scan(
             engine.executor._auth_headers[k.strip()] = v.strip()
             console.print(f"[cyan]Auth header set: {k.strip()}[/cyan]")
 
+    # Extra scope augments the primary target and must be installed before login.
+    if scope and engine._scope:
+        extra = [s.strip() for s in scope.split(",") if s.strip()]
+        engine._scope.load_from_args([*engine._scope.scope.includes, *extra])
+        console.print(f"[cyan]Extra scope: {', '.join(extra)}[/cyan]")
+
     # Credential login: establish the session AND store creds so the session guard can transparently
     # RE-LOGIN if the app expires/drops the session mid-scan (the --cookies-only path cannot — a stale
     # cookie just dies). CSRF-aware via the executor's _tool_login.
     if login_url and login_user:
         try:
-            ok, msg = engine.executor._tool_login({
+            ok, msg = engine.executor.execute("login", {
                 "url": login_url, "username": login_user, "password": login_pass,
                 "user_field": login_user_field, "pass_field": login_pass_field,
+                "verify_url": login_verify_url, "success_marker": login_success_marker, "role": login_role,
                 # recrawl=true: map the AUTHENTICATED surface right after login so the post-login
                 # vuln endpoints (the app's menu → e.g. /vulnerabilities/*) enter the KB and the
                 # coverage planner (ORCH-4) actually has them as targets. Without this the planner
@@ -501,43 +579,18 @@ def scan(
         except Exception as e:
             console.print(f"[yellow]Login step error: {e}[/yellow]")
 
-    # C10: Extra scope targets
-    if scope and engine._scope:
-        extra = [s.strip() for s in scope.split(",") if s.strip()]
-        engine._scope.load_from_args(extra)
-        console.print(f"[cyan]Extra scope: {', '.join(extra)}[/cyan]")
-
     try:
-        # Write scan lock data (using fd if available for atomic write)
-        lock_data_str = json.dumps({
-            "pid": os.getpid(),
-            "target": target,
-            "session_id": engine.session_id,
-            "started_at": __import__("datetime").datetime.now().isoformat(),
-        })
-        if _lock_fd and not _lock_fd.closed:
-            _lock_fd.seek(0)
-            _lock_fd.truncate()
-            _lock_fd.write(lock_data_str)
-            _lock_fd.flush()
-        else:
-            lock_file.write_text(lock_data_str, encoding="utf-8")
         result = asyncio.run(engine.run())
+        _check_policy_result(result)
         findings = result.get("findings", [])
         console.print(f"\n[bold green]Scan complete: {len(findings)} findings[/bold green]")
     except KeyboardInterrupt:
         console.print("\n[yellow]Scan interrupted. Session saved.[/yellow]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]Scan failed: {e}[/red]")
         raise typer.Exit(1)
-    finally:
-        # Always clean up lock file and release lock
-        try:
-            if _lock_fd and not _lock_fd.closed:
-                _lock_fd.close()
-            lock_file.unlink(missing_ok=True)
-        except Exception:
-            pass
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -545,11 +598,13 @@ def scan(
 # ═══════════════════════════════════════════════════════════════
 
 @app.command()
+@own_cli_resources
 def resume(
     session_id: str = typer.Argument("", help="Session ID to resume (leave empty for latest)"),
     iterations: int = typer.Option(50, "--iterations", "-i", help="Max additional iterations"),
     output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    legacy: bool = typer.Option(False, "--legacy", help="Resume an unprotected compatibility session"),
 ):
     """
     Resume an interrupted scan session.
@@ -583,7 +638,7 @@ def resume(
             console.print(f"[red]Session not found: {session_id}[/red]")
             raise typer.Exit(1)
 
-        _ensure_ssh()
+        _require_resume_policy(legacy, loaded)
 
         from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
         engine = AgenticPentestEngine(
@@ -593,15 +648,20 @@ def resume(
             session_id=session_id,
             resume=True,
         )
+        track_cli_resource(getattr(engine, "close_session", None))
+        _attach_cli_approval(engine)
 
         try:
             result = asyncio.run(engine.run())
+            _check_policy_result(result)
             findings = result.get("findings", [])
             console.print(f"\n[bold green]Resume complete: {len(findings)} findings[/bold green]")
         except KeyboardInterrupt:
             console.print("\n[yellow]Scan interrupted. Session saved.[/yellow]")
     except ImportError:
         console.print("[red]Session system not available (missing core/memory.py)[/red]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]Resume failed: {e}[/red]")
         raise typer.Exit(1)
@@ -1107,6 +1167,7 @@ def bounty(
     token: str = typer.Option("", "--token", help="API token (overrides env var)"),
     username: str = typer.Option("", "--username", "-u", help="HackerOne username (overrides H1_USERNAME env var)"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Bug bounty platform integration: HackerOne & BugCrowd.
@@ -1115,11 +1176,13 @@ def bounty(
 
     Examples:\n
       agenticscanner bounty -p hackerone --list\n
-      agenticscanner bounty -p hackerone --program paypal -i 50\n
-      agenticscanner bounty -p bugcrowd --program tesla -i 100 --concurrent 3\n
-      agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high\n
-      agenticscanner bounty -p hackerone --program paypal --no-resolve-scope
+      agenticscanner bounty -p hackerone --program paypal -i 50 --legacy\n
+      agenticscanner bounty -p bugcrowd --program tesla -i 100 --concurrent 3 --legacy\n
+      agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run --severity critical,high --legacy\n
+      agenticscanner bounty -p hackerone --program paypal --no-resolve-scope --legacy
     """
+    if not list_programs:
+        _require_legacy_cli(legacy, "bounty")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1609,15 +1672,17 @@ def scope(
     targets: list[str] = typer.Argument(..., help="Targets to resolve (wildcards, domains, files)"),
     output: str = typer.Option("", "--output", "-o", help="Save alive targets to file"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Resolve scope: wildcards -> subdomains -> httpx alive check.
     
     Examples:\n
-      agenticscanner scope "*.vodafone.com"\n
-      agenticscanner scope targets.txt -o alive.txt\n
-      agenticscanner scope "*.example.com" "!staging.example.com"
+      agenticscanner scope "*.vodafone.com" --legacy\n
+      agenticscanner scope targets.txt -o alive.txt --legacy\n
+      agenticscanner scope "*.example.com" "!staging.example.com" --legacy
     """
+    _require_legacy_cli(legacy, "scope")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1679,6 +1744,7 @@ def zap(
     api_key: str = typer.Option("", "--api-key", "-k", help="ZAP API key"),
     ajax: bool = typer.Option(False, "--ajax", help="Include Ajax Spider for JS apps"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Scan with OWASP ZAP (spider + active scan + alerts).
@@ -1686,6 +1752,7 @@ def zap(
     Start ZAP first:\n
       docker run -p 8080:8080 zaproxy/zap-stable zap.sh -daemon -port 8080 -host 0.0.0.0 -config api.key=changeme
     """
+    _require_legacy_cli(legacy, "zap")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1734,12 +1801,14 @@ def burp(
     burp_url: str = typer.Option("http://localhost:1337", "--burp-url", help="Burp API URL"),
     api_key: str = typer.Option("", "--api-key", "-k", help="Burp API key"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
 ):
     """
     Scan with Burp Suite Professional API.
     
     Enable Burp REST API: Settings -> REST API -> Enable (port 1337).
     """
+    _require_legacy_cli(legacy, "burp")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1895,6 +1964,76 @@ def ai_test(
 # STATUS & TOOLS
 # ═══════════════════════════════════════════════════════════════
 
+@app.command(name="runner-preflight")
+def runner_preflight(
+    profile: str = typer.Option("kali", "--profile", help="kali, blackarch or generic-ssh"),
+    observations: Optional[Path] = typer.Option(None, "--observations", exists=True, dir_okay=False,
+                                                help="Saved JSON outputs; no SSH commands are executed"),
+    tools: Optional[str] = typer.Option(None, "--tools", help="Comma-separated preflight tool names"),
+):
+    """Print a read-only command plan or assess saved output, entirely offline."""
+    from agenticscanner.infra.runner_profiles import build_preflight_plan, build_preflight_report, get_runner_profile
+    selected = None if tools is None else [item.strip() for item in tools.split(",")]
+    try:
+        if observations is None:
+            result = {
+                "schema_version": 1, "profile": get_runner_profile(profile).to_dict(),
+                "evidence_kind": "unexecuted_preflight_plan", "lab_verified": False,
+                "checks": [check.to_dict() for check in build_preflight_plan(profile, selected)],
+            }
+        else:
+            if observations.stat().st_size > 2_000_000:
+                raise ValueError("Observation file exceeds 2 MB")
+            def unique_keys(pairs):
+                data = {}
+                for key, value in pairs:
+                    if key in data:
+                        raise ValueError("Duplicate observation JSON key")
+                    data[key] = value
+                return data
+            supplied = json.loads(observations.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+            result = build_preflight_report(profile, supplied, selected)
+    except (OSError, ValueError, RecursionError) as exc:
+        typer.echo(f"Invalid preflight input: {exc}", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+
+
+@app.command(name="evaluate-offline")
+def evaluate_offline(
+    corpus: Path = typer.Argument(..., exists=True, dir_okay=False),
+    observations: Path = typer.Argument(..., exists=True, dir_okay=False),
+):
+    """Score saved synthetic acceptance observations; never start a scan or AI."""
+    from agenticscanner.evaluation import EvaluationError, evaluate_files
+    try:
+        result = evaluate_files(corpus, observations)
+    except (EvaluationError, OSError) as exc:
+        typer.echo(f"Invalid evaluation input: {exc}", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+
+
+@app.command(name="evaluate-local")
+def evaluate_local():
+    """Run native SQLi/XSS detectors against built-in in-memory application fixtures."""
+    from agenticscanner.evaluation.local_runner import run_local_evaluation
+    result = asyncio.run(run_local_evaluation())
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
+@app.command(name="evaluate-auth")
+def evaluate_auth():
+    """Exercise login proof for isolated user/admin fixture identities, without network."""
+    from agenticscanner.evaluation.auth_runner import run_auth_evaluation
+    result = asyncio.run(run_auth_evaluation())
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
 @app.command()
 def status():
     """Show system status - tools, AI providers, SSH, ZAP, Burp."""
@@ -1927,16 +2066,17 @@ def _show_status():
             username=ssh_cfg.username, password=ssh_cfg.password,
             key_file=ssh_cfg.key_file, timeout=ssh_cfg.timeout,
             enabled=ssh_cfg.enabled,
+            runner_profile=ssh_cfg.runner_profile,
         ))
 
-        console.print(f"\n[bold cyan]Kali Linux VM[/bold cyan] ({ssh_cfg.host}:{ssh_cfg.port})")
+        console.print(f"\n[bold cyan]SSH runner ({escape(ssh_cfg.runner_profile)})[/bold cyan] ({escape(ssh_cfg.host)}:{ssh_cfg.port})")
         info = ssh_executor.test_connection()
         if info["connected"]:
             console.print(f"  [green]Connected[/green] as [bold]{info['user']}[/bold]")
             console.print(f"  {info['system_info'][:120]}")
             console.print(f"  [bold]{info['tools_available']}[/bold] / {info['tools_total']} tools")
 
-            kali_table = Table(title="Kali VM Tools")
+            kali_table = Table(title="SSH Runner Tools")
             kali_table.add_column("Tool", style="cyan")
             kali_table.add_column("Status")
             for tname, tavail in info["tools"].items():
@@ -1945,7 +2085,7 @@ def _show_status():
         else:
             console.print(f"  [red]Connection failed[/red] - {info.get('error', '')}")
     else:
-        console.print("\n[dim]SSH not configured (set KALI_SSH_HOST in .env)[/dim]")
+        console.print("\n[dim]SSH not configured (SCANNER_SSH_HOST; legacy KALI_SSH_HOST)[/dim]")
 
     # AI Providers
     ai_status = ai_provider.status()

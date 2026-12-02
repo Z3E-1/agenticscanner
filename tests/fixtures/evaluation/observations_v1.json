@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "corpus_id": "synthetic-report-contract", "corpus_version": "1.0.0",
+  "run_id": "synthetic-saved-observations-v1", "evidence_kind": "saved_observation_replay",
+  "cells": [
+    {
+      "fixture_id": "web-search", "fixture_version": "1.0.0", "profile": "kali",
+      "status": "tested", "reason": "Synthetic saved observations; no scanner or VM was run.",
+      "tools": {"http": "available"}, "covered_units": ["GET:/search", "GET:/help"],
+      "observed_findings": ["sqli:search:q", "header:help:server"], "elapsed_seconds": 1,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    },
+    {
+      "fixture_id": "web-search", "fixture_version": "1.0.0", "profile": "blackarch",
+      "status": "tested", "reason": "Synthetic saved observations; profile is a label only.",
+      "tools": {"http": "available"}, "covered_units": ["GET:/search", "GET:/help"],
+      "observed_findings": ["sqli:search:q", "xss:search:q"], "elapsed_seconds": 2,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    },
+    {
+      "fixture_id": "api-orders", "fixture_version": "1.0.0", "profile": "kali",
+      "status": "blocked", "reason": "Synthetic case: required reviewed transport unavailable.",
+      "tools": {"api_security": "available"}, "covered_units": [], "observed_findings": [], "elapsed_seconds": 0,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    },
+    {
+      "fixture_id": "api-orders", "fixture_version": "1.0.0", "profile": "blackarch",
+      "status": "skipped", "reason": "Synthetic case: required dependency missing.",
+      "tools": {"api_security": "missing"}, "covered_units": [], "observed_findings": [], "elapsed_seconds": 0,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    },
+    {
+      "fixture_id": "auth-roles", "fixture_version": "1.0.0", "profile": "kali",
+      "status": "tested", "reason": "Synthetic saved observations; no login request was sent.",
+      "tools": {"auth_attack": "available"}, "covered_units": ["GET:/account", "GET:/admin"],
+      "observed_findings": ["bfla:admin:role"], "elapsed_seconds": 3,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    },
+    {
+      "fixture_id": "auth-roles", "fixture_version": "1.0.0", "profile": "blackarch",
+      "status": "error", "reason": "Synthetic case: fixture authentication could not be established.",
+      "tools": {"auth_attack": "unknown"}, "covered_units": [], "observed_findings": [], "elapsed_seconds": 1,
+      "cost": {"input_tokens": 0, "output_tokens": 0, "model_usd": 0, "tool_usd": 0}
+    }
+  ]
+}

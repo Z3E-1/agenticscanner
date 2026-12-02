@@ -24,3 +24,13 @@ live_scan_analysis.md
 .pytest-tmp/
 pytest-of-*/
 .claude/worktrees/
+
+# Local development/bootstrap artifacts (not product sources)
+.test-venv/
+pip-build-env-*/
+pip-build-tracker-*/
+.codex-agenticscanner.tar.gz
+.codex-ssh-askpass.cmd
+codex_pytest_bootstrap.py
+scripts/_codex_*.py
+new_templates.txt

@@ -91,7 +91,7 @@ logger = logging.getLogger("agenticscanner.agents.agentic_pentest")
 AVAILABLE_TOOLS = """
 TOOLS:
 RECON: nmap_scan{"target":"host","args":"-sV -sC -T4","ipv6":false} | whatweb{"target":"URL"} | curl_get{"url":"URL"} | curl_post{"url":"URL","data":"a=1"} | wafw00f{"target":"URL"} | ssl_test{"target":"URL"} | dns_recon{"target":"domain"} | cloud_enum{"target":"URL"} | js_analyze{"url":"URL"} | shodan_search{"target":"IP"} | wayback_urls{"target":"domain"} | theharvester{"target":"domain"}
-DISCOVERY: gobuster_dir{"target":"URL","wordlist":"/usr/share/wordlists/dirb/common.txt","extensions":"php,html,txt,bak"} | dirsearch{"target":"URL","extensions":"php,html"} | nikto_scan{"target":"URL"} | nuclei_scan{"target":"URL","severity":"critical,high,medium"} | recon_async{"target":"URL"} (run nikto+nuclei in the BACKGROUND — non-blocking, results auto-collected) | subfinder{"target":"domain"} | fetch_page{"url":"URL"} | login{"url":"LOGIN_URL","username":"test","password":"test","user_field":"username","pass_field":"password"} | http_methods_test{"url":"URL"} | graphql_test{"url":"URL"} | api_spec{"url":"URL"} | grpc_test{"target":"host","port":"50051"} | http2_check{"url":"URL"} | subdomain_takeover_test{"target":"domain"} | clickjacking_test{"url":"URL"} | browser_scan{"url":"URL"} | browser_crawl{"url":"URL","max_pages":20}
+DISCOVERY: gobuster_dir{"target":"URL","wordlist":"/usr/share/wordlists/dirb/common.txt","extensions":"php,html,txt,bak"} | dirsearch{"target":"URL","extensions":"php,html"} | nikto_scan{"target":"URL"} | nuclei_scan{"target":"URL","severity":"critical,high,medium"} | recon_async{"target":"URL"} (run nikto+nuclei in the BACKGROUND — non-blocking, results auto-collected) | subfinder{"target":"domain"} | fetch_page{"url":"URL"} | login{"url":"LOGIN_URL","username":"test","password":"test","verify_url":"PROTECTED_URL","success_marker":"KNOWN_IDENTITY_SIGNAL","role":"user"} | http_methods_test{"url":"URL"} | graphql_test{"url":"URL"} | api_spec{"url":"URL"} | grpc_test{"target":"host","port":"50051"} | http2_check{"url":"URL"} | subdomain_takeover_test{"target":"domain"} | clickjacking_test{"url":"URL"} | browser_scan{"url":"URL"} | browser_crawl{"url":"URL","max_pages":20}
 EXPLOIT: web_audit{"url":"URL"} (** BEST FIRST STEP: native Burp-class scan — crawls + CONFIRMS SQLi/XSS/LFI/SSTI/cmdi with real proof in one call, no payload crafting needed **) | sqli_probe{"url":"URL?param=val"} (FAST ~2s SQLi triage — run BEFORE sqlmap) | sqlmap_url{"url":"URL?param=val"} | sqlmap_forms{"target":"URL"} | sqlmap_post{"url":"URL","data":"a=1"} | sqlmap_dump{"url":"URL?p=v"} | xss_test{"url":"URL","param":"p","payload":"<script>alert(1)</script>"} | lfi_test{"url":"URL","param":"p"} | ssrf_test{"url":"URL","param":"url"} | ssti_test{"url":"URL","param":"p"} | commix_test{"url":"URL"} | dalfox_xss{"url":"URL"} | csrf_test{"url":"URL"} | cors_test{"url":"URL"} | open_redirect_test{"url":"URL","param":"url"} | idor_test{"url":"URL","param":"id"} | jwt_test{"url":"URL","token":"eyJ..."} | xxe_test{"url":"URL"} | file_upload_test{"url":"URL","field":"file"} | crlf_test{"url":"URL","param":"p"} | host_header_test{"url":"URL"} | smuggling_test{"url":"URL"} | deserialization_test{"url":"URL"} | websocket_test{"url":"URL"} | race_condition_test{"url":"URL","count":10} | cache_poison_test{"url":"URL"} | rate_limit_test{"url":"URL"} | hydra_brute{"target":"host","service":"http-post-form"}
 API: api_discover{"url":"URL"} (find OpenAPI/Swagger spec) | api_bola{"url":"URL","param":"id","valid_id":"1"} (BOLA/IDOR) | api_bfla{"url":"URL"} (broken function level auth) | api_ratelimit{"url":"URL","method":"POST"} (rate limit bypass) | api_mass_assign{"url":"URL","method":"PUT"} (mass assignment) | api_full_scan{"url":"URL"} (full API security scan)
 AUTH: auth_jwt_none{"token":"eyJ..."} (JWT none alg bypass) | auth_jwt_alg{"token":"eyJ...","url":"URL"} (HS256→RS256 confusion) | auth_oauth_state{"url":"URL","client_id":"id","redirect_uri":"URI"} (OAuth CSRF) | auth_pwd_reset{"url":"URL","email":"test@test.com"} (host header poisoning) | auth_2fa_bypass{"url":"URL","session_cookie":"val"} | auth_session_fix{"url":"URL"}
@@ -111,7 +111,7 @@ PHASE_TOOL_HINTS = {
     ScanPhase.RECON: "FIRST run recon_async (nikto+nuclei go to the BACKGROUND — do NOT wait ~10 min for them). Then: nmap_scan, whatweb, wafw00f, security_headers, ssl_test, dns_recon (use multi_tool for parallel). Move on to fetch_page / param extraction while the async scanners run.",
     ScanPhase.DISCOVERY: "MUST: gobuster_dir (find ALL dirs). Then fetch_page each interesting page (admin, login, upload, api). Extract params. If you find a login/signup form, use `login` with test creds (admin/admin, test/test) to AUTHENTICATE — most real vulns are behind login; then re-crawl the authenticated area. Also: http_methods_test, graphql_test, clickjacking_test.",
     ScanPhase.EXPLOITATION: "FIRST run web_audit{url} — it crawls and CONFIRMS SQLi/XSS/LFI/SSTI/cmdi deterministically with proof (no payload crafting). THEN, for anything it flags or misses, test EACH unique param ONCE: sqlmap_url(?param=val), xss_test, lfi_test, ssrf_test, open_redirect_test. Also: csrf_test(forms), cors_test(APIs), idor_test(IDs), crlf_test, host_header_test, jwt_test(if tokens), file_upload_test(if uploads). add_finding ONCE per vuln. After recording a finding, IMMEDIATELY move to testing a DIFFERENT endpoint or vuln type. NEVER re-add or re-test the same vuln.",
-    ScanPhase.POST_EXPLOIT: "sqlmap_dump ONCE per vulnerable URL (not repeated). Extract REAL credentials from dump output. login_and_scan ONLY with actual dumped creds (not placeholders). ssh_command for creative manual tests. Prove maximum impact!",
+    ScanPhase.POST_EXPLOIT: "Use sqlmap_dump only after SQLi is confirmed for the exact URL parameter; the tool will confirm first if needed. Specify param when the URL has multiple query parameters. Extract REAL credentials from dump output. login_and_scan ONLY with actual dumped creds (not placeholders).",
     ScanPhase.REPORTING: "add_finding for EACH vuln (category triggers CVSS/CWE auto-enrichment). Include evidence + PoC URL. Then finish with summary.",
 }
 
@@ -184,6 +184,19 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("solve_captcha", "Detect+solve reCAPTCHA/hCaptcha/Turnstile/Cloudflare (needs CAPTCHA_API_KEY/FLARESOLVERR_URL)", {"url": _url}),
         ("subfinder", "Subdomain enumeration", {"target": _target}),
         ("fetch_page", "Fetch HTML, extract forms/params/links", {"url": _url}),
+        ("login", "Verify login against an anonymous-denied protected page and identity marker", {
+            "url": _url, "username": _s, "password": _s,
+            "user_field": _s, "pass_field": _s,
+            "extra_data": {**_s, "description": "Additional URL-encoded form fields"},
+            "verify_url": {**_url, "description": "Same-origin protected page, distinct from login path"},
+            "success_marker": {**_s, "description": "Literal identity signal absent anonymously and present after login"},
+            "role": {**_s, "description": "Declared identity label (not automatic role discovery)"},
+        }),
+        ("api_spec", "Discover API specifications and ingest endpoints into the knowledge base", {"url": _url}),
+        ("grpc_test", "Inspect gRPC reflection and service metadata", {
+            "target": _target, "port": {**_si, "minimum": 1, "maximum": 65535, "default": 50051},
+        }),
+        ("http2_check", "Inspect HTTP/2 support and protocol configuration", {"url": _url}),
         ("http_methods_test", "Test dangerous HTTP methods", {"url": _url}),
         ("graphql_test", "GraphQL introspection test", {"url": _url}),
         ("subdomain_takeover_test", "Dangling CNAME check", {"target": _target}),
@@ -197,7 +210,7 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("sqlmap_url", "SQL injection test via URL", {"url": {**_s, "description": "URL with param e.g. http://x.com/page?id=1"}}),
         ("sqlmap_forms", "SQL injection test on forms", {"target": _target}),
         ("sqlmap_post", "SQL injection via POST", {"url": _url, "data": _s}),
-        ("sqlmap_dump", "Dump database after SQLi confirmed", {"url": _url}),
+        ("sqlmap_dump", "Post-exploit only: confirm SQLi on the selected URL parameter before database enumeration", {"url": _url, "param": {**_s, "description": "Required when URL has multiple query parameters"}}),
         ("xss_test", "Cross-site scripting test", {"url": _url, "param": _s, "payload": _s}),
         ("dalfox_xss", "Advanced XSS via dalfox", {"url": _url}),
         ("lfi_test", "Local file inclusion test", {"url": _url, "param": _s}),
@@ -222,7 +235,8 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("hydra_brute", "Brute-force with Hydra", {"target": _target, "service": _s}),
         # POST
         ("ssh_command", "Execute SSH command on Kali VM", {"command": _s}),
-        ("login_and_scan", "Login & capture session", {"url": _url, "username": _s, "password": _s}),
+        ("login_and_scan", "Login with protected-page verification", {"url": _url, "username": _s, "password": _s,
+            "verify_url": _url, "success_marker": _s, "role": _s}),
         ("set_auth", "Set auth cookies/headers", {"cookies": _s, "headers": _s}),
         # OSINT / RESEARCH
         ("searchsploit", "Search ExploitDB", {"query": _s}),
@@ -279,6 +293,8 @@ def _build_fc_tool_schemas() -> list[dict]:
     for name, desc, props in tools:
         # Required = all props that are url or target
         req = [k for k, v in props.items() if isinstance(v, dict) and ("URL" in v.get("description", "") or "Target" in v.get("description", "") or k in ("target", "url", "command", "query"))]
+        if name in {"login", "login_and_scan"}:
+            req = ["url", "username", "password", "verify_url", "success_marker"]
         schema = {
             "type": "function",
             "function": {
@@ -296,6 +312,12 @@ def _build_fc_tool_schemas() -> list[dict]:
 
 
 FC_TOOL_SCHEMAS = _build_fc_tool_schemas()
+
+# The engine's name gate follows the advertised catalog. Executor-only handlers
+# remain callable internally but are not automatically offered to the model.
+ENGINE_TOOL_NAMES = frozenset(
+    schema["function"]["name"] for schema in FC_TOOL_SCHEMAS
+) | frozenset(re.findall(r"\b([a-zA-Z_]\w*)\s*\{", AVAILABLE_TOOLS))
 
 
 # ═══════════════════════════════════════════════════════════════

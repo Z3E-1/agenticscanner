@@ -8,6 +8,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
 from dotenv import load_dotenv
+from agenticscanner.infra.runner_config import ssh_settings_from_environment
 
 load_dotenv()
 
@@ -81,14 +82,15 @@ class OSINTConfig:
 
 @dataclass
 class SSHConfig:
-    """SSH configuration for remote Kali Linux VM."""
-    enabled: bool = os.getenv("KALI_SSH_ENABLED", "true").lower() in ("true", "1", "yes")
-    host: str = os.getenv("KALI_SSH_HOST", "")
-    port: int = int(os.getenv("KALI_SSH_PORT", "22"))
-    username: str = os.getenv("KALI_SSH_USER", "kali")
-    password: str = os.getenv("KALI_SSH_PASSWORD", "kali")
-    key_file: str = os.getenv("KALI_SSH_KEY_FILE", "")
-    timeout: int = int(os.getenv("KALI_SSH_TIMEOUT", "10"))
+    """SSH runner settings; SCANNER_SSH_* overrides legacy KALI_SSH_* aliases."""
+    enabled: bool = field(default_factory=lambda: ssh_settings_from_environment()["enabled"])
+    host: str = field(default_factory=lambda: ssh_settings_from_environment()["host"])
+    port: int = field(default_factory=lambda: ssh_settings_from_environment()["port"])
+    username: str = field(default_factory=lambda: ssh_settings_from_environment()["username"])
+    password: str = field(default_factory=lambda: ssh_settings_from_environment()["password"])
+    key_file: str = field(default_factory=lambda: ssh_settings_from_environment()["key_file"])
+    timeout: int = field(default_factory=lambda: ssh_settings_from_environment()["timeout"])
+    runner_profile: str = field(default_factory=lambda: ssh_settings_from_environment()["runner_profile"])
 
 
 @dataclass
@@ -161,21 +163,21 @@ class AppConfig:
         if self.ssh.enabled:
             if not self.ssh.host:
                 warnings.append(
-                    "SSH enabled (KALI_SSH_ENABLED=true) but KALI_SSH_HOST is not set — "
+                    "SSH enabled but SCANNER_SSH_HOST (legacy: KALI_SSH_HOST) is not set — "
                     "all SSH-based tools will be unavailable"
                 )
             if not (1 <= self.ssh.port <= 65535):
                 warnings.append(
-                    f"KALI_SSH_PORT={self.ssh.port} is outside the valid range 1-65535"
+                    f"SSH port {self.ssh.port} is outside the valid range 1-65535"
                 )
             if self.ssh.timeout < 1 or self.ssh.timeout > 300:
                 warnings.append(
-                    f"KALI_SSH_TIMEOUT={self.ssh.timeout}s is unusual; recommended range: 5-60"
+                    f"SSH timeout {self.ssh.timeout}s is unusual; recommended range: 5-60"
                 )
             if self.ssh.password == "kali" and not self.ssh.key_file:
                 warnings.append(
                     "SSH is using the default password 'kali' — set a strong password or "
-                    "use key-based auth (KALI_SSH_KEY_FILE) for production use"
+                    "use key-based auth (SCANNER_SSH_KEY_FILE) for production use"
                 )
 
         # ── Scanner ───────────────────────────────────────────────────────
