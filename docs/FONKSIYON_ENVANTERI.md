@@ -3,7 +3,7 @@
 > Yetenek ve çalışma kanıtı durumları için [Capability Status](CAPABILITY_STATUS.md) kaynağını kullanın.
 
 Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazında listelenir.
-**TOPLAM (canlı paket): 92 dosya · 201 sınıf · 1308 üst seviye fonksiyon/metot**
+**TOPLAM (canlı paket): 95 dosya · 203 sınıf · 1330 üst seviye fonksiyon/metot**
 
 ## `__init__.py` · 0 sınıf, 0 fonksiyon
 
@@ -379,7 +379,7 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `put(…)` (L121)
   - `stats(…)` (L131)
 
-## `cli.py` · 0 sınıf, 40 fonksiyon
+## `cli.py` · 0 sınıf, 41 fonksiyon
 - `setup_logging(…)` (L99)
 - `_ensure_ssh(…)` (L119)
 - `_operator_terminal_available(…)` (L137)
@@ -416,10 +416,11 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - `evaluate_offline(…)` (L2003)
 - `evaluate_local(…)` (L2018)
 - `evaluate_auth(…)` (L2028)
-- `status(…)` (L2038)
-- `tools(…)` (L2046)
-- `_show_status(…)` (L2053)
-- `_show_tools(…)` (L2227)
+- `evaluate_identities(…)` (L2038)
+- `status(…)` (L2048)
+- `tools(…)` (L2056)
+- `_show_status(…)` (L2063)
+- `_show_tools(…)` (L2237)
 
 ## `config.py` · 6 sınıf, 5 fonksiyon
 - **class `AIConfig`** (L19)
@@ -435,6 +436,22 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `get_available_providers(…)` (L204)
 
 ## `evaluation/__init__.py` · 0 sınıf, 0 fonksiyon
+
+## `evaluation/api_auth_fixture.py` · 1 sınıf, 13 fonksiyon
+- `_unique_object(…)` (L18)
+- **class `ApiAuthFixtureClient`** (L27)
+  - `__init__(…)` (L28)
+  - `role(…)` (L40)
+  - `success_marker(…)` (L44)
+  - `login_request(…)` (L48)
+  - `verify_request(…)` (L54)
+  - `requests(…)` (L58)
+  - `reset_auth_session(…)` (L61)
+  - `close(…)` (L66)
+  - `async authenticate(…)` (L70)
+  - `_reply(…)` (L89)
+  - `_body(…)` (L94)
+  - `async send(…)` (L105)
 
 ## `evaluation/auth_fixtures.py` · 1 sınıf, 11 fonksiyon
 - **class `AuthFixtureClient`** (L19)
@@ -452,6 +469,9 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 
 ## `evaluation/auth_runner.py` · 0 sınıf, 1 fonksiyon
 - `async run_auth_evaluation(…)` (L10)
+
+## `evaluation/identity_runner.py` · 0 sınıf, 1 fonksiyon
+- `async run_identity_evaluation(…)` (L10)
 
 ## `evaluation/local_fixtures.py` · 3 sınıf, 12 fonksiyon
 - **class `FixtureRequestError`** (L24)
@@ -613,6 +633,16 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - **class `GuardedSession`** (L11)
   - `__init__(…)` (L12)
   - `get(…)` (L16)
+
+## `infra/identity_coverage.py` · 1 sınıf, 7 fonksiyon
+- `_url(…)` (L19)
+- `_method(…)` (L63)
+- **class `IdentityCoverage`** (L69)
+  - `__init__(…)` (L76)
+  - `operation_id(…)` (L123)
+  - `worklist(…)` (L130)
+  - `record(…)` (L137)
+  - `report(…)` (L175)
 
 ## `infra/oob_server.py` · 3 sınıf, 14 fonksiyon
 - **class `OOBInteraction`** (L18)

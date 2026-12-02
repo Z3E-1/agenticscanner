@@ -60,7 +60,9 @@ regresyon uyumsuzluğu demektir.
 
 ## Kalan kabul
 
-İkinci bağımsız gerçek login fixture'ı, çok adımlı login/OAuth/SSO/MFA, browser
+İkinci bağımsız JSON API fixture'ı ve yerel rol/metot matrisi
+[kimlik kapsamı adımında](IDENTITY_COVERAGE.md) eklendi. JSON login ürün motoruna
+henüz bağlanmış değildir. Çok adımlı login/OAuth/SSO/MFA, browser
 oturumları, path/method/parametre × rol worklist'i ve resume sırasında kimlik/kapsam
 geçmişinin güvenilir saklanması hâlâ açıktır. Bu değişiklik AI karar kalitesini veya
 canlı sağlayıcı bağlantısını ölçmez. Gerçek ağ/SSH/AI bağlantısı çalıştırılmamıştır.

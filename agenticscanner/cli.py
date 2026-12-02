@@ -2034,6 +2034,16 @@ def evaluate_auth():
         raise typer.Exit(2)
 
 
+@app.command(name="evaluate-identities")
+def evaluate_identities():
+    """Run the built-in role/endpoint/method acceptance matrix without network."""
+    from agenticscanner.evaluation.identity_runner import run_identity_evaluation
+    result = asyncio.run(run_identity_evaluation())
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
 @app.command()
 def status():
     """Show system status - tools, AI providers, SSH, ZAP, Burp."""
