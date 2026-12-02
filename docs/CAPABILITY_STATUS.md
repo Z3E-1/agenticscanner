@@ -142,13 +142,17 @@ Source count: 16 unique template classes.
 
 Kind: `regression`. Scope: `handler_logic`. Source references only.
 
-OpenAPI/Swagger JSON metadata and native runtime matching: declarations and generated queues are not discovery/tests; actual baseline methods, identity contexts, missing/405/redirect outcomes, safe report and historical checkpoints remain distinct. In-memory fixture and fake native transports verify this subset only; no new method dispatch, external ref resolution, native JSON login, all-wrapper semantic coverage or lab certification.
+OpenAPI/Swagger JSON metadata and native runtime matching: declarations and generated queues are not discovery/tests; baseline methods, identity contexts, missing/405/redirect outcomes and request-requirement presence remain distinct. Required parameter/body presence, bounded local metadata refs, body-shape correlation, unknown metadata and safe historical checkpoints have offline regression evidence. No new method dispatch, full schema validation, external ref resolution, native JSON login, all-wrapper semantic coverage or lab certification.
 
-- [tests/test_api_coverage_integration.py::test_synthetic_queue_does_not_become_runtime_discovery_or_attempt](../tests/test_api_coverage_integration.py#L51)
-- [tests/test_api_coverage_integration.py::test_actual_native_baseline_reaches_api_report_and_private_index_is_removed](../tests/test_api_coverage_integration.py#L101)
-- [tests/test_api_coverage_integration.py::test_checkpoint_restores_only_safe_historical_api_metadata](../tests/test_api_coverage_integration.py#L205)
-- [tests/test_api_coverage_integration.py::test_redirect_followed_to_login_is_not_api_http_success](../tests/test_api_coverage_integration.py#L150)
-- [tests/test_api_coverage_integration.py::test_api_acceptance_cli_keeps_missing_method_and_untested_operations_distinct](../tests/test_api_coverage_integration.py#L244)
+- [tests/test_api_coverage_integration.py::test_synthetic_queue_does_not_become_runtime_discovery_or_attempt](../tests/test_api_coverage_integration.py#L52)
+- [tests/test_api_coverage_integration.py::test_actual_native_baseline_reaches_api_report_and_private_index_is_removed](../tests/test_api_coverage_integration.py#L102)
+- [tests/test_api_coverage_integration.py::test_checkpoint_restores_only_safe_historical_api_metadata](../tests/test_api_coverage_integration.py#L243)
+- [tests/test_api_coverage_integration.py::test_redirect_followed_to_login_is_not_api_http_success](../tests/test_api_coverage_integration.py#L188)
+- [tests/test_api_coverage_integration.py::test_api_acceptance_cli_keeps_missing_method_and_untested_operations_distinct](../tests/test_api_coverage_integration.py#L282)
+- [tests/test_api_coverage_integration.py::test_native_request_shapes_keep_missing_body_fields_separate](../tests/test_api_coverage_integration.py#L129)
+- [tests/test_api_coverage_integration.py::test_native_ambiguous_body_provenance_stays_unknown](../tests/test_api_coverage_integration.py#L149)
+- [tests/test_api_requirements_unit.py::test_fixture_local_schema_refs_expose_required_fields_without_examples](../tests/test_api_requirements_unit.py#L79)
+- [tests/test_api_requirements_unit.py::test_version_one_history_remains_readable_without_new_live_checks](../tests/test_api_requirements_unit.py#L137)
 
 ### native-identity-planner-history
 
@@ -180,7 +184,7 @@ Offline coverage accounting: baseline/detector/transport failures and budget omi
 
 - [tests/test_web_audit_coverage_unit.py::test_run_web_audit_reports_incomplete_and_retains_confirmed_findings](../tests/test_web_audit_coverage_unit.py#L168)
 - [tests/test_web_audit_coverage_unit.py::test_executor_returns_incomplete_failure_but_ingests_existing_findings](../tests/test_web_audit_coverage_unit.py#L182)
-- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L237)
+- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L248)
 - [tests/test_web_audit_policy_unit.py::test_real_audit_thread_reports_incomplete_redirect_without_following](../tests/test_web_audit_policy_unit.py#L115)
 
 ### local-web-detector-applications

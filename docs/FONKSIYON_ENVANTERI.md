@@ -3,7 +3,7 @@
 > Yetenek ve çalışma kanıtı durumları için [Capability Status](CAPABILITY_STATUS.md) kaynağını kullanın.
 
 Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazında listelenir.
-**TOPLAM (canlı paket): 102 dosya · 206 sınıf · 1389 üst seviye fonksiyon/metot**
+**TOPLAM (canlı paket): 103 dosya · 206 sınıf · 1395 üst seviye fonksiyon/metot**
 
 ## `__init__.py` · 0 sınıf, 0 fonksiyon
 
@@ -524,32 +524,40 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 
 ## `infra/__init__.py` · 0 sınıf, 0 fonksiyon
 
-## `infra/api_coverage.py` · 1 sınıf, 15 fonksiyon
-- `_hash(…)` (L25)
-- `_method(…)` (L29)
-- `_url(…)` (L35)
-- `_within(…)` (L68)
-- `_check_refs(…)` (L73)
-- **class `ApiCoverage`** (L88)
-  - `__init__(…)` (L89)
-  - `_in_scope(…)` (L169)
-  - `_servers(…)` (L177)
-  - `discover(…)` (L192)
-  - `observe(…)` (L223)
-  - `export_state(…)` (L256)
-  - `report(…)` (L262)
-  - `historical_report(…)` (L266)
-- `_report(…)` (L271)
-- `_validate_state(…)` (L287)
+## `infra/api_coverage.py` · 1 sınıf, 18 fonksiyon
+- `_hash(…)` (L27)
+- `_method(…)` (L31)
+- `_url(…)` (L37)
+- `_within(…)` (L70)
+- `_check_refs(…)` (L75)
+- **class `ApiCoverage`** (L90)
+  - `__init__(…)` (L91)
+  - `_in_scope(…)` (L173)
+  - `_servers(…)` (L181)
+  - `match(…)` (L196)
+  - `discover(…)` (L223)
+  - `assess_request(…)` (L231)
+  - `observe(…)` (L250)
+  - `export_state(…)` (L283)
+  - `report(…)` (L290)
+  - `historical_report(…)` (L294)
+- `_report(…)` (L299)
+- `_validate_match(…)` (L319)
+- `_validate_state(…)` (L331)
+
+## `infra/api_requirements.py` · 0 sınıf, 3 fonksiyon
+- `_resolve(…)` (L6)
+- `compile_requirements(…)` (L26)
+- `assess_requirements(…)` (L114)
 
 ## `infra/api_session.py` · 0 sınıf, 7 fonksiyon
 - `parse_api_spec_json(…)` (L12)
 - `register_api_spec(…)` (L30)
 - `_origin(…)` (L48)
 - `record_api_audit(…)` (L54)
-- `restore_api_history(…)` (L96)
-- `export_api_history(…)` (L109)
-- `api_coverage_report(…)` (L119)
+- `restore_api_history(…)` (L109)
+- `export_api_history(…)` (L122)
+- `api_coverage_report(…)` (L132)
 
 ## `infra/auth_verification.py` · 2 sınıf, 13 fonksiyon
 - `_normalized_url(…)` (L15)
@@ -1420,7 +1428,7 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `_failure(…)` (L3920)
   - `async send(…)` (L3926)
 - `async run_web_audit(…)` (L3940)
-- `run_web_audit_sync(…)` (L4096)
+- `run_web_audit_sync(…)` (L4098)
 
 ## `tools/__init__.py` · 0 sınıf, 0 fonksiyon
 

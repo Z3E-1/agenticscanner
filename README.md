@@ -52,6 +52,9 @@ and an 18-cell acceptance matrix across separate HTML and JSON API fixtures.
 OpenAPI/Swagger JSON declarations are matched to native runtime observations in
 the [API coverage report](docs/API_COVERAGE.md). `evaluate-api-spec` exercises the
 contract matcher, including missing routes, wrong methods and unattempted work.
+The report also checks required parameter/body presence against supplied request
+metadata, independently of HTTP attempts. Missing metadata and unsupported schema
+rules remain unknown; a presence match does not establish schema validity or a finding.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 

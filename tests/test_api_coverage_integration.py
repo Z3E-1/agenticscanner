@@ -1,6 +1,7 @@
 """Native API metadata, real baseline and checkpoint paths without transports."""
 import ast
 import asyncio
+import hashlib
 from datetime import datetime
 import json
 import logging
@@ -123,6 +124,43 @@ def test_context_change_does_not_promote_old_baseline():
     ex._auth_cookies = {"session": "another-account"}
     assert record_api_audit(ex, bound, {}, []) is False
     assert api_coverage_report(ex)["current"][0]["summary"]["attempted"] == 0
+
+
+def test_native_request_shapes_keep_missing_body_fields_separate():
+    ex = executor()
+    register_api_spec(ex, make_api_spec(), API_ORIGIN)
+    points, operations = [], []
+    for body, param in (("{}", "probe"), ('{"display_name":"PRIVATE"}', "display_name")):
+        request = web_audit.Request(url=URL, method="PATCH", body=body, content_type="json",
+                                   headers={"Content-Type": "application/json"})
+        point = web_audit.ActiveAuditor._coverage_point(web_audit.InsertionPoint("body", param, request, "1"))
+        point.update(baseline_status=200, baseline_error=False)
+        points.append(point)
+        operations.append({"url": URL, "method": "PATCH", "request_id": hashlib.sha256(request.key().encode()).hexdigest()[:20],
+                           "body": body, "headers": request.headers})
+    record_api_audit(ex, identity_context(ex), {"coverage": {"active": {"points": points}}}, operations)
+    report = api_coverage_report(ex)["current"][0]
+    assert report["summary"]["attempted"] == 1
+    counts = report["request_applicability"]["status_counts"]
+    assert counts["requirements_missing"] == counts["requirements_met"] == 1
+    assert "PRIVATE" not in json.dumps(export_api_history(ex))
+
+
+def test_native_ambiguous_body_provenance_stays_unknown():
+    ex = executor()
+    register_api_spec(ex, make_api_spec(), API_ORIGIN)
+    request = web_audit.Request(url=URL, method="PATCH", body='{"display_name":"PRIVATE"}', content_type="json")
+    point = web_audit.ActiveAuditor._coverage_point(web_audit.InsertionPoint("body", "display_name", request, "1"))
+    point.update(baseline_status=200, baseline_error=False)
+    candidates = [{"url": URL, "method": "PATCH", "body": body, "request_id": point["request_id"],
+                   "headers": {"Content-Type": "application/json"}} for body in ('{}', request.body)]
+    record_api_audit(ex, identity_context(ex), {"coverage": {"active": {"points": [point]}}}, candidates)
+    report = api_coverage_report(ex)["current"][0]
+    assert report["request_applicability"]["status_counts"]["unknown"] == 1
+    assert report["summary"]["attempted"] == 1
+    state = export_api_history(ex)
+    restore_api_history(ex, state)
+    assert api_coverage_report(ex)["historical"][0]["report"]["request_applicability"] == report["request_applicability"]
 
 
 @pytest.mark.parametrize("same_origin", [True, False])

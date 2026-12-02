@@ -65,23 +65,36 @@ def record_api_audit(executor, bound_context, result, operations):
     index = {}
     for operation in operations:
         try:
-            index[identity_operation_id(operation["url"], operation["method"])] = operation
+            index.setdefault(identity_operation_id(operation["url"], operation["method"]), []).append(operation)
         except (KeyError, TypeError, ValueError):
             continue
     seen = getattr(executor, "_api_observed", None)
     if seen is None:
         seen = executor._api_observed = set()
     for key, model in models.items():
-        scoped = {operation_id: operation for operation_id, operation in index.items()
-                  if _origin(operation["url"]) == executor._api_coverage_origins[key]}
-        for operation in scoped.values():
-            if operation.get("observed") is True:
-                model.discover(operation["url"], operation["method"])
+        scoped = {operation_id: candidates for operation_id, candidates in index.items()
+                  if _origin(candidates[0]["url"]) == executor._api_coverage_origins[key]}
+        for candidates in scoped.values():
+            for operation in candidates:
+                if operation.get("observed") is True:
+                    model.discover(operation["url"], operation["method"])
         for point in result.get("coverage", {}).get("active", {}).get("points", []):
-            operation = scoped.get(point.get("operation_id"))
+            candidates = scoped.get(point.get("operation_id"), [])
             failed_baseline = point.get("reason") == "baseline_failed"
-            if operation is None or "baseline_status" not in point and not failed_baseline:
+            if not candidates or "baseline_status" not in point and not failed_baseline:
                 continue
+            matched = [candidate for candidate in candidates if point.get("request_id") is not None
+                       and candidate.get("request_id") == point["request_id"]]
+            if len(matched) == 1:
+                operation = matched[0]
+            elif not matched and len(candidates) == 1 and "request_id" not in candidates[0]:
+                operation = candidates[0]  # Older callers have no shape metadata.
+            else:
+                # Body/header provenance is ambiguous; retain only the URL/method.
+                operation = {"url": candidates[0]["url"], "method": candidates[0]["method"]}
+            model.assess_request(operation["url"], operation["method"],
+                headers=operation.get("headers"), body=operation.get("body"),
+                body_complete="body" in operation)
             target_verified = identity_context(executor, operation["url"])["verified"]
             stamp = (key, point["operation_id"], identity, target_verified)
             if stamp in seen:

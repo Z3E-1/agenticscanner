@@ -1,6 +1,7 @@
 """Local OpenAPI declaration matching and caller-supplied runtime observations.
 
-This module neither executes examples nor resolves references or makes requests.
+This module never executes examples or makes requests. Only bounded local
+request-presence metadata references are read.
 """
 
 from collections import Counter
@@ -14,6 +15,7 @@ import re
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from agenticscanner.infra.identity_coverage import IdentityCoverage
+from agenticscanner.infra.api_requirements import compile_requirements, assess_requirements
 
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -159,12 +161,14 @@ class ApiCoverage:
                         raise ValueError("Equivalent API templates are ambiguous")
                     patterns.add(key)
                     self._operations[operation_id] = {"operation_id": operation_id, "method": method,
+                        "requirements": compile_requirements(spec, item, operation, self._format == "openapi3", tokens),
                         "pattern": re.compile(pattern), "specificity": (not tokens,
                             sum(bool(segment) and "{" not in segment for segment in full_path.split("/")))}
                     if len(self._operations) > _MAX:
                         raise ValueError("API operation count limit exceeded")
         self._discoveries = {}
         self._observations = {}
+        self._applicability = {}
 
     def _in_scope(self, url):
         if self._allowed is None:
@@ -189,12 +193,11 @@ class ApiCoverage:
             result.append(url)
         return result
 
-    def discover(self, url, method):
+    def match(self, url, method):
+        """Match metadata without recording discovery or a request attempt."""
         method = _method(method)
         canonical, origin, path = _url(url)
         runtime_id = _hash(method + "\0" + canonical)
-        if runtime_id in self._discoveries:
-            return deepcopy(self._discoveries[runtime_id])
         reason, operation_id = "runtime_path_not_declared", None
         if origin != self._origin or not _within(path, self._base_path) or not self._in_scope(canonical):
             reason = "outside_scoped_base"
@@ -213,12 +216,36 @@ class ApiCoverage:
                         reason, operation_id = "declared_operation", matches[0]["operation_id"]
                     else:
                         reason = "method_not_declared"
-        if len(self._discoveries) >= _MAX:
-            raise ValueError("API discovery count limit exceeded")
         result = {"runtime_id": runtime_id, "operation_id": operation_id, "method": method,
                   "matched": operation_id is not None, "reason": reason}
+        return result
+
+    def discover(self, url, method):
+        result = self.match(url, method)
+        runtime_id = result["runtime_id"]
+        if runtime_id not in self._discoveries and len(self._discoveries) >= _MAX:
+            raise ValueError("API discovery count limit exceeded")
         self._discoveries[runtime_id] = result
         return deepcopy(result)
+
+    def assess_request(self, url, method, *, headers=None, body=None,
+                       headers_complete=False, body_complete=True):
+        """Record presence assessment only, never a discovery or HTTP attempt."""
+        if type(headers_complete) is not bool or type(body_complete) is not bool:
+            raise ValueError("Invalid request metadata completeness")
+        match = self.match(url, method)
+        if match["matched"]:
+            assessment = assess_requirements(self._operations[match["operation_id"]]["requirements"], url,
+                headers=headers, body=body, headers_complete=headers_complete, body_complete=body_complete)
+        else:
+            assessment = {"status": "unmatched", "checked": 0, "missing": 0, "unknown": 0,
+                          "reasons": ["operation_unmatched"]}
+        row = {**match, **assessment}
+        assessment_id = _hash(json.dumps(row, sort_keys=True))
+        if assessment_id not in self._applicability and len(self._applicability) >= _MAX:
+            raise ValueError("API applicability count limit exceeded")
+        self._applicability[assessment_id] = row
+        return deepcopy(row)
 
     def observe(self, url, method, status_code, error=False, identity="anonymous", identity_verified=False):
         if not isinstance(identity, str) or not _LABEL.fullmatch(identity) or type(identity_verified) is not bool or type(error) is not bool:
@@ -254,7 +281,8 @@ class ApiCoverage:
         return deepcopy(result)
 
     def export_state(self):
-        return {"schema_version": 1, "spec_sha256": self.spec_sha256,
+        return {"schema_version": 2, "spec_sha256": self.spec_sha256,
+                "request_applicability": deepcopy(sorted(self._applicability.values(), key=lambda row: json.dumps(row, sort_keys=True))),
                 "operations": [{"operation_id": key, "method": value["method"]} for key, value in sorted(self._operations.items())],
                 "discoveries": deepcopy(sorted(self._discoveries.values(), key=lambda row: row["runtime_id"])),
                 "observations": deepcopy(sorted(self._observations.values(), key=lambda row: (row["runtime_id"], row["identity"], row["identity_verified"])))}
@@ -272,7 +300,11 @@ def _report(state):
     discovered = {row["operation_id"] for row in state["discoveries"] if row["matched"]}
     attempted = {row["operation_id"] for row in state["observations"] if row["matched"]}
     statuses = Counter(row["status"] for row in state["observations"])
-    return {"schema_version": 1, "spec_sha256": state["spec_sha256"],
+    applicability = state.get("request_applicability", [])
+    return {"schema_version": 2, "spec_sha256": state["spec_sha256"],
+            "request_applicability": {"evidence_kind": "request_requirement_presence", "assessments": deepcopy(applicability),
+                "status_counts": {status: sum(row["status"] == status for row in applicability)
+                                  for status in ("requirements_met", "requirements_missing", "unknown", "unmatched")}},
             "evidence_kind": "caller_supplied_runtime_observations", "lab_verified": False,
             "operations": [{**row, "discovered": row["operation_id"] in discovered,
                             "attempted": row["operation_id"] in attempted} for row in state["operations"]],
@@ -284,9 +316,23 @@ def _report(state):
                 "status_counts": {key: statuses[key] for key in ("allowed", "denied", "not_found", "method_not_allowed", "error", "unverified")}}}
 
 
+def _validate_match(row, operations):
+    reasons = {"declared_operation", "outside_scoped_base", "runtime_path_not_declared", "ambiguous_path_template", "method_not_declared"}
+    if (not isinstance(row["runtime_id"], str) or not _HASH.fullmatch(row["runtime_id"])
+            or _method(row["method"]) != row["method"] or type(row["matched"]) is not bool
+            or not isinstance(row["reason"], str) or row["reason"] not in reasons
+            or (row["operation_id"] is not None and (not isinstance(row["operation_id"], str) or row["operation_id"] not in operations))):
+        raise ValueError("Invalid checkpoint match")
+    if (row["matched"] != (row["operation_id"] is not None) or row["matched"] != (row["reason"] == "declared_operation")
+            or row["matched"] and operations[row["operation_id"]] != row["method"]):
+        raise ValueError("Inconsistent checkpoint match")
+
+
 def _validate_state(state):
-    if (not isinstance(state, Mapping) or set(state) != {"schema_version", "spec_sha256", "operations", "discoveries", "observations"}
-            or type(state["schema_version"]) is not int or state["schema_version"] != 1
+    base_fields = {"schema_version", "spec_sha256", "operations", "discoveries", "observations"}
+    if (not isinstance(state, Mapping) or "schema_version" not in state
+            or type(state["schema_version"]) is not int or state["schema_version"] not in (1, 2)
+            or set(state) != (base_fields if state["schema_version"] == 1 else base_fields | {"request_applicability"})
             or not isinstance(state["spec_sha256"], str) or not _HASH.fullmatch(state["spec_sha256"])
             or any(not isinstance(state[key], list) or len(state[key]) > _MAX for key in ("operations", "discoveries", "observations"))):
         raise ValueError("Invalid API coverage checkpoint")
@@ -296,17 +342,41 @@ def _validate_state(state):
                 or not _HASH.fullmatch(row["operation_id"]) or row["operation_id"] in operations or _method(row["method"]) != row["method"]):
             raise ValueError("Invalid checkpoint declaration")
         operations[row["operation_id"]] = row["method"]
+    assessments = state.get("request_applicability", [])
+    if not isinstance(assessments, list) or len(assessments) > _MAX:
+        raise ValueError("Invalid checkpoint applicability")
+    allowed_reasons = {"unsupported_requirement", "request_metadata_missing", "required_parameter_missing",
+        "required_body_missing", "media_type_mismatch", "required_body_field_missing", "request_body_unreadable", "operation_unmatched"}
+    assessment_keys = {"runtime_id", "operation_id", "method", "matched", "reason", "status", "checked", "missing", "unknown", "reasons"}
+    seen_assessments = set()
+    for row in assessments:
+        if (not isinstance(row, dict) or set(row) != assessment_keys
+                or any(type(row[key]) is not int or not 0 <= row[key] <= _MAX for key in ("checked", "missing", "unknown"))
+                or not isinstance(row["reasons"], list) or any(not isinstance(reason, str) or reason not in allowed_reasons for reason in row["reasons"])
+                or row["reasons"] != sorted(set(row["reasons"]))):
+            raise ValueError("Invalid checkpoint applicability")
+        _validate_match(row, operations)
+        expected = "unmatched" if not row["matched"] else "requirements_missing" if row["missing"] else "unknown" if row["unknown"] else "requirements_met"
+        if (row["status"] != expected or row["missing"] > row["checked"]
+                or not row["matched"] and (row["checked"] or row["missing"] or row["unknown"] or row["reasons"] != ["operation_unmatched"])
+                or row["matched"] and "operation_unmatched" in row["reasons"]):
+            raise ValueError("Inconsistent checkpoint applicability")
+        missing_reasons = {"required_parameter_missing", "required_body_missing", "media_type_mismatch", "required_body_field_missing"}
+        unknown_reasons = {"unsupported_requirement", "request_metadata_missing", "request_body_unreadable"}
+        if (bool(row["missing"]) != bool(missing_reasons.intersection(row["reasons"]))
+                or bool(row["unknown"]) != bool(unknown_reasons.intersection(row["reasons"]))):
+            raise ValueError("Inconsistent checkpoint applicability reasons")
+        fingerprint = json.dumps(row, sort_keys=True)
+        if fingerprint in seen_assessments:
+            raise ValueError("Duplicate checkpoint applicability")
+        seen_assessments.add(fingerprint)
     fields = {"runtime_id", "operation_id", "method", "matched", "reason"}
-    reasons = {"declared_operation", "outside_scoped_base", "runtime_path_not_declared", "ambiguous_path_template", "method_not_declared"}
     for row in state["discoveries"]:
-        if (not isinstance(row, dict) or set(row) != fields or not isinstance(row["runtime_id"], str)
-                or not _HASH.fullmatch(row["runtime_id"]) or row["runtime_id"] in discoveries
-                or _method(row["method"]) != row["method"] or type(row["matched"]) is not bool
-                or not isinstance(row["reason"], str) or row["reason"] not in reasons
-                or (row["operation_id"] is not None and (not isinstance(row["operation_id"], str) or row["operation_id"] not in operations))):
+        if not isinstance(row, dict) or set(row) != fields:
             raise ValueError("Invalid checkpoint discovery")
-        if row["matched"] != (row["operation_id"] is not None) or row["matched"] != (row["reason"] == "declared_operation") or row["matched"] and operations[row["operation_id"]] != row["method"]:
-            raise ValueError("Inconsistent checkpoint match")
+        _validate_match(row, operations)
+        if row["runtime_id"] in discoveries:
+            raise ValueError("Duplicate checkpoint discovery")
         discoveries[row["runtime_id"]] = row
     for row in state["observations"]:
         if (not isinstance(row, dict) or set(row) != fields | {"identity", "identity_verified", "status_code", "status", "observation_reason"}

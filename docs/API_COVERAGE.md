@@ -29,6 +29,41 @@ okunmaz; çözümlenmemiş path/operation ref, server değişkeni, YAML ve karma
 schema yürütmesi bu sürümde desteklenmez. Bu tam OpenAPI uyumluluk doğrulayıcısı
 değildir; sınırlı operasyon metadata sözleşmesidir.
 
+## Parametre ve gövde uygulanabilirliği
+
+`request_applicability` HTTP erişim gözlemlerinden ayrı bir varlık kontrolüdür.
+Zorunlu query/header/cookie/path alanları, zorunlu gövde, bildirilen medya türü
+ve JSON/form gövdesinin üst seviyedeki `required` alanları değerlendirilir.
+Path seviyesindeki parametreler işlem seviyesinde aynı ad/konumla ezilebilir.
+Yerel JSON Pointer referansları parametre, requestBody ve üst seviye gövde
+şeması metadata'sı için en fazla 16 adımda çözülür; döngü ve çözülemeyen
+referanslar belirsiz kalır. Şema örnekleri çalıştırılmaz.
+
+- `requirements_met`: desteklenen varlık koşulları sağlandı.
+- `requirements_missing`: eksik zorunlu alan/gövde veya yanlış medya türü var.
+- `unknown`: metadata eksik, gövde okunamıyor veya kural desteklenmiyor.
+- `unmatched`: URL/yöntem sözleşmedeki bir işlemle eşleşmiyor.
+
+Bir istekte hem eksik hem belirsiz koşul varsa durum `requirements_missing`
+olur; `unknown` sayısı da korunur. Bu kontrol alan değerinin tipini, aralığını,
+formatını, iç içe zorunlulukları veya iş kurallarını doğrulamaz. Boş veya null
+değer, alanın mevcut olduğu anlamına gelebilir; şema geçerliliği anlamına gelmez.
+Multipart, karmaşık parametre serileştirmesi ve bileşik şemalar belirsizdir.
+
+Native audit yalnız gerçekten baseline denenmiş isteklere bu kontrolü uygular.
+Gövde yapısı mevcut opaque `request_id` ile eşleştirilir; aynı URL/yöntemin
+farklı gövdeleri birbirinin metadata'sını kullanmaz. Ayırt edilemeyen kayıtlar
+belirsiz bırakılır. Native header bilgisi kısmi kabul edilir: açıkça görülen
+alan var sayılır, görünmeyen header/cookie taşıyıcı varsayımlarıyla eksik
+sayılmaz. Cookie jar'daki değerler tahmin edilmez.
+
+Doğrudan `assess_request` kullanımı yalnız metadata değerlendirmesi kaydeder;
+keşif, HTTP denemesi veya zafiyet üretmez. Rapor aynı runtime işleminin aynı
+güvenli değerlendirme sonucunu tekilleştirir; durum sayıları HTTP çağrı sayısı
+değildir. Alan adları/değerleri, header ve gövdeler bu sonuçta saklanmaz.
+Checkpoint sürüm 2 bu güvenli sonuçları korur; eski sürüm 1 kayıtları da
+okunur. Resume sonuçları tarihsel tutar; canlı doğrulama yetkisi kazandırmaz.
+
 ## Native akış
 
 `api_discover` geçerli JSON/operasyon sözleşmesi bulmadan başarı döndürmez.
@@ -83,7 +118,7 @@ matrisine uyum, 2 regresyon uyumsuzluğu, 1 geçersiz fixture ayarıdır.
 
 ## Açık işler
 
-YAML ve yerel ref genişletme, parametre/gövde zorunlulukları, işlem bağımlılıkları,
+YAML ve genel ref/şema genişletme, değer/tip ve iç içe gövde doğrulaması, işlem bağımlılıkları,
 çok origin planlama, okunabilir operasyon görünümü, bütün API wrapper'larının
 aynı gözlem hattına bağlanması ve semantik bulgu kanıtı hâlâ gereklidir.
 `api_full_scan`/BOLA/BFLA sonuçları bu adımda yeni runtime kapsama tamamen

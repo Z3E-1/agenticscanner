@@ -21,6 +21,8 @@ async def run_api_spec_evaluation(version="openapi3"):
             request = Request(method=method, url=API_ORIGIN + path, body=json.dumps(body) if body is not None else None,
                 headers={"Content-Type": "application/json"} if body is not None else {}, content_type="json" if body is not None else "")
             response = await client.send(request, follow_redirects=False)
+            model.assess_request(request.url, request.method, headers=request.headers,
+                                 body=request.body, headers_complete=True)
             model.observe(request.url, request.method, response.status, error=bool(response.error),
                           identity="user", identity_verified=True)
         report = model.report()
@@ -31,7 +33,9 @@ async def run_api_spec_evaluation(version="openapi3"):
             regression_passed=(summary["declared"] == 6 and summary["attempted"] == 5
                 and summary["declared_untested"] == 1 and summary["unmatched_runtime"] == 2
                 and summary["status_counts"]["not_found"] == 1
-                and summary["status_counts"]["method_not_allowed"] == 1))
+                and summary["status_counts"]["method_not_allowed"] == 1
+                and report["request_applicability"]["status_counts"] == {
+                    "requirements_met": 5, "requirements_missing": 0, "unknown": 0, "unmatched": 2}))
         return report
     finally:
         client.close()

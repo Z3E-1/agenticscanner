@@ -4089,6 +4089,8 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 "transport": {"failed_requests": client.failures, "errors": client.errors}}
     return {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
             "_identity_operations": [{"url": request.url, "method": request.method,
+                                      "request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
+                                      "headers": dict(request.headers or {}), "body": request.body,
                                       "observed": request.key() in sm.responses} for request in sm.requests],
             "incomplete": incomplete, "authentication": authentication, "discovered": discovered, "findings": [f.to_dict() for f in fl]}
 

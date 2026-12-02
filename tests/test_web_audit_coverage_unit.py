@@ -218,6 +218,17 @@ def test_crawl_false_only_fetches_configured_seed_not_discovery_paths(cheap_chec
     assert all(request.url == URL for request in transport.requests)
 
 
+def test_api_request_metadata_is_private_and_correlates_with_baseline_shape(cheap_checks):
+    result = asyncio.run(wa.run_web_audit(URL, client=Transport(), crawl=False, time_checks=False,
+        extra_requests=[{"url": URL, "method": "POST", "content_type": "json",
+                         "body": '{"title":"private-body-value"}', "headers": {"Content-Type": "application/json"}}]))
+    operation = next(row for row in result["_identity_operations"] if row["method"] == "POST")
+    points = [row for row in result["coverage"]["active"]["points"] if row["method"] == "POST"]
+    assert points and all(row["request_id"] == operation["request_id"] for row in points)
+    assert operation["body"] == '{"title":"private-body-value"}'
+    assert "private-body-value" not in json.dumps(result["coverage"])
+
+
 def test_caught_probe_transport_error_still_marks_report_incomplete(cheap_checks, monkeypatch):
     class FailingProbeTransport(Transport):
         async def send(self, request, follow_redirects=None):
