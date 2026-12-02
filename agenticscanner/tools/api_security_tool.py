@@ -207,7 +207,7 @@ class APISecurityTool(BaseTool):
         if headers:
             for k, v in headers.items():
                 cmd.extend(["-H", f"{k}: {v}"])
-        baseline = self._run_command(cmd, timeout=10)
+        baseline = self._request(cmd, own_url, timeout=10)
         baseline_status = baseline.stdout.strip().split("\n")[-1] if baseline.stdout else ""
 
         # Test other IDs
@@ -220,7 +220,7 @@ class APISecurityTool(BaseTool):
             if headers:
                 for k, v in headers.items():
                     cmd.extend(["-H", f"{k}: {v}"])
-            result = self._run_command(cmd, timeout=10)
+            result = self._request(cmd, test_url, timeout=10)
             status = result.stdout.strip().split("\n")[-1] if result.stdout else ""
 
             if status == "200" and len(result.stdout) > 50:
@@ -274,7 +274,7 @@ class APISecurityTool(BaseTool):
                 for k, v in user_headers.items():
                     cmd.extend(["-H", f"{k}: {v}"])
 
-            result = self._run_command(cmd, timeout=10)
+            result = self._request(cmd, url, method=method, timeout=10)
             status = result.stdout.strip()
 
             if status in ("200", "201", "204"):
@@ -316,7 +316,7 @@ class APISecurityTool(BaseTool):
             if body:
                 cmd.extend(["-d", body])
 
-            result = self._run_command(cmd, timeout=5)
+            result = self._request(cmd, url, method=method, body=body, timeout=5)
             status = result.stdout.strip()
             if status == "429":
                 limited = True
@@ -352,7 +352,7 @@ class APISecurityTool(BaseTool):
                 if body:
                     cmd.extend(["-d", body])
 
-                result = self._run_command(cmd, timeout=5)
+                result = self._request(cmd, url, method=method, body=body, timeout=5)
                 if result.stdout.strip() == "429":
                     bypassed = False
                     break
@@ -418,7 +418,7 @@ class APISecurityTool(BaseTool):
                 for k, v in headers.items():
                     cmd.extend(["-H", f"{k}: {v}"])
 
-            result = self._run_command(cmd, timeout=10)
+            result = self._request(cmd, url, method=method, body=payload, timeout=10)
             lines = result.stdout.strip().split("\n")
             status = lines[-1] if lines else ""
             body = "\n".join(lines[:-1])
@@ -469,7 +469,7 @@ class APISecurityTool(BaseTool):
                 for k, v in headers.items():
                     cmd.extend(["-H", f"{k}: {v}"])
 
-            result = self._run_command(cmd, timeout=10)
+            result = self._request(cmd, test_url, timeout=10)
             lines = result.stdout.strip().split("\n")
             status = lines[-1] if lines else ""
             body = "\n".join(lines[:-1])
@@ -537,6 +537,10 @@ class APISecurityTool(BaseTool):
 
         # Discover spec
         spec_result = self.discover_spec(base_url, headers)
+        private = spec_result.parsed_data or {}
+        if spec_result.success and private.get("_api_spec_document") is not None:
+            from agenticscanner.infra.api_runtime import emit_contract
+            emit_contract(private["_api_spec_document"], private["_api_spec_base_url"])
         # Private contracts belong to the discovery consumer, never a report.
         all_results["spec_discovery"] = {key: value for key, value in (spec_result.parsed_data or {}).items()
                                          if not key.startswith("_")}
@@ -574,6 +578,44 @@ class APISecurityTool(BaseTool):
         )
 
     # ---- Internal ----
+
+    def _request(self, command, url, method="GET", body=None, timeout=10):
+        """Run the existing command once and emit a transient HTTP observation."""
+        from agenticscanner.infra.api_runtime import emit_http
+        result = self._run_command(command, timeout=timeout)
+        output = result.stdout if isinstance(result.stdout, str) else ""
+        # All callers explicitly request either status-only or newline+status.
+        if "-o" in command:
+            status_text = output.strip()
+        else:
+            _, separator, tail = output.rpartition("\n")
+            status_text = tail.strip() if separator else ""
+        valid = re.fullmatch(r"[1-5][0-9]{2}", status_text) is not None
+        error = not result.success or result.return_code != 0 or not valid
+        status = int(status_text) if valid else 0
+        # Preserve only unambiguous headers from the actual structured argv.
+        # A dict merge would hide repeated -H values and can misbind credentials.
+        supplied, repeated = {}, set()
+        skip_value = False
+        for index, option in enumerate(command[:-1]):
+            if skip_value:
+                skip_value = False
+                continue
+            if option in {"-H", "-d", "-X", "-o", "-w"}:
+                skip_value = True
+            if option != "-H":
+                continue
+            name, separator, value = command[index + 1].partition(":")
+            if not separator:
+                continue
+            name = name.strip().lower()
+            if name in supplied or name in repeated:
+                repeated.add(name)
+                supplied.pop(name, None)
+            else:
+                supplied[name] = value.lstrip()
+        emit_http(url, method, supplied, body, status, error)
+        return result
 
     def _parse_openapi(self, content: str) -> dict:
         """Parse OpenAPI/Swagger specification."""

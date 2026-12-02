@@ -61,8 +61,9 @@ Doğrudan `assess_request` kullanımı yalnız metadata değerlendirmesi kaydede
 keşif, HTTP denemesi veya zafiyet üretmez. Rapor aynı runtime işleminin aynı
 güvenli değerlendirme sonucunu tekilleştirir; durum sayıları HTTP çağrı sayısı
 değildir. Alan adları/değerleri, header ve gövdeler bu sonuçta saklanmaz.
-Checkpoint sürüm 2 bu güvenli sonuçları korur; eski sürüm 1 kayıtları da
-okunur. Resume sonuçları tarihsel tutar; canlı doğrulama yetkisi kazandırmaz.
+Checkpoint sürüm 3 bu güvenli sonuçları ve gözlem kaynaklarını korur; eski sürüm
+1/2 kayıtları da okunur. Resume sonuçları tarihsel tutar; canlı doğrulama yetkisi
+kazandırmaz. Eski gözlemlerde kaynak etiketi bulunmayabilir.
 
 ## Native akış
 
@@ -87,6 +88,45 @@ alanları filtrelenir.
 Login kanıtı her işlemin kendi origin'i için kontrol edilir; başka origin'deki
 ek istek aynı audit içinde 200 dönse bile doğrulanmış kimliğe yükseltilmez.
 Eşdeğer base URL'nin sondaki `/` farkı aynı sözleşmeyi iki kez saydırmaz.
+
+### Diğer HTTP API wrapper'ları
+
+Native `api_bola`, `api_bfla`, `api_ratelimit`, `api_mass_assign` ve
+`api_full_scan` mevcut curl çağrılarının somut URL/yöntem, HTTP kodu ve taşıma
+sonucunu aynı kapsam modeline iletir. İstek üretimi veya dispatcher izinleri
+genişletilmez. BOLA'nın temel ve farklı ID istekleri somut yollarıyla eşleşir;
+mass-assignment istekleri kendi gövdeleriyle varlık kontrolüne girer.
+
+Gözlemlerde sabit `source` etiketi vardır. Aynı runtime işlem/kimlik/kaynak için
+aynı kod/hata sonucu tekilleştirilir, farklı sonuçlar korunur. Örneğin 200→429
+geçişinde iki HTTP kodu raporda kalır; 429 erişim başarısına dönüşmez. Bunlar
+benzersiz sonuç varyantlarıdır; toplam istek sayısı veya zaman sıralı trafik
+günlüğü değildir. Native web audit kaynağı `web_audit`, doğrudan model kullanımı
+`caller` olarak işaretlenir.
+
+İstek göndermek için çağrılan taşıyıcı başarısızsa veya geçerli HTTP kodu
+alınamıyorsa `error` kaydedilir. Politika reddi yürütülmüş bir istek sayılmaz ve
+normal hata/başarıya çevrilmeden yayılır. Native wrapper taşıma/gözlem hatası,
+oturum değişimi veya hiç HTTP kanıtı olmaması durumunda eksik sonuç döndürür.
+Login kanıtının origin ve gönderilen kimlik bilgileriyle eşleşmesi gerekir;
+eksik/farklı header veya cookie doğrulanmış kimliğe yükseltilmez.
+Native rate-limit wrapper'ının oturum cookie'sini atlaması da düzeltildi;
+yapılandırılmış cookie diğer HTTP API wrapper'larıyla aynı şekilde iletilir.
+Yinelenen `-H` alanları tek bir kesin header değeri gibi değerlendirilmez;
+bu alanlar metadata'da belirsiz bırakılır, mevcut istekler değiştirilmez.
+
+`api_full_scan` kendi bulduğu geçerli sözleşmeyi BFLA/rate-limit isteklerinden
+önce kaydeder. Sözleşme keşif probu, uygulama operasyonu denemesi sayılmaz.
+Ham sözleşme, credential, istek gövdesi ve yanıt metni gözlem raporuna konmaz.
+Olay bağlayıcısı çağrı/görev bağlamındadır, iç içe çağrılarda ve istisnada eski
+gözlemci geri yüklenir. Rapor metadata'sı yalnız güvenli hash/durum alanlarıdır.
+
+HPP'nin mevcut HTTP metodu aynı olay bağlayıcısını destekler, fakat yeni native
+HPP dispatcher aracı eklenmemiştir. gRPC reflection bu HTTP/OpenAPI eşlemesine
+dahil değildir. Legacy bulgu heuristikleri bu adımda semantik doğrulamaya
+dönüştürülmemiştir; eski `CONFIRMED` metni veya HTTP 2xx tek başına bulgu kanıtı
+olarak kabul edilmemelidir. Native legacy `api_spec` GraphQL probu ve diğer
+HTTP araç aileleri de bu wrapper kapsamının dışındadır.
 
 JSON motor raporunun `api_coverage.current` alanı güncel kayıtları,
 `historical` alanı eski checkpoint'leri içerir. İki checkpoint yolu bu geçmişi
@@ -119,8 +159,8 @@ matrisine uyum, 2 regresyon uyumsuzluğu, 1 geçersiz fixture ayarıdır.
 ## Açık işler
 
 YAML ve genel ref/şema genişletme, değer/tip ve iç içe gövde doğrulaması, işlem bağımlılıkları,
-çok origin planlama, okunabilir operasyon görünümü, bütün API wrapper'larının
-aynı gözlem hattına bağlanması ve semantik bulgu kanıtı hâlâ gereklidir.
-`api_full_scan`/BOLA/BFLA sonuçları bu adımda yeni runtime kapsama tamamen
-taşınmış değildir. Gerçek servis, hedef, SSH veya AI bağlantısı kullanılmamıştır;
+çok origin planlama, okunabilir operasyon görünümü, diğer araç aileleri ve
+semantik bulgu kanıtı hâlâ gereklidir. Yukarıdaki HTTP wrapper kapsamının
+semantik yetki/iş kuralı kanıtıyla tamamlanması gerekir.
+Gerçek servis, hedef, SSH veya AI bağlantısı kullanılmamıştır;
 laboratuvar/platform uyumluluğu ve genel tespit doğruluğu kanıtlanmış sayılmaz.

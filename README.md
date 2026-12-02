@@ -55,6 +55,9 @@ contract matcher, including missing routes, wrong methods and unattempted work.
 The report also checks required parameter/body presence against supplied request
 metadata, independently of HTTP attempts. Missing metadata and unsupported schema
 rules remain unknown; a presence match does not establish schema validity or a finding.
+Native BOLA/BFLA, rate-limit, mass-assignment and API full-scan wrappers now feed
+their actual HTTP outcomes into the same report, with source labels and distinct
+status transitions. Transport failures and missing runtime evidence are incomplete.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 

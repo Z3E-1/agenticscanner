@@ -1,5 +1,6 @@
 """Native API metadata/observation bridge. Importing a spec never sends requests."""
 from copy import deepcopy
+from contextlib import contextmanager
 import hashlib
 import json
 from urllib.parse import urlsplit
@@ -51,17 +52,86 @@ def _origin(url):
     return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
+def _api_identity(executor, context):
+    if getattr(executor, "_api_identity_fingerprint", None) != context["fingerprint"]:
+        executor._api_identity_generation = getattr(executor, "_api_identity_generation", 0) + 1
+        executor._api_identity_fingerprint = context["fingerprint"]
+    return f"{context['role']}_g{executor._api_identity_generation}" if context["auth_configured"] else "anonymous"
+
+
+def _auth_sent(executor, headers):
+    if not isinstance(headers, dict):
+        return False
+    lowered = {}
+    for name, value in headers.items():
+        if not isinstance(name, str) or name.lower() in lowered:
+            return False
+        lowered[name.lower()] = value
+    if any(lowered.get(name.lower()) != value for name, value in (getattr(executor, "_auth_headers", {}) or {}).items()):
+        return False
+    expected_cookies = getattr(executor, "_auth_cookies", {}) or {}
+    sent = str(lowered.get("cookie", ""))
+    pairs = dict(part.strip().split("=", 1) for part in sent.split(";") if "=" in part)
+    return all(pairs.get(name) == str(value) for name, value in expected_cookies.items())
+
+
+@contextmanager
+def capture_api_runtime(executor, target, source):
+    """Bind actual wrapper events to the credential epoch; retain no raw events."""
+    from agenticscanner.infra.api_runtime import observe_api_events
+    bound = identity_context(executor, target)
+    summary = {"observed": 0, "errors": 0, "incomplete": False}
+    def receive(kind, event):
+        if identity_context(executor)["fingerprint"] != bound["fingerprint"]:
+            summary["incomplete"] = True
+            return
+        try:
+            if kind == "contract":
+                register_api_spec(executor, event["document"], event["base_url"])
+                return
+            summary["observed"] += 1
+            summary["errors"] += int(event["error"])
+            summary["incomplete"] |= event["error"]
+            if not isinstance(event["method"], str) or event["method"] != event["method"].upper():
+                raise ValueError("Noncanonical HTTP method")
+            context = identity_context(executor, event["url"])
+            verified = context["verified"] and _auth_sent(executor, event["headers"])
+            identity = _api_identity(executor, bound)
+            if not bound["auth_configured"] and any(str(name).lower() in {
+                    "authorization", "cookie", "proxy-authorization", "x-api-key"} for name in event["headers"]):
+                identity, verified = "unverified_identity", False
+            seen = getattr(executor, "_api_observed", None)
+            if seen is None:
+                seen = executor._api_observed = set()
+            for key, model in getattr(executor, "_api_coverage_models", {}).items():
+                if _origin(event["url"]) != executor._api_coverage_origins[key]:
+                    continue
+                # Supplied headers are positive evidence; curl adds defaults.
+                model.assess_request(event["url"], event["method"], headers=event["headers"],
+                                     body=event["body"], headers_complete=False)
+                stamp = (key, identity_operation_id(event["url"], event["method"]), identity,
+                         verified, source, event["status_code"], event["error"])
+                if stamp not in seen:
+                    model.observe(event["url"], event["method"], event["status_code"],
+                        error=event["error"], identity=identity, identity_verified=verified, source=source)
+                    seen.add(stamp)
+        except (ValueError, TypeError, KeyError):
+            summary["incomplete"] = True
+    with observe_api_events(receive):
+        try:
+            yield summary
+        finally:
+            if identity_context(executor)["fingerprint"] != bound["fingerprint"]:
+                summary["incomplete"] = True
+
+
 def record_api_audit(executor, bound_context, result, operations):
     if identity_context(executor)["fingerprint"] != bound_context["fingerprint"]:
         return False
     models = getattr(executor, "_api_coverage_models", {})
     if not models:
         return True
-    if getattr(executor, "_api_identity_fingerprint", None) != bound_context["fingerprint"]:
-        executor._api_identity_generation = getattr(executor, "_api_identity_generation", 0) + 1
-        executor._api_identity_fingerprint = bound_context["fingerprint"]
-    identity = (f"{bound_context['role']}_g{executor._api_identity_generation}"
-                if bound_context["auth_configured"] else "anonymous")
+    identity = _api_identity(executor, bound_context)
     index = {}
     for operation in operations:
         try:
@@ -96,12 +166,14 @@ def record_api_audit(executor, bound_context, result, operations):
                 headers=operation.get("headers"), body=operation.get("body"),
                 body_complete="body" in operation)
             target_verified = identity_context(executor, operation["url"])["verified"]
-            stamp = (key, point["operation_id"], identity, target_verified)
+            code = point.get("baseline_status", 0)
+            error = failed_baseline or point.get("baseline_error", False)
+            stamp = (key, point["operation_id"], identity, target_verified, "web_audit", code, error)
             if stamp in seen:
                 continue
             model.observe(operation["url"], operation["method"], point.get("baseline_status", 0),
                           error=failed_baseline or point.get("baseline_error", False),
-                          identity=identity, identity_verified=target_verified)
+                          identity=identity, identity_verified=target_verified, source="web_audit")
             seen.add(stamp)
     return True
 

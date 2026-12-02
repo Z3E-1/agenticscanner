@@ -120,10 +120,11 @@ def test_error_zero_status_and_duplicate_observation_contract():
     observed = coverage.observe(BASE + "/users/123", "GET", 0, error=True)
     assert observed["status"] == "error" and observed["status_code"] is None
     assert coverage.report()["summary"]["errors"] == 1
+    coverage.observe(BASE + "/users/123", "GET", 200)
     with pytest.raises(ValueError):
         coverage.observe(BASE + "/users/123", "GET", 200)
     coverage.observe(BASE + "/users/456", "GET", 200)
-    assert coverage.report()["summary"]["observed"] == 2
+    assert coverage.report()["summary"]["observed"] == 3
 
 
 def test_discovery_is_idempotent_and_reports_omit_paths_queries_examples():

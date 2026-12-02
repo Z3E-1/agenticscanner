@@ -74,6 +74,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -90,6 +91,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -124,6 +126,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -140,6 +143,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -156,6 +160,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -1790,6 +1795,53 @@
     }
   ],
   "evidence_records": [
+    {
+      "id": "api-wrapper-http-coverage",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:api_bola",
+        "tool:api_bfla",
+        "tool:api_ratelimit",
+        "tool:api_mass_assign",
+        "tool:api_full_scan"
+      ],
+      "summary": "Existing HTTP API wrapper requests feed common contract coverage with fixed source labels, distinct HTTP status/error outcomes and request-presence assessments. Fake command results exercise actual native handlers, full-scan contract registration before business calls, credential/origin binding, context change, policy propagation, task-local observer cleanup and historical schema 1/2 compatibility. No target/SSH/AI execution, new dispatcher permission, semantic vulnerability confirmation or lab certification.",
+      "references": [
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_actual_native_handlers_bind_runtime_observations"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_actual_rate_limit_loop_preserves_200_to_429_transition"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_full_scan_registers_contract_before_business_requests_and_keeps_private_data_out"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_native_handler_returns_incomplete_on_transport_failure"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_authenticated_identity_requires_credentials_in_outgoing_request"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_native_rate_limit_handler_forwards_current_session_cookies"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_policy_denial_propagates_and_observer_is_restored"
+        },
+        {
+          "path": "tests/test_api_runtime_unit.py",
+          "symbol": "test_concurrent_tasks_do_not_share_observers"
+        }
+      ]
+    },
     {
       "id": "api-contract-runtime-coverage",
       "kind": "regression",

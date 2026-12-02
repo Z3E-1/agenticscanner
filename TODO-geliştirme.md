@@ -213,7 +213,7 @@ Uygulama yollarını kimlik doğrulanmış durum, kullanıcı rolü, HTTP yönte
 
 ### API-1 — API tanımı ile runtime kapsamını eşleştir
 
-**Durum: [~] — JSON OpenAPI/Swagger operasyon eşleştirmesi, parametre/gövde varlık kontrolü, native import/audit, checkpoint/JSON rapor ve yerel kabul hazır; bütün API wrapper'ları ve semantik işlem kapsamı açık.**
+**Durum: [~] — JSON OpenAPI/Swagger operasyon eşleştirmesi, parametre/gövde varlık kontrolü, native HTTP API wrapper gözlemleri, checkpoint/JSON rapor ve yerel kabul hazır; genel şema ve semantik işlem kapsamı açık.**
 
 2026-12-03: [API kapsam modeli](agenticscanner/infra/api_coverage.py) tanımlı/keşfedilmiş/gerçekten denenmiş işlemleri ayırır; statik path önce seçilir, yöntem ve template belirsizliği korunur. HTTP 404/405, transport hatası ve redirect, temiz/tamamlanmış sonuca dönüştürülmez. `api_discover` ve legacy `api_spec` başarılı HTTP/JSON sözleşmesini [native bağlayıcıya](agenticscanner/infra/api_session.py) kaydeder. Üretilmiş örnek kuyrukları runtime keşfi/testi değildir. Native web audit baseline'ları sözleşmeyle eşleşir; kimlik değişimi karışmaz, login redirect'inin son 200'ü başarı sayılmaz. Güncel kapsam JSON raporu/supervisor özetine, hash geçmişi iki checkpoint'e bağlandı; resume tekrar import ister. Private rawschema alanlarının full-scan stdout'una sızması da kapatıldı.
 
@@ -226,6 +226,12 @@ OpenAPI/Swagger tanımı içe alımını, keşfedilen endpoint/yöntemlerle kar�
 2026-12-03 devamı: zorunlu query/header/cookie/path, gövde/medya türü ve JSON/form üst seviye alan varlığı [istek koşulları modeline](agenticscanner/infra/api_requirements.py) eklendi. Yerel metadata referansları sınırlı ve döngü denetimli çözülür. Native baseline isteğinin gövde yapısı ayrı eşleşir; ayırt edilemeyen metadata belirsizdir. Bu kontrol HTTP denemesi veya şema/tip/iş kuralı doğrulaması değildir. Güvenli sonuçlar sürüm 2 rapor/checkpoint'e taşındı; eski kayıtlar okunur. Sıradaki iş bütün API wrapper gözlemlerini ortak kapsama bağlamak; genel şema doğrulaması ve okunabilir operasyon görünümü açık.
 
 Bu devam adımının doğrulaması: **1237 çevrimdışı test geçti** (45 yeni regresyon; 42 istek koşulu, 2 native entegrasyon, 1 private metadata eşlemesi). Eksik/tam gövde ayrımı, belirsiz provenance, yerel ref döngüsü, bozuk JSON, eski checkpoint uyumu ve güvenli çıktı doğrulandı. README/kapsam kılavuzu ve üretilen yetenek envanteri güncel; hedef taraması veya AI/SSH bağlantısı yapılmadı.
+
+2026-12-03 HTTP wrapper devamı: native BOLA/BFLA, rate-limit, mass-assignment ve full-scan'in gerçek HTTP sonuçları [çağrı bağlayıcısıyla](agenticscanner/infra/api_runtime.py) ortak kapsama alındı. Full-scan sözleşmeyi sonraki uygulama isteklerinden önce kaydeder; keşif probu uygulama testi sayılmaz. Kaynak ve farklı HTTP kodu/hata sonuçları korunur; tekrarlar trafik sayacı iddiası olmadan tekilleşir. Gönderilmeyen credential veya başka origin doğrulanmış kimliğe yükseltilmez. Taşıma/gözlem hatası, oturum değişimi ve HTTP kanıtı olmayan native özet eksik sonuçtur; politika reddi yayılır. Sürüm 3 checkpoint kaynakları korur, eski 1/2 okunur. HPP metodunda olay desteği var; yeni dispatcher yok, gRPC ve GraphQL probu bu HTTP kapsama dahil değil. Sıradaki iş okunabilir operasyon/kapsam görünümü ve genel şema/semantik doğrulama; API-1 bütünüyle kapanmadı.
+
+Aynı incelemede native rate-limit wrapper'ının mevcut oturum cookie'sini atladığı regresyonla gösterilip düzeltildi. Yapılandırılmış cookie artık diğer HTTP API wrapper'ları gibi iletilir. Legacy bulgu heuristiklerinin semantik doğrulamaya dönüştürülmesi FIND-1 kapsamında hâlâ açıktır; bu adım bulgu doğruluğu/laboratuvar başarısı iddiası taşımaz.
+
+HTTP wrapper kabulü: seçili geniş çevrimdışı pakette **1275 test geçti**; son metadata düzenlemesinden sonra ilgili **38 wrapper testi** de geçti. Native handler, 200→429 geçişi, cookie aktarımı, kimlik/origin bağı, politika reddi, gözlemcinin görevler arasında ayrılması, eski checkpoint ve yinelenen header belirsizliği kapsandı. Editör kontrolleri ve üretilen envanter doğrulandı. Hedef/SSH/AI bağlantısı kullanılmadı.
 
 **Kabul:** Kontrollü API fixture'ında tanımdaki ve keşfedilen yollar, yöntemler ve doğrulanmış test sonuçları makinece okunabilir raporlanır.
 

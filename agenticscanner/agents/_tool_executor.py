@@ -3168,8 +3168,12 @@ class ToolExecutor:
         headers = dict(self._auth_headers)
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
-        result = api.test_bola(url, id_param=id_param, valid_id=str(valid_id),
-                               headers=headers if headers else None)
+        from agenticscanner.infra.api_session import capture_api_runtime
+        with capture_api_runtime(self, url, "api_bola") as runtime:
+            result = api.test_bola(url, id_param=id_param, valid_id=str(valid_id),
+                                   headers=headers if headers else None)
+        if runtime["incomplete"] or not runtime["observed"]:
+            return False, "API runtime coverage incomplete; BOLA result requires review."
         vuln = result.parsed_data.get("vulnerable", False) if result.parsed_data else False
         prefix = "[!!!] BOLA CONFIRMED" if vuln else "[*] BOLA not detected"
         return True, f"{prefix}\n{result.stdout[:2000]}"
@@ -3185,7 +3189,11 @@ class ToolExecutor:
         headers = dict(self._auth_headers)
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
-        result = api.test_bfla(url, user_headers=headers if headers else None)
+        from agenticscanner.infra.api_session import capture_api_runtime
+        with capture_api_runtime(self, url, "api_bfla") as runtime:
+            result = api.test_bfla(url, user_headers=headers if headers else None)
+        if runtime["incomplete"] or not runtime["observed"]:
+            return False, "API runtime coverage incomplete; BFLA result requires review."
         vuln = result.parsed_data.get("vulnerable", False) if result.parsed_data else False
         prefix = "[!!!] BFLA CONFIRMED" if vuln else "[*] BFLA not detected"
         return True, f"{prefix}\n{result.stdout[:2000]}"
@@ -3200,8 +3208,14 @@ class ToolExecutor:
             return False, "APISecurityTool not available."
         method = re.sub(r'[^A-Z]', '', args.get("method", "GET").upper()) or "GET"
         headers = dict(self._auth_headers)
-        result = api.test_rate_limit_bypass(url, method=method,
-                                            headers=headers if headers else None)
+        if self._auth_cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
+        from agenticscanner.infra.api_session import capture_api_runtime
+        with capture_api_runtime(self, url, "api_ratelimit") as runtime:
+            result = api.test_rate_limit_bypass(url, method=method,
+                                              headers=headers if headers else None)
+        if runtime["incomplete"] or not runtime["observed"]:
+            return False, "API runtime coverage incomplete; rate limit result requires review."
         vuln = result.parsed_data.get("bypass_found", False) if result.parsed_data else False
         prefix = "[!!!] RATE LIMIT BYPASS FOUND" if vuln else "[*] Rate limit bypass not found"
         return True, f"{prefix}\n{result.stdout[:2000]}"
@@ -3218,14 +3232,18 @@ class ToolExecutor:
         headers = dict(self._auth_headers)
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
-        result = api.test_mass_assignment(url, method=method,
-                                          headers=headers if headers else None)
+        from agenticscanner.infra.api_session import capture_api_runtime
+        with capture_api_runtime(self, url, "api_mass_assign") as runtime:
+            result = api.test_mass_assignment(url, method=method,
+                                            headers=headers if headers else None)
+        if runtime["incomplete"] or not runtime["observed"]:
+            return False, "API runtime coverage incomplete; mass assignment result requires review."
         vuln = result.parsed_data.get("vulnerable", False) if result.parsed_data else False
         prefix = "[!!!] MASS ASSIGNMENT VULNERABILITY FOUND" if vuln else "[*] Mass assignment not detected"
         return True, f"{prefix}\n{result.stdout[:2000]}"
 
     def _tool_api_full_scan(self, args: dict) -> tuple[bool, str]:
-        """Run full API security scan (spec discovery + BOLA + BFLA + rate limit + mass assign)."""
+        """Run the API bundle: spec discovery, BFLA and rate-limit checks."""
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
@@ -3235,7 +3253,11 @@ class ToolExecutor:
         headers = dict(self._auth_headers)
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
-        result = api.full_scan(url, headers=headers if headers else None)
+        from agenticscanner.infra.api_session import capture_api_runtime
+        with capture_api_runtime(self, url, "api_full_scan") as runtime:
+            result = api.full_scan(url, headers=headers if headers else None)
+        if runtime["incomplete"] or not runtime["observed"]:
+            return False, "API runtime coverage incomplete; full scan result requires review."
         return result.success, self._truncate(result.stdout)
 
     # ── Auth Attack Tool Handlers (Phase D) ──

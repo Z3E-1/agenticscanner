@@ -15,12 +15,12 @@
 | `ad_enum` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `add_finding` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `add_note` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_bfla` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_bola` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_bfla` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_bola` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_full_scan` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_mass_assign` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_ratelimit` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_full_scan` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_mass_assign` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_ratelimit` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_spec` | Yes | Yes | Yes | blocked_external_runner | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `auth_2fa_bypass` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `auth_jwt_alg` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -137,6 +137,21 @@ Executor-only entries are not automatically exposed by this inventory. Their abs
 Source count: 16 unique template classes.
 
 ## Evidence records
+
+### api-wrapper-http-coverage
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+Existing HTTP API wrapper requests feed common contract coverage with fixed source labels, distinct HTTP status/error outcomes and request-presence assessments. Fake command results exercise actual native handlers, full-scan contract registration before business calls, credential/origin binding, context change, policy propagation, task-local observer cleanup and historical schema 1/2 compatibility. No target/SSH/AI execution, new dispatcher permission, semantic vulnerability confirmation or lab certification.
+
+- [tests/test_api_runtime_unit.py::test_actual_native_handlers_bind_runtime_observations](../tests/test_api_runtime_unit.py#L221)
+- [tests/test_api_runtime_unit.py::test_actual_rate_limit_loop_preserves_200_to_429_transition](../tests/test_api_runtime_unit.py#L119)
+- [tests/test_api_runtime_unit.py::test_full_scan_registers_contract_before_business_requests_and_keeps_private_data_out](../tests/test_api_runtime_unit.py#L251)
+- [tests/test_api_runtime_unit.py::test_native_handler_returns_incomplete_on_transport_failure](../tests/test_api_runtime_unit.py#L235)
+- [tests/test_api_runtime_unit.py::test_authenticated_identity_requires_credentials_in_outgoing_request](../tests/test_api_runtime_unit.py#L137)
+- [tests/test_api_runtime_unit.py::test_native_rate_limit_handler_forwards_current_session_cookies](../tests/test_api_runtime_unit.py#L172)
+- [tests/test_api_runtime_unit.py::test_policy_denial_propagates_and_observer_is_restored](../tests/test_api_runtime_unit.py#L269)
+- [tests/test_api_runtime_unit.py::test_concurrent_tasks_do_not_share_observers](../tests/test_api_runtime_unit.py#L290)
 
 ### api-contract-runtime-coverage
 

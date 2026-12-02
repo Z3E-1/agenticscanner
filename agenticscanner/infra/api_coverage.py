@@ -22,6 +22,7 @@ _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _MAX = 10000
+_SOURCES = frozenset({"caller", "web_audit", "api_bola", "api_bfla", "api_ratelimit", "api_mass_assign", "api_full_scan", "api_hpp"})
 
 
 def _hash(value):
@@ -247,7 +248,9 @@ class ApiCoverage:
         self._applicability[assessment_id] = row
         return deepcopy(row)
 
-    def observe(self, url, method, status_code, error=False, identity="anonymous", identity_verified=False):
+    def observe(self, url, method, status_code, error=False, identity="anonymous", identity_verified=False, source="caller"):
+        if not isinstance(source, str) or source not in _SOURCES:
+            raise ValueError("Invalid API observation source")
         if not isinstance(identity, str) or not _LABEL.fullmatch(identity) or type(identity_verified) is not bool or type(error) is not bool:
             raise ValueError("Invalid API identity observation")
         if type(status_code) is int and status_code == 0 and error:
@@ -258,7 +261,7 @@ class ApiCoverage:
             raise ValueError("API observation count limit exceeded")
         discovery = self.discover(url, method)
         identity_verified = identity_verified if identity != "anonymous" else False
-        key = (discovery["runtime_id"], identity, identity_verified)
+        key = (discovery["runtime_id"], identity, identity_verified, source, status_code, error)
         if key in self._observations:
             raise ValueError("API identity/runtime observation already recorded")
         if error:
@@ -275,17 +278,17 @@ class ApiCoverage:
             status, reason = "method_not_allowed", "http_method_not_allowed"
         else:
             status, reason = "unverified", "redirect_inconclusive" if 300 <= status_code < 400 else "http_inconclusive"
-        result = {**discovery, "identity": identity, "identity_verified": identity_verified,
+        result = {**discovery, "identity": identity, "identity_verified": identity_verified, "source": source,
                   "status_code": status_code, "status": status, "observation_reason": reason}
         self._observations[key] = result
         return deepcopy(result)
 
     def export_state(self):
-        return {"schema_version": 2, "spec_sha256": self.spec_sha256,
+        return {"schema_version": 3, "spec_sha256": self.spec_sha256,
                 "request_applicability": deepcopy(sorted(self._applicability.values(), key=lambda row: json.dumps(row, sort_keys=True))),
                 "operations": [{"operation_id": key, "method": value["method"]} for key, value in sorted(self._operations.items())],
                 "discoveries": deepcopy(sorted(self._discoveries.values(), key=lambda row: row["runtime_id"])),
-                "observations": deepcopy(sorted(self._observations.values(), key=lambda row: (row["runtime_id"], row["identity"], row["identity_verified"])))}
+                "observations": deepcopy(sorted(self._observations.values(), key=lambda row: json.dumps(row, sort_keys=True)))}
 
     def report(self):
         return _report(self.export_state())
@@ -301,7 +304,7 @@ def _report(state):
     attempted = {row["operation_id"] for row in state["observations"] if row["matched"]}
     statuses = Counter(row["status"] for row in state["observations"])
     applicability = state.get("request_applicability", [])
-    return {"schema_version": 2, "spec_sha256": state["spec_sha256"],
+    return {"schema_version": 3, "spec_sha256": state["spec_sha256"],
             "request_applicability": {"evidence_kind": "request_requirement_presence", "assessments": deepcopy(applicability),
                 "status_counts": {status: sum(row["status"] == status for row in applicability)
                                   for status in ("requirements_met", "requirements_missing", "unknown", "unmatched")}},
@@ -331,7 +334,7 @@ def _validate_match(row, operations):
 def _validate_state(state):
     base_fields = {"schema_version", "spec_sha256", "operations", "discoveries", "observations"}
     if (not isinstance(state, Mapping) or "schema_version" not in state
-            or type(state["schema_version"]) is not int or state["schema_version"] not in (1, 2)
+            or type(state["schema_version"]) is not int or state["schema_version"] not in (1, 2, 3)
             or set(state) != (base_fields if state["schema_version"] == 1 else base_fields | {"request_applicability"})
             or not isinstance(state["spec_sha256"], str) or not _HASH.fullmatch(state["spec_sha256"])
             or any(not isinstance(state[key], list) or len(state[key]) > _MAX for key in ("operations", "discoveries", "observations"))):
@@ -379,12 +382,17 @@ def _validate_state(state):
             raise ValueError("Duplicate checkpoint discovery")
         discoveries[row["runtime_id"]] = row
     for row in state["observations"]:
-        if (not isinstance(row, dict) or set(row) != fields | {"identity", "identity_verified", "status_code", "status", "observation_reason"}
+        observation_fields = fields | {"identity", "identity_verified", "status_code", "status", "observation_reason"}
+        if state["schema_version"] == 3:
+            observation_fields |= {"source"}
+        if (not isinstance(row, dict) or set(row) != observation_fields
                 or not isinstance(row["runtime_id"], str) or row["runtime_id"] not in discoveries
                 or any(row[key] != discoveries[row["runtime_id"]][key] for key in fields)
                 or not isinstance(row["identity"], str) or not _LABEL.fullmatch(row["identity"])
                 or type(row["identity_verified"]) is not bool or row["identity"] == "anonymous" and row["identity_verified"]):
             raise ValueError("Invalid checkpoint observation")
+        if state["schema_version"] == 3 and (not isinstance(row["source"], str) or row["source"] not in _SOURCES):
+            raise ValueError("Invalid checkpoint observation source")
         code, status = row["status_code"], row["status"]
         if code is not None and (type(code) is not int or not 100 <= code <= 599):
             raise ValueError("Invalid checkpoint HTTP status")
@@ -405,6 +413,8 @@ def _validate_state(state):
         if (status, row["observation_reason"]) != expected:
             raise ValueError("Inconsistent checkpoint outcome")
         key = (row["runtime_id"], row["identity"], row["identity_verified"])
+        if state["schema_version"] == 3:
+            key += (row["source"], code, status == "error")
         if key in seen:
             raise ValueError("Duplicate checkpoint observation")
         seen.add(key)
