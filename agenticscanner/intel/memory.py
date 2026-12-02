@@ -53,6 +53,8 @@ class ScanSession:
     execution_policy: Optional[dict] = None
     policy_required: bool = False
     policy_journal_required: bool = False
+    identity_coverage: Optional[dict] = None
+    web_audit_coverage: list = field(default_factory=list)
 
 
 class SessionManager:

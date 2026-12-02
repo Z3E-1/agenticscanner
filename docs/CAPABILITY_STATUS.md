@@ -100,7 +100,7 @@
 | `theharvester` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wafw00f` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wayback_urls` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
+| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
 | `websocket_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `whatweb` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `xss_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -137,6 +137,17 @@ Executor-only entries are not automatically exposed by this inventory. Their abs
 Source count: 16 unique template classes.
 
 ## Evidence records
+
+### native-identity-planner-history
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+Native engine identity/method binding, actual baseline access observations, identity-scoped fallback attempts, both checkpoints and JSON history. Resume preserves opaque historical evidence without restoring live authentication; mid-call account changes stay incomplete. Tests use real method bodies, fake transports and temporary local sessions. Single-origin advisory access planning is not semantic authorization, whole-AI enforcement, detector completeness or lab/VM certification.
+
+- [tests/test_engine_identity_integration.py::test_native_planner_attempts_are_scoped_to_identity_and_method](../tests/test_engine_identity_integration.py#L64)
+- [tests/test_engine_identity_integration.py::test_real_checkpoint_and_resume_preserve_history_without_restoring_login](../tests/test_engine_identity_integration.py#L139)
+- [tests/test_engine_identity_integration.py::test_real_native_audit_binds_identity_and_persists_safe_snapshot](../tests/test_engine_identity_integration.py#L193)
+- [tests/test_engine_identity_integration.py::test_real_report_prefix_sanitizes_private_path_parameter](../tests/test_engine_identity_integration.py#L179)
 
 ### protected-login-identity-proof
 

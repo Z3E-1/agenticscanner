@@ -16,6 +16,12 @@ _ACCESS = frozenset({"allowed", "denied", "unknown"})
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 
 
+def identity_operation_id(url, method):
+    """Shared opaque operation reference used by native HTTP observations."""
+    canonical, _origin = _url(url)
+    return hashlib.sha256((_method(method) + "\0" + canonical).encode()).hexdigest()
+
+
 def _url(value):
     if (not isinstance(value, str) or not value or len(value) > 8192
             or any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value):
@@ -109,7 +115,7 @@ class IdentityCoverage:
             key = (url, method)
             if key in self._operations:
                 raise ValueError("Duplicate operation")
-            operation_id = hashlib.sha256((method + "\0" + url).encode("utf-8")).hexdigest()
+            operation_id = identity_operation_id(url, method)
             self._operations[key] = operation_id
             for name, identity in self._identities.items():
                 eligible = name == "anonymous" or identity["verified"]

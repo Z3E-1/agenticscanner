@@ -342,6 +342,11 @@ class AgenticPentestEngine(ExploitationMixin):
             if s["status"] in ("running", "paused"):
                 loaded = pinned
                 if loaded:
+                    from agenticscanner.infra.identity_session import restore_identity_history
+                    from agenticscanner.infra.coverage_history import validate_web_coverage_history
+                    self.executor._web_audit_coverage = validate_web_coverage_history(
+                        getattr(loaded, "web_audit_coverage", []), historical=True)
+                    restore_identity_history(self, getattr(loaded, "identity_coverage", None))
                     self.iteration = loaded.iteration
                     self.kb.technologies = loaded.technologies
                     self.kb.open_ports = loaded.open_ports
@@ -556,6 +561,12 @@ class AgenticPentestEngine(ExploitationMixin):
             never_manual = [t for t in KEY_MANUAL if not used.get(t)]
             top = ", ".join(f"{t}x{n}" for t, n in used.most_common(6)) or "none yet"
             parts = [f"Tools used so far: {top}."]
+            from agenticscanner.infra.identity_session import identity_plan_report
+            identity = identity_plan_report(self)
+            parts.append(f"Current live identity: {identity['current_identity'] or 'unverified'}. "
+                         f"Pending HTTP-access observations: {identity['pending_cells']}; "
+                         f"historical observations: {len(identity['historical_observations'])}. "
+                         "Historical access is not a live login or completed vulnerability coverage.")
             if never_vuln:
                 parts.append("NOT-YET-TRIED vuln checks: " + ", ".join(never_vuln[:12]) + ".")
             if never_manual:
@@ -1034,7 +1045,8 @@ class AgenticPentestEngine(ExploitationMixin):
                 cells.append(("lfi_test", {"url": url, "param": nm}, (nb, nm, "lfi")))
             if nm.lower() in self._CMDI_PARAM_HINTS:
                 cells.append(("commix_test", {"url": url, "param": nm}, (nb, nm, "cmdi")))
-        return cells
+        from agenticscanner.infra.identity_session import filter_identity_candidates
+        return filter_identity_candidates(self, cells)
 
     def _planner_next_action(self):
         """ORCH-4: the next UNATTEMPTED coverage cell as (tool, args), or (None, None). sqli first,
@@ -1044,18 +1056,19 @@ class AgenticPentestEngine(ExploitationMixin):
         # Priority: sqli cells before xss before lfi/cmdi.
         order = {"sqli": 0, "sqli-form": 0, "xss": 1, "lfi": 2, "cmdi": 3}
         for tool, args, key in sorted(self._coverage_worklist(), key=lambda c: order.get(c[2][2], 9)):
-            if key in attempted:
+            from agenticscanner.infra.identity_session import planner_attempt_key
+            if planner_attempt_key(self, key) in attempted:
                 continue
             # a GET sqli cell whose base is already confirmed adds nothing
-            if key[2] == "sqli" and key[0] in confirmed:
-                continue
+            # URL-only historical confirmations cannot complete another identity/parameter.
             return tool, args, key
         return None, None, None
 
     def _mark_cov_attempted(self, key) -> None:
         if not key:
             return
-        s = getattr(self, "_cov_attempted", set()); s.add(key); self._cov_attempted = s
+        from agenticscanner.infra.identity_session import planner_attempt_key
+        s = getattr(self, "_cov_attempted", set()); s.add(planner_attempt_key(self, key)); self._cov_attempted = s
 
     def _break_loop(self, action: str, action_input: dict) -> tuple[str, dict]:
         """#1 anti-loop: small models fixate on ONE endpoint even when it yields nothing.
@@ -3294,6 +3307,8 @@ ITER: {self.iteration}/{self.max_iterations}
             return
         try:
             from agenticscanner.intel.memory import ScanSession
+            from agenticscanner.infra.identity_session import export_identity_history
+            from agenticscanner.infra.coverage_history import validate_web_coverage_history
             session = ScanSession(
                 session_id=self.session_id, target=self.target,
                 started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
@@ -3317,6 +3332,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
                 policy_required=self.executor.execution_policy is not None,
                 policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
+                identity_coverage=export_identity_history(self),
+                web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
             )
             self._session_mgr.save(session)
         except Exception as e:
@@ -4374,6 +4391,11 @@ ITER: {self.iteration}/{self.max_iterations}
     # -- Report --
 
     async def _generate_report(self, elapsed: float) -> dict:
+        from agenticscanner.infra.identity_session import sync_identity_planner
+        sync_identity_planner(self)
+        from agenticscanner.infra.coverage_history import validate_web_coverage_history
+        self.executor._web_audit_coverage = validate_web_coverage_history(
+            getattr(self.executor, "_web_audit_coverage", []))
         print(f"\n{'='*70}")
         print(f"  GENERATING REPORT...")
         print(f"{'='*70}")
@@ -4409,6 +4431,7 @@ ITER: {self.iteration}/{self.max_iterations}
             "actions_failed": len(self.kb.failed_actions),
             "action_log": self.kb.actions_taken,
             "web_audit_coverage": getattr(self.executor, "_web_audit_coverage", []),
+            "identity_coverage": self._identity_planner.report() if getattr(self, "_identity_planner", None) is not None else None,
             "authentication": {
                 "verified": bool(getattr(self.executor, "_last_authenticated", False)),
                 "role": (getattr(self.executor, "_auth_login", {}) or {}).get("role", "unverified")
@@ -4631,6 +4654,8 @@ CRITICAL RULES — follow exactly:
         if self._session_mgr:
             try:
                 from agenticscanner.intel.memory import ScanSession
+                from agenticscanner.infra.identity_session import export_identity_history
+                from agenticscanner.infra.coverage_history import validate_web_coverage_history
                 s = ScanSession(
                     session_id=self.session_id, target=self.target,
                     started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
@@ -4655,6 +4680,8 @@ CRITICAL RULES — follow exactly:
                     execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
                     policy_required=self.executor.execution_policy is not None,
                     policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
+                    identity_coverage=export_identity_history(self),
+                    web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
                 )
                 self._session_mgr.save(s)
             except Exception:

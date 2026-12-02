@@ -32,6 +32,9 @@ from agenticscanner.agents.agentic_pentest import AgenticPentestEngine  # noqa: 
 
 def _engine(iteration=5, urls=None):
     e = object.__new__(AgenticPentestEngine)
+    e.target = "http://t"
+    e.executor = types.SimpleNamespace(_auth_cookies={}, _auth_headers={}, _auth_login={},
+                                      _last_authenticated=False, execution_policy=None)
     e.iteration = iteration
     e._scope = None
     e._readonly_hits = {}
@@ -202,13 +205,13 @@ def test_planner_prioritizes_sqli_and_skips_attempted():
     assert key2[2] == "xss"
 
 
-def test_planner_skips_confirmed_sqli_base():
+def test_planner_does_not_treat_url_only_confirmation_as_identity_completion():
     e = _engine()
     e.kb.parameters_found = ["http://t/sqli/?id=1"]
     e._confirmed_inj_bases = {e._norm_base("http://t/sqli/")}
     tool, args, key = e._planner_next_action()
-    # sqli cell skipped (already confirmed) -> first cell offered is xss
-    assert key is None or key[2] != "sqli"
+    # A URL-only legacy confirmation has no identity/parameter authority.
+    assert key[2] == "sqli"
 
 
 # ─────────────── ORCH-4 scope filtering (out-of-scope never driven) ───────────────
@@ -223,6 +226,7 @@ def test_cell_in_scope_filters_foreign_host_when_target_set():
 
 def test_cell_in_scope_allows_when_unconfigured():
     e = _engine()  # no target, no scope
+    del e.target
     assert e._cell_in_scope("http://t/x?id=1") is True
 
 

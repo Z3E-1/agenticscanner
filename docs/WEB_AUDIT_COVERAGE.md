@@ -39,8 +39,9 @@ Alan/rol/parametre başına semantik kapsam matrisi COVER-1'in kalan işidir.
 Araç eksik sonuçta `success=false` döner; mevcut bulgular KB'ye aktarılmaya devam
 eder. İletilen API istekleri eksik çalışmada kuyruktan çıkarılmaz. Araç, kapsam
 snapshot'ını saklar; motor bunu AI rapor zenginleştirmesinden önce JSON içindeki
-`web_audit_coverage` alanına koyar. Bu alan mevcut motor çalışmasının çağrılarını
-içerir; eski oturumların kapsam geçmişi henüz resume checkpoint'ine eklenmez.
+`web_audit_coverage` alanına koyar. Bu alan checkpoint'e de eklenir; resume edilmiş
+eski snapshot'lar `historical=true` taşır. Kimlik/metot kayıtları
+[kimlik planında](IDENTITY_COVERAGE.md) açıklanır; geçmiş canlı yetki sağlamaz.
 HTML/SARIF görünümü ve bütün araçlar için ortak kapsam modeli ayrıca gereklidir.
 
 ## Araştırma araçları

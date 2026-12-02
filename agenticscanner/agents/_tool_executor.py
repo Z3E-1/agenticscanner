@@ -5995,6 +5995,8 @@ class ToolExecutor:
 
         crawl = _bool_arg(args.get("crawl", True), True)
         time_checks = _bool_arg(args.get("time_checks", True), True)
+        from agenticscanner.infra.identity_session import identity_context, record_audit_identity
+        bound_identity = identity_context(self, url)
         try:
             guarded_options = {"request_guard": permit} if permit is not None else {}
             result = run_web_audit_sync(
@@ -6006,13 +6008,27 @@ class ToolExecutor:
                 logger.warning("[web_audit] Guarded audit failed (%s)", type(e).__name__)
                 return False, "web_audit error: guarded_audit_failed"
             return False, f"web_audit error: {type(e).__name__}: {e}"
+        identity_operations = result.pop("_identity_operations", [])
         if result.get("coverage"):
+            changed = identity_context(self)["fingerprint"] != bound_identity["fingerprint"]
+            if changed:
+                result["incomplete"] = True
+                result["coverage"]["status"] = "incomplete"
+                result["coverage"].setdefault("stages", []).append({"stage": "login", "status": "error", "reason": "context_changed"})
+            identity_name = bound_identity["role"] if bound_identity["verified"] or not bound_identity["auth_configured"] else "unverified"
+            result["coverage"]["authentication"] = {"verified": bound_identity["verified"] and not changed,
+                "status": "verified" if bound_identity["verified"] and not changed else "unverified",
+                "role": identity_name, "reason": "context_changed" if changed else
+                    "protected_resource_marker_confirmed" if bound_identity["verified"] else "not_requested"}
+            for point in result["coverage"].get("active", {}).get("points", []):
+                point["identity"] = identity_name if not changed else "unverified"
             from copy import deepcopy
             from hashlib import sha256
             if not hasattr(self, "_web_audit_coverage"):
                 self._web_audit_coverage = []
-            self._web_audit_coverage.append({"seed_id": sha256(url.encode()).hexdigest()[:20],
-                                             "coverage": deepcopy(result["coverage"])})
+            coverage_snapshot = {"seed_id": sha256(url.encode()).hexdigest()[:20],
+                                 "coverage": deepcopy(result["coverage"])}
+            self._web_audit_coverage.append(coverage_snapshot)
         if result.get("error"):
             if permit is not None and not result["error"].startswith("PolicyBlockedError: BLOCKED by execution policy: "):
                 return False, "web_audit error: guarded_audit_failed"
@@ -6029,6 +6045,22 @@ class ToolExecutor:
         findings = result.get("findings", [])
         discovered = result.get("discovered", [])
         self._ingest_web_audit(url, result)
+        engine = getattr(self, "_engine_ref", None)
+        if engine is not None and hasattr(engine, "target") and hasattr(engine, "kb"):
+            try:
+                if not record_audit_identity(engine, bound_identity, result, identity_operations):
+                    result["incomplete"] = True
+                    if result.get("coverage"):
+                        result["coverage"]["status"] = "incomplete"
+                        result["coverage"]["authentication"].update(verified=False, status="unverified", reason="context_changed")
+                        result["coverage"].setdefault("stages", []).append({"stage": "login", "status": "error", "reason": "context_changed"})
+            except (ValueError, TypeError):
+                result["incomplete"] = True
+                if result.get("coverage"):
+                    result["coverage"]["status"] = "incomplete"
+                    result["coverage"].setdefault("stages", []).append({"stage": "point", "status": "error", "reason": "invalid_response"})
+            if result.get("coverage"):
+                coverage_snapshot["coverage"] = deepcopy(result["coverage"])
 
         lines = [f"[web_audit] crawled {result.get('pages', 0)} page(s), "
                  f"{result.get('insertion_points', 0)} insertion point(s), "

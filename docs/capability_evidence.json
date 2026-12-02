@@ -2,6 +2,19 @@
   "schema_version": 1,
   "records": [
     {
+      "id": "native-identity-planner-history",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": ["tool:web_audit"],
+      "summary": "Native engine identity/method binding, actual baseline access observations, identity-scoped fallback attempts, both checkpoints and JSON history. Resume preserves opaque historical evidence without restoring live authentication; mid-call account changes stay incomplete. Tests use real method bodies, fake transports and temporary local sessions. Single-origin advisory access planning is not semantic authorization, whole-AI enforcement, detector completeness or lab/VM certification.",
+      "references": [
+        {"path": "tests/test_engine_identity_integration.py", "symbol": "test_native_planner_attempts_are_scoped_to_identity_and_method"},
+        {"path": "tests/test_engine_identity_integration.py", "symbol": "test_real_checkpoint_and_resume_preserve_history_without_restoring_login"},
+        {"path": "tests/test_engine_identity_integration.py", "symbol": "test_real_native_audit_binds_identity_and_persists_safe_snapshot"},
+        {"path": "tests/test_engine_identity_integration.py", "symbol": "test_real_report_prefix_sanitizes_private_path_parameter"}
+      ]
+    },
+    {
       "id": "protected-login-identity-proof",
       "kind": "regression",
       "scope": "handler_logic",

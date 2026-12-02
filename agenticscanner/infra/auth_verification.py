@@ -56,7 +56,8 @@ def validate_login_verification(login_url, verify_url, success_marker, role="use
         raise ValueError("Verification requires a distinct path on the login origin")
     if not isinstance(success_marker, str) or not success_marker.strip() or len(success_marker) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in success_marker):
         raise ValueError("Invalid verification marker")
-    if not isinstance(role, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", role):
+    if (not isinstance(role, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", role)
+            or role in {"anonymous", "unverified_identity"}):
         raise ValueError("Invalid verification role")
     return {"login_url": login, "verify_url": verify, "success_marker": success_marker, "role": role}
 

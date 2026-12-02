@@ -191,7 +191,7 @@ Yürütme özelliğini ancak SAFE-1 kapsam politikası, RUNNER-1 profil doğrula
 
 ### APP-1 — Kimlik doğrulama ve erişim kapsamı görünürlüğü
 
-**Durum: [~] — native/async login kanıtı, oturum canlılığı, rol/işlem worklist veri modeli ve iki bağımsız uygulamada yerel matris hazır; native planlayıcı ve tam route/rol kapsamı açık.**
+**Durum: [~] — login kanıtı, rol/işlem modeli, iki yerel uygulama, native deterministik planlayıcı ve checkpoint/JSON bağlantısı hazır; çok origin ve tam semantik route/rol kapsamı açık.**
 
 2026-12-03: [ortak login kanıtı](agenticscanner/infra/auth_verification.py), native `login`/`login_and_scan`, async web-audit ve scan CLI'ye bağlandı. `verify_url` + `success_marker` zorunlu; cookie/POST 200 tek başına başarı sayılmaz. Anonim erişim reddi ve oturumlu korumalı sayfa işareti birlikte gerekir. CSRF/hidden/submit alanları korunur; başarısız native deneme mevcut çerezleri değiştirmez; başarılı kimlik değişimi eski cookie/Authorization'ı birleştirmez. Async yeni girişten önce eski kimliği sıfırlar. Oturum kontrolü generic HTTP 200 üzerinden doğrulandı demez. JSON motor raporu ve web-audit kapsamı güvenli kimlik sonucunu taşır.
 
@@ -202,6 +202,10 @@ Güncel kabul: **896 seçili çevrimdışı test birlikte geçti** (Python 3.12.
 Devam adımı: [IdentityCoverage](agenticscanner/infra/identity_coverage.py) açık kimlik × URL × yöntem hücrelerini üretir; doğrulanmamış rol yürütülebilir listeye girmez. Beklenen erişim ve HTTP gözlemi ayrı kalır; bilinmeyen/redirect/hata/denenmemiş hücre eşleşmiş sayılmaz. `evaluate-identities`, [HTML ve bağımsız JSON API fixture'larında](docs/IDENTITY_COVERAGE.md) üç kimlikle GET/PATCH için 18 hücreyi yürütür (9 izin, 9 ret). Yanlış login, HTTP/transport hatası ve politika uyuşmazlığı negatifleri vardır. Bu bir yerel kabul/worklist katmanıdır; native JSON login, motor planlayıcısı, bütün route/parametre kapsamı veya otomatik yetkilendirme zafiyeti doğrulaması değildir. Sıradaki iş, bu modeli native planlayıcı/rapor/oturum geçmişine bağlamaktır.
 
 Bu devam adımının kabulü: **980 seçili çevrimdışı test birlikte geçti** (önceki 896 + 57 iş listesi + 21 JSON API fixture + 6 matris entegrasyonu). [Veri modeli](tests/test_identity_coverage_unit.py), [ikinci uygulama](tests/test_api_auth_fixture_unit.py) ve [CLI/matris negatifleri](tests/test_identity_evaluation_unit.py) dahildir. Değişen Python dosyalarının editör tanıları, envanter/kanıt güncelliği ve Git boşluk kontrolü temizdir. Testler gerçek tarama veya AI bağlantısı kullanmaz.
+
+Native entegrasyon: [kimlik planlayıcısı](agenticscanner/infra/identity_planner.py) ve [motor bağlayıcısı](agenticscanner/infra/identity_session.py), keşfedilen GET/form yöntemlerini mevcut deterministik fallback'e bağlar. Yapılandırılmış fakat doğrulanmamış rol iş üretemez; yeni rol/yöntem/login yürütülmez. Deneme anahtarı nesil/kimlik/yöntem taşır; URL-only confirmation başka rol/parametre için tamamlanma sayılmaz. Native audit gerçek baseline kodunu kaydeder; çağrı içi kimlik değişimi eksik sonuçtur. Başarısız login'in koruduğu eski kimlik yanlış etiketlenmez. İki checkpoint kimlik ve doğrulanmış web kapsamı geçmişini saklar; resume gözlemleri tarihsel tutar, canlı yetki yüklemez. JSON raporu ve supervisor kapsam özeti kimlik planını gösterir. [Sınırlar](docs/IDENTITY_COVERAGE.md): tek origin, ilk baseline erişim gözlemi, semantik rol yetkisi değil; bütün AI/araç yollarının ortak kapsamı ve çok origin desteği açık. Sıradaki kod işi bu sınırlara ve API-1 operasyon eşlemesine ilerlemektir.
+
+Bu native bağlantının kabulü: **1.064 seçili çevrimdışı test birlikte geçti** (önceki 980 + 31 native planlayıcı + 37 güvenli geçmiş + 16 motor entegrasyonu). Eski orchestration dosyasındaki 24 test ayrı süreçte geçti; yeni kimlik/metot anlamına göre URL-only confirmation testi güncellendi. [Gerçek native metot/checkpoint testleri](tests/test_engine_identity_integration.py), [planlayıcı testleri](tests/test_identity_planner_unit.py) ve [geçmiş doğrulaması](tests/test_coverage_history_unit.py) gerçek taşıyıcı yerine sahte yanıtlar ve geçici yerel oturum dosyaları kullanır. Editör tanıları, envanter/kanıt güncelliği ve Git boşluk kontrolü temizdir. Bu, bütün APP-1/COVER-1 kapsamının veya canlı VM desteğinin kapanışı değildir.
 
 Uygulama yollarını kimlik doğrulanmış durum, kullanıcı rolü, HTTP yöntemi ve test edilebilirlik durumuyla takip et. Login başarısının yalnızca çerez alınmasına göre raporlanmasını önle; doğrulamayı kontrollü korumalı sayfa sinyaliyle ilişkilendir.
 
@@ -253,7 +257,7 @@ Bulgu kanıtını, ilk görüldüğü taramayı ve yeniden doğrulama sonucunu s
 
 ### COVER-1 — Kapsam ve tamamlanma raporu
 
-**Durum: [~] — native web audit çağrı/hata/bütçe kapsamı ve JSON motor raporu hazır; sınıfa özgü semantik kapsam, oturum geçmişi ve diğer araçlar açık.**
+**Durum: [~] — native web audit kapsamı, kimlik/metot kaydı, JSON raporu ve checkpoint geçmişi hazır; sınıfa özgü semantik kapsam, çok origin ve diğer araçlar açık.**
 
 2026-12-03: `audit_point` baseline/detector hatasını boş başarıya çevirmez; diğer bulgular korunur. Statik atlama ve nokta bütçesi nedeniyle denenmeyen işler ayrılır; crawler fetch hatası ve sayfa bütçesinden kalan iş sayısını kaydeder. Login/extra-request/mining/stored-XSS aşama hataları, yutulmuş transport hataları ve politika retleri eksik sonuç üretir. Native handler eksik durumda false döner, mevcut bulguları işler ve API kuyruğunu korur. Kapsam snapshot'ları mevcut motor çalışmasının nihai JSON raporuna AI zenginleştirmesinden önce `web_audit_coverage` alanıyla taşınır. `completed_calls` yalnız detector metodunun döndüğünü belirtir; temiz veya sınıfa uygun test yapılmış demek değildir. [Sözleşme ve kalan sınırlar](docs/WEB_AUDIT_COVERAGE.md).
 
