@@ -2044,6 +2044,20 @@ def evaluate_identities():
         raise typer.Exit(2)
 
 
+@app.command(name="evaluate-api-spec")
+def evaluate_api_spec(version: str = typer.Option("openapi3", "--version", help="openapi3 or swagger2 fixture")):
+    """Compare API declarations and real in-memory observations; no target connections."""
+    from agenticscanner.evaluation.api_spec_runner import run_api_spec_evaluation
+    try:
+        result = asyncio.run(run_api_spec_evaluation(version))
+    except ValueError:
+        typer.echo("Unsupported or invalid API fixture configuration", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
 @app.command()
 def status():
     """Show system status - tools, AI providers, SSH, ZAP, Burp."""

@@ -344,6 +344,8 @@ class AgenticPentestEngine(ExploitationMixin):
                 if loaded:
                     from agenticscanner.infra.identity_session import restore_identity_history
                     from agenticscanner.infra.coverage_history import validate_web_coverage_history
+                    from agenticscanner.infra.api_session import restore_api_history
+                    restore_api_history(self.executor, getattr(loaded, "api_coverage_history", []))
                     self.executor._web_audit_coverage = validate_web_coverage_history(
                         getattr(loaded, "web_audit_coverage", []), historical=True)
                     restore_identity_history(self, getattr(loaded, "identity_coverage", None))
@@ -567,6 +569,15 @@ class AgenticPentestEngine(ExploitationMixin):
                          f"Pending HTTP-access observations: {identity['pending_cells']}; "
                          f"historical observations: {len(identity['historical_observations'])}. "
                          "Historical access is not a live login or completed vulnerability coverage.")
+            from agenticscanner.infra.api_session import api_coverage_report
+            api = api_coverage_report(self.executor)
+            if api["current"]:
+                declared = sum(item["summary"]["declared"] for item in api["current"])
+                untested = sum(item["summary"]["declared_untested"] for item in api["current"])
+                parts.append(f"API declared operations: {declared}; no runtime attempt: {untested}. "
+                             "Generated schema samples are not tests; HTTP attempts are not vulnerability confirmation.")
+            elif api["historical_specs_require_reimport"]:
+                parts.append("Historical API contracts require re-import before live operation matching.")
             if never_vuln:
                 parts.append("NOT-YET-TRIED vuln checks: " + ", ".join(never_vuln[:12]) + ".")
             if never_manual:
@@ -3309,6 +3320,7 @@ ITER: {self.iteration}/{self.max_iterations}
             from agenticscanner.intel.memory import ScanSession
             from agenticscanner.infra.identity_session import export_identity_history
             from agenticscanner.infra.coverage_history import validate_web_coverage_history
+            from agenticscanner.infra.api_session import export_api_history
             session = ScanSession(
                 session_id=self.session_id, target=self.target,
                 started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
@@ -3334,6 +3346,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
                 identity_coverage=export_identity_history(self),
                 web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
+                api_coverage_history=export_api_history(self.executor),
             )
             self._session_mgr.save(session)
         except Exception as e:
@@ -4396,6 +4409,8 @@ ITER: {self.iteration}/{self.max_iterations}
         from agenticscanner.infra.coverage_history import validate_web_coverage_history
         self.executor._web_audit_coverage = validate_web_coverage_history(
             getattr(self.executor, "_web_audit_coverage", []))
+        from agenticscanner.infra.api_session import api_coverage_report
+        self._api_coverage_report = api_coverage_report(self.executor)
         print(f"\n{'='*70}")
         print(f"  GENERATING REPORT...")
         print(f"{'='*70}")
@@ -4432,6 +4447,7 @@ ITER: {self.iteration}/{self.max_iterations}
             "action_log": self.kb.actions_taken,
             "web_audit_coverage": getattr(self.executor, "_web_audit_coverage", []),
             "identity_coverage": self._identity_planner.report() if getattr(self, "_identity_planner", None) is not None else None,
+            "api_coverage": getattr(self, "_api_coverage_report", {"current": [], "historical": []}),
             "authentication": {
                 "verified": bool(getattr(self.executor, "_last_authenticated", False)),
                 "role": (getattr(self.executor, "_auth_login", {}) or {}).get("role", "unverified")
@@ -4656,6 +4672,7 @@ CRITICAL RULES — follow exactly:
                 from agenticscanner.intel.memory import ScanSession
                 from agenticscanner.infra.identity_session import export_identity_history
                 from agenticscanner.infra.coverage_history import validate_web_coverage_history
+                from agenticscanner.infra.api_session import export_api_history
                 s = ScanSession(
                     session_id=self.session_id, target=self.target,
                     started_at=datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
@@ -4682,6 +4699,7 @@ CRITICAL RULES — follow exactly:
                     policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
                     identity_coverage=export_identity_history(self),
                     web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
+                    api_coverage_history=export_api_history(self.executor),
                 )
                 self._session_mgr.save(s)
             except Exception:

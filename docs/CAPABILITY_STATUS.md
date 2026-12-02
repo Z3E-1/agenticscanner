@@ -17,11 +17,11 @@
 | `add_note` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_bfla` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_bola` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_full_scan` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_mass_assign` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_ratelimit` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_spec` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_spec` | Yes | Yes | Yes | blocked_external_runner | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `auth_2fa_bypass` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `auth_jwt_alg` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `auth_jwt_none` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -100,7 +100,7 @@
 | `theharvester` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wafw00f` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wayback_urls` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
+| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
 | `websocket_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `whatweb` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `xss_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -137,6 +137,18 @@ Executor-only entries are not automatically exposed by this inventory. Their abs
 Source count: 16 unique template classes.
 
 ## Evidence records
+
+### api-contract-runtime-coverage
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+OpenAPI/Swagger JSON metadata and native runtime matching: declarations and generated queues are not discovery/tests; actual baseline methods, identity contexts, missing/405/redirect outcomes, safe report and historical checkpoints remain distinct. In-memory fixture and fake native transports verify this subset only; no new method dispatch, external ref resolution, native JSON login, all-wrapper semantic coverage or lab certification.
+
+- [tests/test_api_coverage_integration.py::test_synthetic_queue_does_not_become_runtime_discovery_or_attempt](../tests/test_api_coverage_integration.py#L51)
+- [tests/test_api_coverage_integration.py::test_actual_native_baseline_reaches_api_report_and_private_index_is_removed](../tests/test_api_coverage_integration.py#L101)
+- [tests/test_api_coverage_integration.py::test_checkpoint_restores_only_safe_historical_api_metadata](../tests/test_api_coverage_integration.py#L205)
+- [tests/test_api_coverage_integration.py::test_redirect_followed_to_login_is_not_api_http_success](../tests/test_api_coverage_integration.py#L150)
+- [tests/test_api_coverage_integration.py::test_api_acceptance_cli_keeps_missing_method_and_untested_operations_distinct](../tests/test_api_coverage_integration.py#L244)
 
 ### native-identity-planner-history
 

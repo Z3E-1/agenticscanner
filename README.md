@@ -49,6 +49,9 @@ Login now requires [protected-page verification](docs/AUTH_VERIFICATION.md)
 `evaluate-auth` runs the user/admin acceptance matrix entirely in memory.
 `evaluate-identities` adds an [identity × endpoint × method worklist](docs/IDENTITY_COVERAGE.md)
 and an 18-cell acceptance matrix across separate HTML and JSON API fixtures.
+OpenAPI/Swagger JSON declarations are matched to native runtime observations in
+the [API coverage report](docs/API_COVERAGE.md). `evaluate-api-spec` exercises the
+contract matcher, including missing routes, wrong methods and unattempted work.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 

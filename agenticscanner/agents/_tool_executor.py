@@ -1045,13 +1045,16 @@ class ToolExecutor:
         REAL endpoint + parameter surface instead of guessing. Ingested endpoints go straight
         into the knowledge base so the worker tests actual routes, and the spec is DEEP-PARSED into
         concrete schema-valid requests (method+query+JSON body) queued for active web_audit fuzzing."""
-        base = (self._validate_url(args.get("url", "")) or getattr(self, "target", "") or "").rstrip("/")
+        base = (self._validate_url(args.get("url") or getattr(self, "target", "")) or "").rstrip("/")
+        if not base:
+            return False, "Invalid API discovery URL"
         # NB: ToolExecutor has no self.target (that lives on the engine) — derive host from the
         # validated base URL, not self.target, or _tool_api_spec crashes before it ever runs
         # ('ToolExecutor' object has no attribute 'target' — seen killing the whole API autorun).
         import urllib.parse as _upa
         host = _upa.urlsplit(base).netloc or base.replace("http://", "").replace("https://", "").rstrip("/")
         found, urls = [], []
+        from agenticscanner.infra.api_session import register_api_spec, parse_api_spec_json
         # OpenAPI / Swagger
         for path in ["/swagger.json", "/openapi.json", "/v2/api-docs", "/v3/api-docs",
                      "/api-docs", "/swagger/v1/swagger.json", "/api/swagger.json", "/api/openapi.json",
@@ -1059,21 +1062,31 @@ class ToolExecutor:
                      # /swagger-json — the old list missed it, so the whole API surface incl. /api/render
                      # SSRF was never loaded even though the endpoint crash was fixed):
                      "/swagger-json", "/api-json", "/openapi-json", "/docs-json", "/swagger/json"]:
-            out, _, _ = self._ssh(
-                f"curl -s -L --max-time 12 {self._sanitize_shell_arg(base + path)}", timeout=15)
+            out, _, fetch_code = self._ssh(
+                f"curl -q -s --max-time 12 -w '\\n%{{http_code}}' {self._sanitize_shell_arg(base + path)}", timeout=15)
+            body, separator, status = (out or "").rpartition("\n")
+            if fetch_code != 0 or not separator or status.strip() != "200":
+                continue
+            out = body
             if out and ('"paths"' in out or '"swagger"' in out or '"openapi"' in out):
-                eps = set(re.findall(r'"(/[^"{}]{1,120})"\s*:\s*\{', out))
-                urls += [f"http://{host}{ep}" for ep in eps]
+                try:
+                    document = parse_api_spec_json(out)
+                    register_api_spec(self, document, base)
+                except (ValueError, TypeError):
+                    continue
+                eps = set(document.get("paths", {}))
+                origin = _upa.urlsplit(base)
+                urls += [f"{origin.scheme}://{host}{ep}" for ep in eps if "{" not in ep]
                 found.append(f"OpenAPI/Swagger at {path}: {len(eps)} endpoints")
                 # DEEP-PARSE: turn the spec into concrete schema-valid requests (per operation:
                 # path params filled + query + JSON body) and queue them for active web_audit fuzzing.
                 try:
-                    _concrete = self._openapi_to_requests(json.loads(out), base)
+                    _concrete = self._openapi_to_requests(document, base)
                     _nq = self._ingest_spec_requests(_concrete)
                     found.append(f"  -> deep-parsed {len(_concrete)} operations into concrete requests; "
                                  f"queued {_nq} for active web_audit fuzzing (query + nested JSON body)")
                 except Exception as _pe:
-                    logger.debug(f"[api_spec] deep-parse failed: {_pe}")
+                    logger.debug("[api_spec] request generation failed (%s)", type(_pe).__name__)
                 break
         # GraphQL introspection
         for gpath in ["/graphql", "/api/graphql", "/v1/graphql", "/query"]:
@@ -3131,6 +3144,15 @@ class ToolExecutor:
         if self._auth_cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
         result = api.discover_spec(url, headers=headers if headers else None)
+        from agenticscanner.infra.api_session import register_api_spec
+        data = result.parsed_data or {}
+        document = data.pop("_api_spec_document", None)
+        document_base = data.pop("_api_spec_base_url", url)
+        if result.success and document is not None:
+            try:
+                register_api_spec(self, document, document_base)
+            except (ValueError, TypeError):
+                return False, "API specification could not be registered as validated coverage metadata."
         return result.success, f"[API Spec Discovery]\n{result.stdout[:3000]}"
 
     def _tool_api_bola(self, args: dict) -> tuple[bool, str]:
@@ -6009,6 +6031,16 @@ class ToolExecutor:
                 return False, "web_audit error: guarded_audit_failed"
             return False, f"web_audit error: {type(e).__name__}: {e}"
         identity_operations = result.pop("_identity_operations", [])
+        from agenticscanner.infra.api_session import record_api_audit
+        try:
+            api_context_ok = record_api_audit(self, bound_identity, result, identity_operations)
+        except (ValueError, TypeError):
+            api_context_ok = False
+        if not api_context_ok:
+            result["incomplete"] = True
+            if result.get("coverage"):
+                result["coverage"]["status"] = "incomplete"
+                result["coverage"].setdefault("stages", []).append({"stage": "point", "status": "error", "reason": "invalid_response"})
         if result.get("coverage"):
             changed = identity_context(self)["fingerprint"] != bound_identity["fingerprint"]
             if changed:
@@ -6020,8 +6052,20 @@ class ToolExecutor:
                 "status": "verified" if bound_identity["verified"] and not changed else "unverified",
                 "role": identity_name, "reason": "context_changed" if changed else
                     "protected_resource_marker_confirmed" if bound_identity["verified"] else "not_requested"}
+            from agenticscanner.infra.identity_coverage import identity_operation_id
+            point_targets = {}
+            for operation in identity_operations:
+                try:
+                    point_targets[identity_operation_id(operation["url"], operation["method"])] = operation["url"]
+                except (KeyError, TypeError, ValueError):
+                    continue
             for point in result["coverage"].get("active", {}).get("points", []):
-                point["identity"] = identity_name if not changed else "unverified"
+                target = point_targets.get(point.get("operation_id"))
+                target_context = identity_context(self, target) if target else None
+                verified_target = target_context is not None and target_context["verified"]
+                point["identity"] = (bound_identity["role"]
+                    if not changed and (verified_target or not bound_identity["auth_configured"])
+                    else "unverified")
             from copy import deepcopy
             from hashlib import sha256
             if not hasattr(self, "_web_audit_coverage"):

@@ -213,6 +213,14 @@ Uygulama yollarını kimlik doğrulanmış durum, kullanıcı rolü, HTTP yönte
 
 ### API-1 — API tanımı ile runtime kapsamını eşleştir
 
+**Durum: [~] — JSON OpenAPI/Swagger operasyon eşleştirmesi, native import/audit, checkpoint/JSON rapor ve yerel kabul hazır; bütün API wrapper'ları ve semantik işlem kapsamı açık.**
+
+2026-12-03: [API kapsam modeli](agenticscanner/infra/api_coverage.py) tanımlı/keşfedilmiş/gerçekten denenmiş işlemleri ayırır; statik path önce seçilir, yöntem ve template belirsizliği korunur. HTTP 404/405, transport hatası ve redirect, temiz/tamamlanmış sonuca dönüştürülmez. `api_discover` ve legacy `api_spec` başarılı HTTP/JSON sözleşmesini [native bağlayıcıya](agenticscanner/infra/api_session.py) kaydeder. Üretilmiş örnek kuyrukları runtime keşfi/testi değildir. Native web audit baseline'ları sözleşmeyle eşleşir; kimlik değişimi karışmaz, login redirect'inin son 200'ü başarı sayılmaz. Güncel kapsam JSON raporu/supervisor özetine, hash geçmişi iki checkpoint'e bağlandı; resume tekrar import ister. Private rawschema alanlarının full-scan stdout'una sızması da kapatıldı.
+
+`evaluate-api-spec` ve Swagger 2 varyantı, [bağımsız yerel API fixture'ında](agenticscanner/evaluation/api_spec_fixture.py) altı tanımlı işlemden beşinin denendiğini, birinin denenmediğini ve eksik yol/yanlış metot/sözleşme dışı runtime işlemlerini ayrı gösterir. Şema örnekleri bu kabulde yürütülmez, native JSON login veya canlı hedef başarısı iddia edilmez. [Sözleşme ve kalan sınırlar](docs/API_COVERAGE.md). SAFE-1 engelli profilleri açılmamıştır. Sıradaki işler: parametre/gövde uygulanabilirliği, bütün API wrapper gözlemleri ve okunabilir operasyon/kapsam görünümü; API-1 bütünüyle kapanmadı.
+
+Doğrulama (2026-12-03): seçili çevrimdışı regresyon paketinde **1192 test geçti**; bunun 20'si native API entegrasyonudur. Login kanıtının başka origin'deki ek isteğe taşınmaması ve aynı sözleşmenin sondaki `/` farkıyla iki kez sayılmaması regresyonlarla doğrulandı. Yetenek envanteri yeniden üretildi ve `--check` geçti. Hedef taraması veya AI/SSH bağlantısı kullanılmadı.
+
 OpenAPI/Swagger tanımı içe alımını, keşfedilen endpoint/yöntemlerle karşılaştırmayı ve eksik/ulaşılamayan endpoint raporunu ürün akışına bağla.
 
 **Kabul:** Kontrollü API fixture'ında tanımdaki ve keşfedilen yollar, yöntemler ve doğrulanmış test sonuçları makinece okunabilir raporlanır.

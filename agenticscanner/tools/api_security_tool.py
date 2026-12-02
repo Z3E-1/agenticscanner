@@ -63,66 +63,128 @@ class APISecurityTool(BaseTool):
 
     def discover_spec(self, base_url: str,
                       headers: Optional[dict] = None) -> ToolResult:
+        """Find a validated JSON contract; discovery never executes its operations.
+
+        Raw schema/examples travel only in explicitly private parsed-data fields.
+        Public output contains counts and fixed status identifiers, not documents,
+        credentials, request URLs, or exception messages.
         """
-        Discover OpenAPI/Swagger specification.
-        """
-        found_specs = []
+        from urllib.parse import urlsplit
+        from agenticscanner.infra.guarded_curl import PolicyBlockedError
+        from agenticscanner.infra.api_coverage import ApiCoverage
+
+        self._spec, self._endpoints = None, []
+        found_specs, errors, parsed_spec, document = [], {}, {}, None
+        probes = 0
+
+        def failed(reason):
+            errors[reason] = errors.get(reason, 0) + 1
+
+        def finish(status):
+            success = document is not None
+            data = {"specs_found": found_specs, "endpoints": parsed_spec.get("endpoints", []),
+                    "auth_schemes": parsed_spec.get("auth_schemes", []), "discovery_status": status,
+                    "probes_attempted": probes, "probe_errors": dict(errors), "incomplete": bool(errors)}
+            if success:
+                data["_api_spec_document"] = document
+                data["_api_spec_base_url"] = base_url
+            summary = {"discovery_status": status, "validated_specs": len(found_specs),
+                       "endpoint_count": len(data["endpoints"]), "auth_scheme_count": len(data["auth_schemes"]),
+                       "probes_attempted": probes, "probe_errors": dict(errors), "incomplete": bool(errors)}
+            return ToolResult(tool_name=self.name, command="discover_spec", stdout=json.dumps(summary, indent=2),
+                              stderr="" if success else status, return_code=0 if success else 1,
+                              execution_time=0, success=success, parsed_data=data)
+
+        try:
+            if not isinstance(base_url, str) or len(base_url) > 2048 or any(ord(char) < 33 for char in base_url):
+                raise ValueError("invalid base URL")
+            parsed_url = urlsplit(base_url)
+            if (parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname
+                    or parsed_url.username is not None or parsed_url.password is not None
+                    or parsed_url.query or parsed_url.fragment or "\\" in base_url
+                    or (parsed_url.port is not None and not 1 <= parsed_url.port <= 65535)):
+                raise ValueError("invalid base URL")
+        except ValueError:
+            failed("invalid_base_url")
+            return finish("invalid_base_url")
         base_url = base_url.rstrip("/")
 
+        def command(options, url):
+            cmd = ["curl", "-s", *options, url]
+            for key, value in (headers or {}).items():
+                cmd.extend(["-H", f"{key}: {value}"])
+            return cmd
+
+        def run(cmd, timeout):
+            try:
+                result = self._run_command(cmd, timeout=timeout)
+            except PolicyBlockedError:
+                raise
+            except Exception:
+                failed("transport_failed")
+                return None
+            if not result.success or result.return_code != 0 or not isinstance(result.stdout, str):
+                failed("transport_failed")
+                return None
+            return result.stdout
+
+        def unique(pairs):
+            value = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError("duplicate JSON field")
+                value[key] = item
+            return value
+
+        def reject_constant(_value):
+            raise ValueError("invalid JSON number")
+
         for path in OPENAPI_PATHS:
-            url = f"{base_url}{path}"
-            cmd = ["curl", "-s", "-o", "/dev/null", "-w",
-                   "%{http_code}|%{content_type}|%{size_download}", url]
-            if headers:
-                for k, v in headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
-
-            result = self._run_command(cmd, timeout=10)
-            parts = result.stdout.split("|")
-            if len(parts) >= 3:
-                status = parts[0]
-                content_type = parts[1]
-                size = parts[2]
-
-                if status == "200" and int(size or 0) > 100:
-                    found_specs.append({
-                        "path": path,
-                        "url": url,
-                        "content_type": content_type,
-                        "size": int(size or 0),
-                    })
-
-        # Fetch and parse the first found spec
-        parsed_spec = {}
-        if found_specs:
-            spec_url = found_specs[0]["url"]
-            cmd = ["curl", "-s", spec_url]
-            if headers:
-                for k, v in headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
-            fetch_result = self._run_command(cmd, timeout=15)
-
-            if fetch_result.success:
-                parsed_spec = self._parse_openapi(fetch_result.stdout)
-                self._spec = parsed_spec
-
-        return ToolResult(
-            tool_name=self.name,
-            command=f"discover_spec {base_url}",
-            stdout=json.dumps({
-                "specs_found": found_specs,
-                "parsed": parsed_spec,
-            }, indent=2),
-            stderr="",
-            return_code=0,
-            execution_time=0,
-            success=True,
-            parsed_data={
-                "specs_found": found_specs,
-                "endpoints": parsed_spec.get("endpoints", []),
-                "auth_schemes": parsed_spec.get("auth_schemes", []),
-            },
-        )
+            probes += 1
+            url = base_url + path
+            probe = run(command(["-o", "/dev/null", "-w", "%{http_code}|%{content_type}|%{size_download}"], url), 10)
+            if probe is None:
+                continue
+            parts = probe.strip().split("|")
+            if len(parts) != 3 or not re.fullmatch(r"[1-5][0-9]{2}", parts[0]) or not re.fullmatch(r"[0-9]{1,10}", parts[2]):
+                failed("invalid_probe_metadata")
+                continue
+            status, content_type, size = int(parts[0]), parts[1].split(";", 1)[0].lower(), int(parts[2])
+            if status != 200:
+                if status not in {404, 410}:
+                    failed("probe_http_unusable")
+                continue
+            if not 0 < size <= 2_000_000:
+                failed("spec_size_invalid")
+                continue
+            fetched = run(command(["-w", "\n%{http_code}"], url), 15)
+            if fetched is None:
+                continue
+            body, separator, fetch_status = fetched.rpartition("\n")
+            if not separator or fetch_status.strip() != "200":
+                failed("fetch_http_unusable")
+                continue
+            if len(body) > 2_000_000:
+                failed("spec_size_invalid")
+                continue
+            try:
+                candidate = json.loads(body, object_pairs_hook=unique, parse_constant=reject_constant)
+                if not isinstance(candidate, dict):
+                    raise ValueError("expected a document")
+                ApiCoverage(candidate, base_url=base_url)
+                parsed = self._parse_openapi(body)
+                if parsed.get("error"):
+                    raise ValueError("unsupported document metadata")
+            except (ValueError, TypeError, RecursionError):
+                failed("invalid_spec_document")
+                continue
+            document, parsed_spec = candidate, parsed
+            self._spec = parsed_spec
+            found_specs.append({"path": path, "url": url,
+                                "content_type": content_type if re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", content_type) else "unknown",
+                                "size": size})
+            break
+        return finish("valid_spec_found" if document is not None else "discovery_incomplete" if errors else "spec_not_found")
 
     def test_bola(self, url: str, id_param: str = "id",
                   valid_id: str = "1", other_ids: Optional[list[str]] = None,
@@ -475,7 +537,9 @@ class APISecurityTool(BaseTool):
 
         # Discover spec
         spec_result = self.discover_spec(base_url, headers)
-        all_results["spec_discovery"] = spec_result.parsed_data or {}
+        # Private contracts belong to the discovery consumer, never a report.
+        all_results["spec_discovery"] = {key: value for key, value in (spec_result.parsed_data or {}).items()
+                                         if not key.startswith("_")}
 
         # Test common endpoints for BFLA
         bfla_result = self.test_bfla(base_url, user_headers=headers)
@@ -515,31 +579,47 @@ class APISecurityTool(BaseTool):
         """Parse OpenAPI/Swagger specification."""
         try:
             spec = json.loads(content)
-        except json.JSONDecodeError:
+        except (ValueError, TypeError, RecursionError):
             return {"error": "Could not parse as JSON"}
+
+        if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+            return {"error": "Invalid document structure"}
 
         endpoints = []
         paths = spec.get("paths", {})
         for path, methods in paths.items():
+            if not isinstance(path, str) or not isinstance(methods, dict):
+                return {"error": "Invalid paths structure"}
             for method, details in methods.items():
-                if method.lower() in ("get", "post", "put", "delete", "patch"):
+                if not isinstance(method, str):
+                    return {"error": "Invalid operation structure"}
+                if method.lower() in ("get", "post", "put", "delete", "patch", "head", "options"):
+                    if not isinstance(details, dict) or not isinstance(details.get("parameters", []), list):
+                        return {"error": "Invalid operation structure"}
+                    parameters = methods.get("parameters", []) + details.get("parameters", []) if isinstance(methods.get("parameters", []), list) else None
+                    if parameters is None or any(not isinstance(parameter, dict) for parameter in parameters):
+                        return {"error": "Invalid parameter structure"}
                     endpoints.append({
                         "path": path,
                         "method": method.upper(),
                         "summary": details.get("summary", ""),
-                        "auth_required": bool(details.get("security")),
+                        "auth_required": bool(details.get("security", spec.get("security", []))),
                         "parameters": [
-                            p.get("name") for p in details.get("parameters", [])
+                            p.get("name") for p in parameters if isinstance(p.get("name"), str)
                         ],
                     })
 
         # Extract auth schemes
         auth_schemes = []
-        security_defs = (
-            spec.get("securityDefinitions", {}) or
-            spec.get("components", {}).get("securitySchemes", {})
-        )
+        components = spec.get("components", {})
+        if not isinstance(components, dict) or not isinstance(spec.get("info", {}), dict):
+            return {"error": "Invalid document metadata"}
+        security_defs = spec.get("securityDefinitions", {}) or components.get("securitySchemes", {})
+        if not isinstance(security_defs, dict):
+            return {"error": "Invalid security metadata"}
         for name, scheme in security_defs.items():
+            if not isinstance(name, str) or not isinstance(scheme, dict):
+                return {"error": "Invalid security metadata"}
             auth_schemes.append({
                 "name": name,
                 "type": scheme.get("type", ""),
