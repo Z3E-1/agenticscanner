@@ -283,6 +283,10 @@ def export_markdown(report: dict) -> str:
         "",
     ]
     
+    if "api_coverage" in report:
+        from agenticscanner.reporting.api_coverage import render_api_coverage_markdown
+        lines.extend([render_api_coverage_markdown(report["api_coverage"]), ""])
+
     # Executive summary from AI
     ai_summary = report.get("ai_executive_summary", "")
     if ai_summary and not ai_summary.startswith("Failed"):

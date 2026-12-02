@@ -3,7 +3,7 @@
 > Yetenek ve çalışma kanıtı durumları için [Capability Status](CAPABILITY_STATUS.md) kaynağını kullanın.
 
 Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazında listelenir.
-**TOPLAM (canlı paket): 104 dosya · 206 sınıf · 1402 üst seviye fonksiyon/metot**
+**TOPLAM (canlı paket): 105 dosya · 206 sınıf · 1410 üst seviye fonksiyon/metot**
 
 ## `__init__.py` · 0 sınıf, 0 fonksiyon
 
@@ -70,9 +70,9 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `async _apply_scan_control(…)` (L3778)
   - `async run(…)` (L3821)
   - `async _generate_report(…)` (L4406)
-  - `_balanced_json(…)` (L4713)
-  - `_loads_loose(…)` (L4746)
-  - `_parse_ai_response(…)` (L4777)
+  - `_balanced_json(…)` (L4717)
+  - `_loads_loose(…)` (L4750)
+  - `_parse_ai_response(…)` (L4781)
 
 ## `agents/_engine_exploitation.py` · 1 sınıf, 39 fonksiyon
 - **class `ExploitationMixin`** (L6)
@@ -379,7 +379,7 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `put(…)` (L121)
   - `stats(…)` (L131)
 
-## `cli.py` · 0 sınıf, 42 fonksiyon
+## `cli.py` · 0 sınıf, 43 fonksiyon
 - `setup_logging(…)` (L99)
 - `_ensure_ssh(…)` (L119)
 - `_operator_terminal_available(…)` (L137)
@@ -418,10 +418,11 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - `evaluate_auth(…)` (L2028)
 - `evaluate_identities(…)` (L2038)
 - `evaluate_api_spec(…)` (L2048)
-- `status(…)` (L2062)
-- `tools(…)` (L2070)
-- `_show_status(…)` (L2077)
-- `_show_tools(…)` (L2251)
+- `api_coverage_view(…)` (L2062)
+- `status(…)` (L2136)
+- `tools(…)` (L2144)
+- `_show_status(…)` (L2151)
+- `_show_tools(…)` (L2325)
 
 ## `config.py` · 6 sınıf, 5 fonksiyon
 - **class `AIConfig`** (L19)
@@ -524,7 +525,7 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 
 ## `infra/__init__.py` · 0 sınıf, 0 fonksiyon
 
-## `infra/api_coverage.py` · 1 sınıf, 18 fonksiyon
+## `infra/api_coverage.py` · 1 sınıf, 19 fonksiyon
 - `_hash(…)` (L28)
 - `_method(…)` (L32)
 - `_url(…)` (L38)
@@ -532,18 +533,19 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - `_check_refs(…)` (L76)
 - **class `ApiCoverage`** (L91)
   - `__init__(…)` (L92)
-  - `_in_scope(…)` (L174)
-  - `_servers(…)` (L182)
-  - `match(…)` (L197)
-  - `discover(…)` (L224)
-  - `assess_request(…)` (L232)
-  - `observe(…)` (L251)
-  - `export_state(…)` (L286)
-  - `report(…)` (L293)
-  - `historical_report(…)` (L297)
-- `_report(…)` (L302)
-- `_validate_match(…)` (L322)
-- `_validate_state(…)` (L334)
+  - `_in_scope(…)` (L175)
+  - `_servers(…)` (L183)
+  - `match(…)` (L198)
+  - `discover(…)` (L225)
+  - `assess_request(…)` (L233)
+  - `observe(…)` (L252)
+  - `export_state(…)` (L287)
+  - `report(…)` (L294)
+  - `operation_templates(…)` (L297)
+  - `historical_report(…)` (L302)
+- `_report(…)` (L307)
+- `_validate_match(…)` (L327)
+- `_validate_state(…)` (L339)
 
 ## `infra/api_requirements.py` · 0 sınıf, 3 fonksiyon
 - `_resolve(…)` (L6)
@@ -1150,6 +1152,14 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 
 ## `reporting/__init__.py` · 0 sınıf, 0 fonksiyon
 
+## `reporting/api_coverage.py` · 0 sınıf, 6 fonksiyon
+- `_details(…)` (L21)
+- `normalize_api_coverage(…)` (L31)
+- `build_api_coverage_view(…)` (L66)
+- `_cell(…)` (L119)
+- `render_api_coverage_markdown(…)` (L123)
+- `render_api_coverage_html(…)` (L152)
+
 ## `reporting/bounty_report.py` · 1 sınıf, 10 fonksiyon
 - `_get_cvss_score(…)` (L18)
 - `_get_cwe(…)` (L24)
@@ -1157,11 +1167,11 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - **class `BountyReportGenerator`** (L38)
   - `__init__(…)` (L41)
   - `generate(…)` (L45)
-  - `_executive_summary(…)` (L90)
-  - `_severity_breakdown(…)` (L105)
-  - `_save_json(…)` (L114)
-  - `_save_markdown(…)` (L121)
-  - `_save_html(…)` (L160)
+  - `_executive_summary(…)` (L97)
+  - `_severity_breakdown(…)` (L112)
+  - `_save_json(…)` (L121)
+  - `_save_markdown(…)` (L128)
+  - `_save_html(…)` (L170)
 
 ## `reporting/delta_report.py` · 0 sınıf, 3 fonksiyon
 - `_finding_signature(…)` (L17)
@@ -1175,9 +1185,9 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
 - `export_sarif(…)` (L119)
 - `export_csv(…)` (L203)
 - `export_markdown(…)` (L251)
-- `export_pdf(…)` (L403)
-- `_build_pdf_html(…)` (L536)
-- `export_report(…)` (L592)
+- `export_pdf(…)` (L407)
+- `_build_pdf_html(…)` (L540)
+- `export_report(…)` (L596)
 
 ## `reporting/notifications.py` · 2 sınıf, 7 fonksiyon
 - **class `NotificationConfig`** (L18)

@@ -58,6 +58,12 @@ rules remain unknown; a presence match does not establish schema validity or a f
 Native BOLA/BFLA, rate-limit, mass-assignment and API full-scan wrappers now feed
 their actual HTTP outcomes into the same report, with source labels and distinct
 status transitions. Transport failures and missing runtime evidence are incomplete.
+Native HTML and Markdown show readable API operation coverage even when no
+finding is produced; bounty reports preserve coverage when generated. Historical
+records and unattempted work remain visible. `api-coverage-view saved-report.json` renders saved data
+offline; `--spec contract.json --base-url https://api.example.test` explicitly
+joins matching local contract path templates. Default reports retain opaque
+operation references. See the [view commands and limits](docs/API_COVERAGE.md#readable-operation-view).
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 

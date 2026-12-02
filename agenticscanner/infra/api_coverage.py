@@ -162,6 +162,7 @@ class ApiCoverage:
                         raise ValueError("Equivalent API templates are ambiguous")
                     patterns.add(key)
                     self._operations[operation_id] = {"operation_id": operation_id, "method": method,
+                        "template": full_path,
                         "requirements": compile_requirements(spec, item, operation, self._format == "openapi3", tokens),
                         "pattern": re.compile(pattern), "specificity": (not tokens,
                             sum(bool(segment) and "{" not in segment for segment in full_path.split("/")))}
@@ -292,6 +293,10 @@ class ApiCoverage:
 
     def report(self):
         return _report(self.export_state())
+
+    def operation_templates(self):
+        """Explicit local display lookup; templates never enter coverage state."""
+        return {key: value["template"] for key, value in self._operations.items()}
 
     @staticmethod
     def historical_report(state):

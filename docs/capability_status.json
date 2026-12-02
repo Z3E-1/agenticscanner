@@ -110,6 +110,7 @@
         "regression": [
           "api-auth-command-policy",
           "api-contract-runtime-coverage",
+          "api-readable-operation-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
         ],
@@ -126,6 +127,7 @@
       "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
+          "api-readable-operation-coverage",
           "api-wrapper-http-coverage",
           "catalog-contract",
           "safe-profile-acceptance"
@@ -1459,6 +1461,7 @@
       "evidence": {
         "regression": [
           "api-contract-runtime-coverage",
+          "api-readable-operation-coverage",
           "catalog-contract",
           "local-web-detector-applications",
           "native-identity-planner-history",
@@ -1795,6 +1798,47 @@
     }
   ],
   "evidence_records": [
+    {
+      "id": "api-readable-operation-coverage",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:web_audit",
+        "tool:api_discover",
+        "tool:api_full_scan"
+      ],
+      "summary": "Common API metadata is rendered in native HTML, Markdown and bounty reports; zero-finding native coverage still exports Markdown. Offline CLI reads saved reports and optionally joins an explicitly supplied matching local contract/base for escaped path templates. Counts are recomputed, historical/unmatched/unattempted work remains explicit, display limits are disclosed, invalid API data preserves findings and raw runtime secrets are excluded from this view. Tests cover report/CLI logic only, not target execution, detector accuracy or whole-engine lab support.",
+      "references": [
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_native_zero_finding_report_still_exports_markdown_only"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_native_template_renders_safe_shared_section"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_bounty_json_markdown_html_all_keep_coverage_without_raw_secrets"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_cli_reads_supported_local_report_shapes"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_local_contract_display_requires_exact_hash_and_base"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_contract_templates_are_only_in_explicit_view_and_are_escaped"
+        },
+        {
+          "path": "tests/test_api_coverage_view_unit.py",
+          "symbol": "test_counts_and_attempt_flags_are_recomputed_from_records"
+        }
+      ]
+    },
     {
       "id": "api-wrapper-http-coverage",
       "kind": "regression",

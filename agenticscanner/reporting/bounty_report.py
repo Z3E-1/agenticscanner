@@ -79,6 +79,13 @@ class BountyReportGenerator:
             },
         }
 
+        if "api_coverage" in scan_result:
+            from agenticscanner.reporting.api_coverage import normalize_api_coverage
+            try:
+                report["api_coverage"] = normalize_api_coverage(scan_result["api_coverage"])
+            except (ValueError, TypeError):
+                report["api_coverage_error"] = "invalid_metadata"
+
         # Save all formats
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         self._save_json(report, ts)
@@ -136,6 +143,9 @@ class BountyReportGenerator:
             if count:
                 md.append(f"- **{sev.upper()}:** {count}")
 
+        if "api_coverage" in report or report.get("api_coverage_error"):
+            from agenticscanner.reporting.api_coverage import render_api_coverage_markdown
+            md.append("\n" + render_api_coverage_markdown({} if report.get("api_coverage_error") else report["api_coverage"]))
         md.append(f"\n## Findings ({report['total_findings']} total)\n")
 
         for i, f in enumerate(report["findings"], 1):
@@ -188,6 +198,9 @@ class BountyReportGenerator:
             </div>"""
 
         breakdown = report["severity_breakdown"]
+        from agenticscanner.reporting.api_coverage import render_api_coverage_html
+        api_html = (render_api_coverage_html({} if report.get("api_coverage_error") else report["api_coverage"])
+                    if "api_coverage" in report or report.get("api_coverage_error") else "")
         html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{report['title']}</title>
 <style>
@@ -217,6 +230,7 @@ code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; }}
     <span class="badge" style="background:#6c757d">Info: {breakdown.get('info', 0)}</span>
 </div></div>
 
+{api_html}
 <h2>Findings ({report['total_findings']})</h2>
 {findings_html}
 

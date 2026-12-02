@@ -213,7 +213,7 @@ Uygulama yollarını kimlik doğrulanmış durum, kullanıcı rolü, HTTP yönte
 
 ### API-1 — API tanımı ile runtime kapsamını eşleştir
 
-**Durum: [~] — JSON OpenAPI/Swagger operasyon eşleştirmesi, parametre/gövde varlık kontrolü, native HTTP API wrapper gözlemleri, checkpoint/JSON rapor ve yerel kabul hazır; genel şema ve semantik işlem kapsamı açık.**
+**Durum: [~] — JSON OpenAPI/Swagger operasyon eşleştirmesi, parametre/gövde varlık kontrolü, native HTTP API wrapper gözlemleri, checkpoint ve okunabilir HTML/Markdown/JSON kapsam görünümü hazır; genel şema ve semantik işlem kapsamı açık.**
 
 2026-12-03: [API kapsam modeli](agenticscanner/infra/api_coverage.py) tanımlı/keşfedilmiş/gerçekten denenmiş işlemleri ayırır; statik path önce seçilir, yöntem ve template belirsizliği korunur. HTTP 404/405, transport hatası ve redirect, temiz/tamamlanmış sonuca dönüştürülmez. `api_discover` ve legacy `api_spec` başarılı HTTP/JSON sözleşmesini [native bağlayıcıya](agenticscanner/infra/api_session.py) kaydeder. Üretilmiş örnek kuyrukları runtime keşfi/testi değildir. Native web audit baseline'ları sözleşmeyle eşleşir; kimlik değişimi karışmaz, login redirect'inin son 200'ü başarı sayılmaz. Güncel kapsam JSON raporu/supervisor özetine, hash geçmişi iki checkpoint'e bağlandı; resume tekrar import ister. Private rawschema alanlarının full-scan stdout'una sızması da kapatıldı.
 
@@ -232,6 +232,10 @@ Bu devam adımının doğrulaması: **1237 çevrimdışı test geçti** (45 yeni
 Aynı incelemede native rate-limit wrapper'ının mevcut oturum cookie'sini atladığı regresyonla gösterilip düzeltildi. Yapılandırılmış cookie artık diğer HTTP API wrapper'ları gibi iletilir. Legacy bulgu heuristiklerinin semantik doğrulamaya dönüştürülmesi FIND-1 kapsamında hâlâ açıktır; bu adım bulgu doğruluğu/laboratuvar başarısı iddiası taşımaz.
 
 HTTP wrapper kabulü: seçili geniş çevrimdışı pakette **1275 test geçti**; son metadata düzenlemesinden sonra ilgili **38 wrapper testi** de geçti. Native handler, 200→429 geçişi, cookie aktarımı, kimlik/origin bağı, politika reddi, gözlemcinin görevler arasında ayrılması, eski checkpoint ve yinelenen header belirsizliği kapsandı. Editör kontrolleri ve üretilen envanter doğrulandı. Hedef/SSH/AI bağlantısı kullanılmadı.
+
+2026-12-03 görünüm devamı: [ortak rapor görünümü](agenticscanner/reporting/api_coverage.py) native HTML, Markdown ve bounty raporlarına bağlandı. İşlem ve sözleşme dışı runtime satırları; keşif/deneme, HTTP kodu, kimlik/kaynak, eksik/belirsiz istek koşullarını gösterir. Tarihsel kayıt güncelmiş gibi sunulmaz; sayaçlar metadata'dan yeniden hesaplanır, gösterim sınırları açıkça belirtilir. Bulgusuz native taramada kayıtlı API kapsamı için Markdown üretilir. `api-coverage-view` kayıtları çevrimdışı okur; varsayılan hash-only görünüm, açık yerel `--spec`/`--base-url` seçeneğiyle eşleşen path şablonlarını escape ederek gösterebilir. Farklı hash/base reddedilir, ana rapor/checkpoint değiştirilmez. Sıradaki iş genel parametre/gövde değer-şema doğrulaması ve semantik işlem/bulgu kanıtıdır; API-1 bütünüyle kapanmadı.
+
+Görünüm kabulü: seçili çevrimdışı pakette **1308 test geçti**, bunun **33'ü** yeni görünüm/rapor/CLI regresyonudur. Bulgusuz Markdown, gerçek HTML şablonu, bounty JSON/HTML/Markdown, tarihsel eski format, hatalı sayaçlar, escape, farklı sözleşme/base reddi, geçersiz dosya ve çıktı koruması doğrulandı. Editör ve üretilen envanter kontrolleri temiz; hedef/SSH/AI bağlantısı yapılmadı.
 
 **Kabul:** Kontrollü API fixture'ında tanımdaki ve keşfedilen yollar, yöntemler ve doğrulanmış test sonuçları makinece okunabilir raporlanır.
 

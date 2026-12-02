@@ -2058,6 +2058,80 @@ def evaluate_api_spec(version: str = typer.Option("openapi3", "--version", help=
         raise typer.Exit(2)
 
 
+@app.command(name="api-coverage-view")
+def api_coverage_view(
+    report_file: str = typer.Argument(..., help="Saved scan, API fixture or API coverage JSON"),
+    spec: str = typer.Option("", "--spec", help="Optional local JSON contract; explicitly display declared path templates"),
+    base_url: str = typer.Option("", "--base-url", help="Scoped base URL used when the contract was imported"),
+    output_format: str = typer.Option("markdown", "--format", help="markdown, html or json"),
+    output: str = typer.Option("", "--output", help="Optional destination file; otherwise stdout"),
+    row_limit: int = typer.Option(200, "--row-limit", min=1, max=1000),
+):
+    """Read API operation coverage offline; never scan, authenticate or restore a session."""
+    from pathlib import Path
+    from agenticscanner.infra.api_session import parse_api_spec_json
+    from agenticscanner.reporting.api_coverage import (build_api_coverage_view,
+        render_api_coverage_html, render_api_coverage_markdown)
+    try:
+        if output_format not in {"markdown", "html", "json"} or bool(spec) != bool(base_url):
+            raise ValueError("Invalid view options")
+        def read_json(path, limit):
+            with open(path, "rb") as stream:
+                raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("View input exceeds size limit")
+            def unique(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("Ambiguous JSON")
+                    result[key] = value
+                return result
+            def invalid_constant(_):
+                raise ValueError("Invalid JSON number")
+            return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
+        document = read_json(report_file, 20_000_000)
+        if not isinstance(document, dict):
+            raise ValueError("Invalid coverage input")
+        if "api_coverage" in document:
+            data = document["api_coverage"]
+        elif "operations" in document:
+            data = {"current": [document], "historical": []}
+        elif "target" in document and "findings" in document:
+            data = None  # Old scan reports have no API contract records.
+        else:
+            data = document
+        options = {"row_limit": row_limit}
+        if spec:
+            with open(spec, "rb") as stream:
+                raw = stream.read(2_000_001)
+            if len(raw) > 2_000_000:
+                raise ValueError("Contract input exceeds size limit")
+            options.update(contract=parse_api_spec_json(raw.decode("utf-8")), base_url=base_url)
+        view = build_api_coverage_view(data, **options)
+        if output_format == "json":
+            rendered = json.dumps(view, indent=2, ensure_ascii=True, allow_nan=False)
+        elif output_format == "html":
+            rendered = '<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>API operation coverage</title><body>' + render_api_coverage_html(data, **options) + '</body></html>'
+        else:
+            rendered = render_api_coverage_markdown(data, **options)
+        if output:
+            destination = Path(output)
+            input_paths = {Path(report_file).resolve()}
+            if spec:
+                input_paths.add(Path(spec).resolve())
+            if destination.resolve() in input_paths:
+                raise ValueError("Output would overwrite an input")
+            # A view export must not silently replace an existing operator file.
+            with destination.open("x", encoding="utf-8") as stream:
+                stream.write(rendered)
+        else:
+            typer.echo(rendered)
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        typer.echo("API coverage view failed: check input, matching contract/base URL, format and destination.", err=True)
+        raise typer.Exit(1)
+
+
 @app.command()
 def status():
     """Show system status - tools, AI providers, SSH, ZAP, Burp."""

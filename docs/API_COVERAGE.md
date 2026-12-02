@@ -137,10 +137,61 @@ tanımlı/denenmemiş işlem sayısı eklenir; bu AI karar kalitesi ölçümü d
 Rapor/checkpoint; spec SHA-256, opaque işlem kimlikleri, yöntemler, kimlik
 etiketleri ve güvenli durum alanları taşır. Somut path/query değeri, header,
 parola, bearer, gövde veya schema örneği içermez. Bir kontratın hash'i ve işlem
-kimlikleri orijinal operatör belgesiyle ilişkilendirilir; okunabilir path
-görünümü henüz yeni kapsam raporuna eklenmemiştir. Ham şema yalnız çalışma
+kimlikleri orijinal operatör belgesiyle ilişkilendirilir; aşağıdaki çevrimdışı
+görünüm bu eşleştirmeyi açıkça verilen yerel sözleşmeyle yapabilir. Ham şema yalnız çalışma
 belleğindedir. Mevcut KB/diğer tool çıktılarının tamamen gizli veriden arındığı
 iddia edilmez.
+
+## Readable operation view
+
+Native HTML, Markdown export ve bounty HTML/Markdown/JSON raporları API kapsamını
+taşır. Native taramada bulgu çıkmasa bile kayıtlı API kapsamı varsa Markdown
+üretilir; bu durumda PDF/SARIF/CSV üretimi eklenmez. Bounty üretiminin mevcut
+motor tetikleme koşulu değişmemiştir; normalde bulgu gerektirir. Diğer PDF,
+SARIF ve CSV yollarına API tablosu bu adımda eklenmemiştir.
+
+Görünüm her işlem için yöntem, güvenli operasyon referansı, keşif ve HTTP deneme
+durumu, yanıt kodu/kimlik/kaynak ile istek varlık koşullarını gösterir. Sözleşme
+dışı runtime kayıtları da kendi referansı, eşleşmeme nedeni ve HTTP sonuçlarıyla
+görünür. Test edilmemiş işlem kaybolmaz; doğrulanmamış kimlik başarı gibi
+sunulmaz. Tarihsel satırların durumları ayrıca `Historical:` ile işaretlenir;
+sözleşmenin yeniden içe alınması gerektiği gösterilir.
+
+Sayaçlar saklanan gözlemlerden yeniden hesaplanır; dış JSON'daki `attempted`
+bayrağı veya özet sayısı doğrudan güvenilir kabul edilmez. Bozuk API metadata'sı
+görünümde sabit bir hata bildirimi üretir; rapordaki diğer bulgular korunur.
+Varsayılan tablo en fazla 200 işlem/runtime satırı ve işlem başına 20 sonuç
+varyantı gösterir. Atlanan satır/varyant sayısı açıkça yazılır; toplam sayaçlar
+tüm kayıtları kapsar. Bu bir trafik günlüğü veya şema/zafiyet doğrulaması değildir.
+
+Kaydedilmiş veriyi tarama başlatmadan görüntülemek için:
+
+```powershell
+agenticscanner api-coverage-view reports/agentic_report.json
+agenticscanner api-coverage-view reports/agentic_report.json --format html --output api-view.html
+agenticscanner api-coverage-view reports/agentic_report.json --format json --row-limit 500
+```
+
+Komut tam motor JSON'u, `api_coverage` nesnesini veya `evaluate-api-spec` çıktısını
+okur. Eski API kapsamı olmayan motor raporu açıkça "kayıt yok" gösterir. JSON
+dosyası en fazla 20 MB, yerel sözleşme 2 MB olabilir; yinelenen JSON anahtarları
+ve sonlu olmayan sayılar reddedilir. Çıktı dosyası girişin üzerine yazılamaz;
+mevcut dosya da sessizce değiştirilmez. Komut oturum yüklemez, login yapmaz,
+SSH/AI/hedef çağrısı veya referans indirmesi gerçekleştirmez.
+
+Varsayılan raporlar raw path/query, header, gövde ve örnekleri saklamaz. Endpoint
+şablonunu göstermek için operatörün **açıkça** yerel sözleşmeyi vermesi gerekir:
+
+```powershell
+agenticscanner api-coverage-view reports/agentic_report.json --spec contracts/openapi.json --base-url https://api.example.test --output api-paths.md
+```
+
+Sözleşme SHA-256'sı ve base URL'den türetilen operasyon kimlikleri kayıtla
+eşleşmelidir; farklı belge/base ile etiket eklenmez. Yalnız bildirilen path
+şablonu eklenir; somut runtime ID/query değerleri geri getirilmez. Şablonlar
+HTML/Markdown için escape edilir, otomatik link veya HTML olarak çalıştırılmaz.
+Bu açık seçenekle oluşturulan görünüm path şablonları içereceğinden varsayılan
+hash-only rapordan farklıdır; ana rapor/checkpoint değiştirilmez.
 
 ## Yerel kabul
 
@@ -159,7 +210,7 @@ matrisine uyum, 2 regresyon uyumsuzluğu, 1 geçersiz fixture ayarıdır.
 ## Açık işler
 
 YAML ve genel ref/şema genişletme, değer/tip ve iç içe gövde doğrulaması, işlem bağımlılıkları,
-çok origin planlama, okunabilir operasyon görünümü, diğer araç aileleri ve
+çok origin planlama, diğer araç aileleri ve
 semantik bulgu kanıtı hâlâ gereklidir. Yukarıdaki HTTP wrapper kapsamının
 semantik yetki/iş kuralı kanıtıyla tamamlanması gerekir.
 Gerçek servis, hedef, SSH veya AI bağlantısı kullanılmamıştır;

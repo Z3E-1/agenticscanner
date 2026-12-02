@@ -4584,6 +4584,7 @@ CRITICAL RULES — follow exactly:
         html_file = self.output_dir / f"agentic_report_{ts}.html"
         try:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
+            from agenticscanner.reporting.api_coverage import render_api_coverage_html
             tpl_dir = Path(__file__).parent.parent / "templates"
             if tpl_dir.exists():
                 env = Environment(
@@ -4592,6 +4593,7 @@ CRITICAL RULES — follow exactly:
                 )
                 html = env.get_template("report.html").render(
                     **report, generated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    api_coverage_html=render_api_coverage_html(report.get("api_coverage")),
                 )
                 with open(html_file, "w", encoding="utf-8") as f:
                     f.write(html)
@@ -4603,10 +4605,11 @@ CRITICAL RULES — follow exactly:
         print(f"[*] Log: {self.log_file}")
 
         # v7: Export SARIF, CSV, Markdown
-        if export_report and self.kb.findings:
+        if export_report and (self.kb.findings or self._api_coverage_report["current"] or self._api_coverage_report["historical"]):
             try:
                 base_name = f"agentic_report_{ts}"
-                exported = export_report(report, self.output_dir, base_name)
+                exported = export_report(report, self.output_dir, base_name,
+                                         **({} if self.kb.findings else {"formats": ["markdown"]}))
                 for fmt, path in exported.items():
                     print(f"[*] {fmt.upper()}: {path}")
             except Exception as e:
@@ -4620,6 +4623,7 @@ CRITICAL RULES — follow exactly:
                     "findings": [f.to_dict() for f in self.kb.findings],
                     "start_time": datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
                     "duration_seconds": elapsed,
+                    "api_coverage": report.get("api_coverage"),
                 }
                 bounty_report = self._bounty_report.generate(scan_result)
                 total = bounty_report.get("total_findings", 0)

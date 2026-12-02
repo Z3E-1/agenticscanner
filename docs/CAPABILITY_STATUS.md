@@ -17,8 +17,8 @@
 | `add_note` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_bfla` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_bola` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `api_full_scan` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [api-contract-runtime-coverage](#api-contract-runtime-coverage), [api-readable-operation-coverage](#api-readable-operation-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_full_scan` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-readable-operation-coverage](#api-readable-operation-coverage), [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_mass_assign` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_ratelimit` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_spec` | Yes | Yes | Yes | blocked_external_runner | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -100,7 +100,7 @@
 | `theharvester` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wafw00f` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wayback_urls` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
+| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [api-readable-operation-coverage](#api-readable-operation-coverage), [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
 | `websocket_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `whatweb` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `xss_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -137,6 +137,20 @@ Executor-only entries are not automatically exposed by this inventory. Their abs
 Source count: 16 unique template classes.
 
 ## Evidence records
+
+### api-readable-operation-coverage
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+Common API metadata is rendered in native HTML, Markdown and bounty reports; zero-finding native coverage still exports Markdown. Offline CLI reads saved reports and optionally joins an explicitly supplied matching local contract/base for escaped path templates. Counts are recomputed, historical/unmatched/unattempted work remains explicit, display limits are disclosed, invalid API data preserves findings and raw runtime secrets are excluded from this view. Tests cover report/CLI logic only, not target execution, detector accuracy or whole-engine lab support.
+
+- [tests/test_api_coverage_view_unit.py::test_native_zero_finding_report_still_exports_markdown_only](../tests/test_api_coverage_view_unit.py#L163)
+- [tests/test_api_coverage_view_unit.py::test_native_template_renders_safe_shared_section](../tests/test_api_coverage_view_unit.py#L153)
+- [tests/test_api_coverage_view_unit.py::test_bounty_json_markdown_html_all_keep_coverage_without_raw_secrets](../tests/test_api_coverage_view_unit.py#L142)
+- [tests/test_api_coverage_view_unit.py::test_cli_reads_supported_local_report_shapes](../tests/test_api_coverage_view_unit.py#L177)
+- [tests/test_api_coverage_view_unit.py::test_local_contract_display_requires_exact_hash_and_base](../tests/test_api_coverage_view_unit.py#L61)
+- [tests/test_api_coverage_view_unit.py::test_contract_templates_are_only_in_explicit_view_and_are_escaped](../tests/test_api_coverage_view_unit.py#L77)
+- [tests/test_api_coverage_view_unit.py::test_counts_and_attempt_flags_are_recomputed_from_records](../tests/test_api_coverage_view_unit.py#L99)
 
 ### api-wrapper-http-coverage
 
