@@ -299,6 +299,10 @@ Her bulunan route/parametre/API işlemi için denendi, doğrulandı, temiz, atla
 
 **Mevcut durum (2026-12-01):** Yinelenen kimlikler kaldırıldı; 16 sınıfın üretilen Python sözdizimi yerel testlerle korunuyor. İzole fixture davranışı ve yayıma hazır olma kabulü henüz tamamlanmadı.
 
+2026-12-03 üretici devamı: [üretim sözleşmesi](docs/EXPLOIT_GENERATION.md) sağlayıcı yokluğu/hatası ve geçersiz yanıtı açık generation status/error alanlarına ayırır; `pass` başarı yer tutucuları kaldırıldı. Boş/no-op kaynak statik kabul almaz; `safe` varsayılanı false, syntax ve statik kabul ayrı, execution/lab bayrakları false tutulur. Kod çitleri, yanıt/context boyutu ve giriş tipleri denetlenir; ham sağlayıcı hatası ve hedef query loga taşınmaz. Dönen nesne ve geçmiş snapshot'ları ortak şablon metadata'sını veya saklanan geçmişi değiştiremez. Üretilen kod yürütülmedi; native motorun ayrı AI/review akışının tamamı bu sözleşmeye taşınmış değildir. TEMPLATE-1 fixture/lab ve yayın kabulü açık, API-1'in değer/şema doğrulaması da önceki sıradaki iş olarak açık kalıyor.
+
+Üretici kabulü: seçili çevrimdışı pakette **1356 test geçti**, bunun **48'i** yeni üretim sözleşmesi regresyonudur. Kayıtlı bozuk/boş şablon AI fallback'e gitmez; metadata veya format hatası açık yerel üretim hatasıdır. Sağlayıcı/syntax ayrımı, boş kaynak, context/yanıt sınırları, iptal, geçmiş izolasyonu ve log alanları doğrulandı. Yetenek envanteri ve editör kontrolleri temiz; gerçek AI sağlayıcısı, hedef veya SSH çağrısı ve üretilen kaynak yürütmesi yapılmadı.
+
 ### DOC-1 — Desteklenen platform ve özellik belgeleri
 
 Kali, BlackArch, Metasploit, AI otonomi modu ve doğrulanmış test sınıfları için destek seviyelerini README ve kullanıcı dokümanında tek biçimde yayımla.

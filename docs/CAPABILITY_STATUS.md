@@ -240,9 +240,14 @@ Tests the advertised name/schema/handler relationship and required schema fields
 
 Kind: `regression`. Scope: `template_syntax`. Source references only.
 
-Renders each template with default and escaped inputs and parses generated Python. Generated HTTP probes are never executed by this test.
+Renders each template with default and escaped inputs and parses generated Python. Generation metadata separates missing/failed providers, invalid responses and template rendering failures from syntax/static checks. Fake providers cover response/context limits, cancellation and detached history; static acceptance never creates execution/lab proof. Generated probes and real providers are never executed by these tests; semantic fixture/lab acceptance remains open.
 
 - [tests/test_template_generation.py::test_every_template_generates_valid_python](../tests/test_template_generation.py#L52)
+- [tests/test_exploit_generation_contract_unit.py::test_missing_provider_has_explicit_status_and_no_artifact_checksum](../tests/test_exploit_generation_contract_unit.py#L39)
+- [tests/test_exploit_generation_contract_unit.py::test_provider_failure_does_not_appear_in_generated_code_or_logs](../tests/test_exploit_generation_contract_unit.py#L18)
+- [tests/test_exploit_generation_contract_unit.py::test_ai_response_can_pass_static_checks_without_execution_proof](../tests/test_exploit_generation_contract_unit.py#L51)
+- [tests/test_exploit_generation_contract_unit.py::test_returned_artifact_and_history_cannot_mutate_templates_or_saved_history](../tests/test_exploit_generation_contract_unit.py#L114)
+- [tests/test_exploit_generation_contract_unit.py::test_template_render_error_becomes_an_explicit_failure](../tests/test_exploit_generation_contract_unit.py#L130)
 
 ### sqlmap-ordering
 

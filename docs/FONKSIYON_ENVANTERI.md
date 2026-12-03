@@ -3,7 +3,7 @@
 > Yetenek ve çalışma kanıtı durumları için [Capability Status](CAPABILITY_STATUS.md) kaynağını kullanın.
 
 Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazında listelenir.
-**TOPLAM (canlı paket): 105 dosya · 206 sınıf · 1410 üst seviye fonksiyon/metot**
+**TOPLAM (canlı paket): 105 dosya · 206 sınıf · 1411 üst seviye fonksiyon/metot**
 
 ## `__init__.py` · 0 sınıf, 0 fonksiyon
 
@@ -1269,22 +1269,23 @@ Canlı paket içindeki modül fonksiyonları ve sınıf metotları dosya bazınd
   - `async _execute_tool_call(…)` (L505)
   - `format_impact(…)` (L537)
 
-## `scanners/exploit_generator.py` · 3 sınıf, 12 fonksiyon
-- **class `ExploitCode`** (L27)
-  - `to_dict(…)` (L42)
-- **class `ExploitResult`** (L58)
-  - `to_dict(…)` (L66)
-- **class `ExploitGenerator`** (L1033)
-  - `__init__(…)` (L1048)
-  - `normalize_vuln_type(…)` (L1053)
-  - `build_payload_url(…)` (L1060)
-  - `async generate(…)` (L1082)
-  - `_generate_from_template(…)` (L1123)
-  - `async _generate_with_ai(…)` (L1154)
-  - `_extract_code(…)` (L1215)
-  - `_validate_safety(…)` (L1228)
-  - `get_supported_types(…)` (L1282)
-  - `get_history(…)` (L1288)
+## `scanners/exploit_generator.py` · 3 sınıf, 13 fonksiyon
+- **class `ExploitCode`** (L30)
+  - `to_dict(…)` (L52)
+- **class `ExploitResult`** (L77)
+  - `to_dict(…)` (L85)
+- **class `ExploitGenerator`** (L1052)
+  - `__init__(…)` (L1066)
+  - `normalize_vuln_type(…)` (L1071)
+  - `build_payload_url(…)` (L1078)
+  - `async generate(…)` (L1100)
+  - `_failure(…)` (L1162)
+  - `_generate_from_template(…)` (L1167)
+  - `async _generate_with_ai(…)` (L1204)
+  - `_extract_code(…)` (L1256)
+  - `_validate_safety(…)` (L1272)
+  - `get_supported_types(…)` (L1357)
+  - `get_history(…)` (L1363)
 
 ## `scanners/payload_mutations.py` · 0 sınıf, 11 fonksiyon
 - `_url_encode(…)` (L21)

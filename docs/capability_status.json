@@ -2176,11 +2176,31 @@
         "template:xss",
         "template:xxe"
       ],
-      "summary": "Renders each template with default and escaped inputs and parses generated Python. Generated HTTP probes are never executed by this test.",
+      "summary": "Renders each template with default and escaped inputs and parses generated Python. Generation metadata separates missing/failed providers, invalid responses and template rendering failures from syntax/static checks. Fake providers cover response/context limits, cancellation and detached history; static acceptance never creates execution/lab proof. Generated probes and real providers are never executed by these tests; semantic fixture/lab acceptance remains open.",
       "references": [
         {
           "path": "tests/test_template_generation.py",
           "symbol": "test_every_template_generates_valid_python"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_missing_provider_has_explicit_status_and_no_artifact_checksum"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_provider_failure_does_not_appear_in_generated_code_or_logs"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_ai_response_can_pass_static_checks_without_execution_proof"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_returned_artifact_and_history_cannot_mutate_templates_or_saved_history"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_template_render_error_becomes_an_explicit_failure"
         }
       ]
     },

@@ -64,6 +64,9 @@ records and unattempted work remain visible. `api-coverage-view saved-report.jso
 offline; `--spec contract.json --base-url https://api.example.test` explicitly
 joins matching local contract path templates. Default reports retain opaque
 operation references. See the [view commands and limits](docs/API_COVERAGE.md#readable-operation-view).
+The [code generation contract](docs/EXPLOIT_GENERATION.md) separates unavailable
+providers and failed generation from syntax/static checks. Static acceptance
+does not establish execution or lab evidence; generation tests never run the source.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 
