@@ -67,6 +67,9 @@ operation references. See the [view commands and limits](docs/API_COVERAGE.md#re
 The [code generation contract](docs/EXPLOIT_GENERATION.md) separates unavailable
 providers and failed generation from syntax/static checks. Static acceptance
 does not establish execution or lab evidence; generation tests never run the source.
+All 16 exploit templates and the AI generation route remain available. Native
+legacy SSH execution remains in the engine; policy-mode isolated execution is
+still an open integration, as detailed in the same guide.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
 

@@ -248,6 +248,8 @@ Renders each template with default and escaped inputs and parses generated Pytho
 - [tests/test_exploit_generation_contract_unit.py::test_ai_response_can_pass_static_checks_without_execution_proof](../tests/test_exploit_generation_contract_unit.py#L51)
 - [tests/test_exploit_generation_contract_unit.py::test_returned_artifact_and_history_cannot_mutate_templates_or_saved_history](../tests/test_exploit_generation_contract_unit.py#L114)
 - [tests/test_exploit_generation_contract_unit.py::test_template_render_error_becomes_an_explicit_failure](../tests/test_exploit_generation_contract_unit.py#L130)
+- [tests/test_exploit_generation_contract_unit.py::test_all_existing_templates_remain_generated_and_statically_accepted](../tests/test_exploit_generation_contract_unit.py#L180)
+- [tests/test_exploit_generation_contract_unit.py::test_single_python_block_with_explanation_remains_supported](../tests/test_exploit_generation_contract_unit.py#L171)
 
 ### sqlmap-ordering
 

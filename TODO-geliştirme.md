@@ -303,6 +303,10 @@ Her bulunan route/parametre/API işlemi için denendi, doğrulandı, temiz, atla
 
 Üretici kabulü: seçili çevrimdışı pakette **1356 test geçti**, bunun **48'i** yeni üretim sözleşmesi regresyonudur. Kayıtlı bozuk/boş şablon AI fallback'e gitmez; metadata veya format hatası açık yerel üretim hatasıdır. Sağlayıcı/syntax ayrımı, boş kaynak, context/yanıt sınırları, iptal, geçmiş izolasyonu ve log alanları doğrulandı. Yetenek envanteri ve editör kontrolleri temiz; gerçek AI sağlayıcısı, hedef veya SSH çağrısı ve üretilen kaynak yürütmesi yapılmadı.
 
+2026-12-03 işlev korunumu kontrolü: son üretici commit'i öncesi/sonrası 16 şablon aynı yerel girdide birebir aynı kaynağı ve aynı olumlu statik kabulü üretiyor. Native `_run_exploit_code`/`_run_exploit_proof` kaldırılmadı; sahte SSH ile legacy run yönlendirmesi ve mevcut policy/enable kapıları test edildi. Açıklamayla çevrili tek Python AI bloğunu reddeden ayrıştırma uyumluluğu düzeltildi. **Açık execution işi:** SAFE-1'de korumalı modun generated-code runner'ı `4199b03`'ten beri kapalıdır; izole ve kapsam/politika uygulayan runner desteği ürün işidir. Bu durum "bütün projede execution yok" veya "her modda execution hazır" diye sunulmamalı.
+
+Korunum kabulü: geniş çevrimdışı pakette **1381 test geçti** (25 yeni uyumluluk/üretim/runner yönlendirme regresyonu). Şablon çıktıları önceki commit ile karşılaştırıldı; gerçek provider, SSH veya hedef çağrısı ve üretilen kod yürütmesi yapılmadı.
+
 ### DOC-1 — Desteklenen platform ve özellik belgeleri
 
 Kali, BlackArch, Metasploit, AI otonomi modu ve doğrulanmış test sınıfları için destek seviyelerini README ve kullanıcı dokümanında tek biçimde yayımla.

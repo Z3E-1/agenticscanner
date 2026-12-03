@@ -260,6 +260,14 @@
         {
           "path": "tests/test_exploit_generation_contract_unit.py",
           "symbol": "test_template_render_error_becomes_an_explicit_failure"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_all_existing_templates_remain_generated_and_statically_accepted"
+        },
+        {
+          "path": "tests/test_exploit_generation_contract_unit.py",
+          "symbol": "test_single_python_block_with_explanation_remains_supported"
         }
       ]
     },
