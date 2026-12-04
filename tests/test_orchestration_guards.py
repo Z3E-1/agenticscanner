@@ -327,3 +327,18 @@ def test_parse_supervisor_respects_stop_after_attempted_negative_confirmation():
     )
     assert tool == "lfi_test"
     assert "vulnerabilities/fi" in url
+
+
+def test_parse_supervisor_uses_explicit_param_when_url_has_no_query():
+    e = _engine()
+    args = {"url": "http://t/vulnerabilities/fi/?page=include.php"}
+    e._note_tool_outcome(
+        "sqlmap_url", True,
+        "all tested parameters do not appear to be injectable", args,
+    )
+    tool, _url, param = e._parse_supervisor_directive(
+        'STOP sqlmap_url. xss_test({"url":"http://t/vulnerabilities/fi/",'
+        '"param":"page"})'
+    )
+    assert tool == "xss_test"
+    assert param == "page"

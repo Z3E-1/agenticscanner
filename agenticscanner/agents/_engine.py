@@ -779,6 +779,15 @@ class AgenticPentestEngine(ExploitationMixin):
             mu = re.search(r"https?://[^\s`'\"<>)]+", text)
             if mu:
                 url = mu.group(0).rstrip("`.,'\");")
+            param = ""
+            mp = re.search(
+                r"['\"`]?param(?:eter)?['\"`]?\s*[:=]\s*['\"`]?(\w+)"
+                r"|param(?:eter)?\s+['\"`]?(\w+)",
+                text,
+                re.IGNORECASE,
+            )
+            if mp:
+                param = mp.group(1) or mp.group(2)
             # ORCH-1: never STOP a confirming tool on an unconfirmed param. The
             # supervisor may veto sqlmap_url/forms/post ONLY when that base is
             # ALREADY confirmed - otherwise we lose the one shot that confirms the
@@ -787,7 +796,7 @@ class AgenticPentestEngine(ExploitationMixin):
             if _confirms_in_stop and url:
                 _confirmed = getattr(self, "_confirmed_inj_bases", set())
                 _still_unattempted = any(
-                    self._is_confirm_protected(tool, {"url": url})
+                    self._is_confirm_protected(tool, {"url": url, "param": param})
                     for tool in _confirms_in_stop
                 )
                 if _still_unattempted and self._norm_base(url) not in _confirmed:
@@ -795,7 +804,7 @@ class AgenticPentestEngine(ExploitationMixin):
                     logger.info(
                         "[ORCH-1] Ignoring STOP %s on unattempted confirmation cell %s",
                         sorted(_confirms_in_stop),
-                        self._confirm_cell({"url": url}),
+                        self._confirm_cell({"url": url, "param": param}),
                     )
             tool = ""
             for m in re.finditer(r"(\w+)", text):
@@ -803,10 +812,6 @@ class AgenticPentestEngine(ExploitationMixin):
                 if w in known and w not in stop_tools:
                     tool = w
                     break
-            param = ""
-            mp = re.search(r"param(?:eter)?\s*[=:\s]\s*['\"`]?(\w+)", text, re.IGNORECASE)
-            if mp:
-                param = mp.group(1)
             return tool, url, param
         except Exception:
             return "", "", ""
