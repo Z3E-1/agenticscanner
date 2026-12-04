@@ -1,10 +1,10 @@
-# AgenticScanner v7.2 — Autonomous AI Bug Bounty Engine
+# AgenticScanner — AI-Assisted Security Assessment
 
 <div align="center">
 
-**AI-Powered Autonomous Penetration Testing & Bug Bounty Hunter**
+**Evidence-tracked security testing for authorized web, API, and infrastructure assessments**
 
-*Groq • Gemini • Ollama • HuggingFace • OpenRouter × Kali Linux × Playwright*
+*Hosted and local AI providers • Configurable SSH runners • Policy-aware workflows*
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
 [![Capability evidence](https://img.shields.io/badge/capabilities-evidence%20tracked-blue.svg)](docs/CAPABILITY_STATUS.md)
@@ -19,7 +19,7 @@ AgenticScanner is an AI-assisted security assessment product. Feature declaratio
 
 - **SSH tool integrations** (nmap, sqlmap, nuclei, nikto, gobuster, etc.; see the capability catalog for wiring and evidence)
 - **5 AI providers** with smart fallback routing + **native function calling** (Gemini/Groq/OpenRouter)
-- **Custom ReAct loop** — AI decides what to test, not you
+- **Custom ReAct loop** — AI-assisted orchestration within the configured scan mode
 - **Input validation and shell-argument sanitization** in tool handlers
 - **Finding verification** — measured detection accuracy remains subject to fixture evaluation
 - **OOB blind vulnerability detection** (interactsh integration)
@@ -44,6 +44,11 @@ in-memory SQLite/HTML applications with safe controls. Its narrow regression res
 limitations, and exit codes are documented in the same guide.
 Native audit failures and remaining work are exposed in structured
 [coverage reports](docs/WEB_AUDIT_COVERAGE.md), independently of findings.
+The offline detector corpus now exercises 10 active vulnerability families across
+25 vulnerable/safe/blocked cells. Passive/static response analysis adds bounded
+DOM source-to-sink, CORS/cache, cookie, HSTS, SRI and source-map checks, with
+analysis counts and errors included in coverage output. These regressions are
+not claims of Burp/Acunetix-equivalent live-target precision or recall.
 Login now requires [protected-page verification](docs/AUTH_VERIFICATION.md)
 (`verify_url` and `success_marker`), including the scan CLI login options.
 `evaluate-auth` runs the user/admin acceptance matrix entirely in memory.
@@ -70,8 +75,34 @@ does not establish execution or lab evidence; generation tests never run the sou
 All 16 exploit templates and the AI generation route remain available. Native
 legacy SSH execution remains in the engine; policy-mode isolated execution is
 still an open integration, as detailed in the same guide.
+`evaluate-template` now runs the generated canonical XSS Python template against
+five in-memory cases. Its baseline control rejects static-page false positives
+while retaining all seven payloads. This verifies template/fixture execution;
+`evaluate-template --kind all` additionally runs each of the 16 registered,
+pinned template sources against isolated in-memory HTTP adapters. Every class
+has vulnerable, safe, transport-error, and blocked fixtures; XSS retains its
+five-case baseline/escaping matrix. These are source-to-fixture execution
+checks, not real-target, browser, VM, or lab certification.
+The [documentation index](docs/README.md) summarizes current contracts and
+historical analysis. In particular, configured Kali SSH is not a Kali release
+certification, BlackArch compatibility is unverified, and the Metasploit wrapper
+is not connected to the active agent workflow. Protected execution profiles and
+their explicit blocked integrations are described in the
+[SAFE-1 contract](docs/EXECUTION_POLICY.md); legacy modes are outside that
+contract. Local fixture checks are regression evidence, not customer-target
+benchmarking, browser isolation, or release certification.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.
+RAG now remains available in protected policy scans as retrieval-only and cannot
+seed, ingest or learn in that mode. `rag-bootstrap` ingests the versioned local
+security corpus; external HackTricks/OWASP/Payloads downloads remain explicit
+operator actions with provenance, trust and license-review metadata. See the
+[RAG architecture and limits](docs/RAG_ARCHITECTURE.md).
+If Chroma is unavailable, the durable SQLite lexical fallback keeps local corpus
+retrieval operational without moving or rewriting the Chroma database.
+The authoritative product support and certification boundaries are in the
+[support matrix](docs/SUPPORT_MATRIX.md); a declared wrapper or passing local
+fixture is not a platform, lab or release certification.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐

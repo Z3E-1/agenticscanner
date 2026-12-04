@@ -836,6 +836,16 @@ _DB_CONNSTR = re.compile(r"(?:Data Source|Server|Initial Catalog|User ID|Passwor
 _SESSION_URL = re.compile(r"[?&](?:jsessionid|phpsessid|asp\.?net_?sessionid|sid|session|token|auth)="
                           r"[A-Za-z0-9%_\-]{8,}", re.IGNORECASE)
 _PASS_PARAM = re.compile(r"[?&](?:pass|passwd|password|pwd)=[^&\s]+", re.IGNORECASE)
+_DOM_SOURCES = re.compile(
+    r"location\.(?:search|hash|href)|document\.(?:URL|referrer)|"
+    r"URLSearchParams\s*\(|\b(?:new\s+)?URL\s*\(\s*(?:location|window\.location)\b|"
+    r"window\.name", re.IGNORECASE)
+_DOM_SINKS = re.compile(
+    r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write(?:ln)?\s*\(|"
+    r"\beval\s*\(|dangerouslySetInnerHTML|(?:src|href)\s*=\s*location", re.IGNORECASE)
+_SOURCE_MAP = re.compile(r"sourceMappingURL\s*=\s*([^\s*]+)", re.IGNORECASE)
+_CROSS_ORIGIN_SCRIPT = re.compile(
+    r"<script\b[^>]*\bsrc\s*=\s*[\"'](https?://[^\"']+)[\"'][^>]*>", re.IGNORECASE)
 
 
 def _luhn_ok(num: str) -> bool:
@@ -969,9 +979,21 @@ class PassiveAuditor:
         if acao == "*" and acac.lower() == "true":
             add("cors", "medium", "ACAO:* together with Allow-Credentials:true (invalid+risky config).",
                 "passive", 0.8)
+        elif acao.lower() == "null" and acac.lower() == "true":
+            add("cors", "high", "CORS trusts the null origin together with credentials; "
+                "sandboxed or opaque-origin contexts may read authenticated responses.",
+                "passive", 0.9)
         elif acao and acao not in ("*", "null") and acac.lower() == "true":
             add("cors", "high", f"CORS trusts a specific origin with credentials (ACAO={acao[:60]}); "
                 "if this reflects the request Origin it is exploitable.", "passive", 0.6)
+            if "origin" not in {v.strip().lower() for v in low_headers.get("vary", "").split(",")}:
+                add("cors", "medium", "Credentialed CORS response has a specific Allow-Origin but lacks "
+                    "Vary: Origin; a shared cache may reuse one origin's policy for another.",
+                    "cors-cache-vary", 0.75)
+        if low_headers.get("access-control-allow-private-network", "").lower() == "true":
+            add("cors", "medium", "Access-Control-Allow-Private-Network:true permits private-network "
+                "access when the browser accepts the corresponding preflight policy.",
+                "passive", 0.65)
 
         url = resp.url or req.url
         is_https = url.startswith("https")
@@ -1033,9 +1055,26 @@ class PassiveAuditor:
                 add("headers", "low", f"Cookie scoped to a parent domain (.{md.group(1)}).", "passive", 0.7)
             if re.search(r"(pass|pwd|secret)=", fl):
                 add("session", "medium", "A password/secret-looking value is set in a cookie.", "passive", 0.6)
+            cookie_names = [part.strip().split("=", 1)[0] for part in re.split(r"\n|,(?=\s*[^;,\s=]+=[^;,]*)", setck)]
+            for cookie_name in cookie_names:
+                if cookie_name.startswith("__Host-") and (
+                        not (re.search(r"(?:^|;)\s*secure(?:;|$)", fl)
+                             and re.search(r"(?:^|;)\s*path=/\s*(?:;|$)", fl))
+                        or re.search(r"\bdomain=", fl)):
+                    add("headers", "medium", "__Host- cookie prefix is ineffective without "
+                        "Secure, Path=/, and no Domain attribute.", "cookie-prefix", 0.85)
+                elif cookie_name.startswith("__Secure-") and not re.search(r"\bsecure\b", fl):
+                    add("headers", "medium", "__Secure- cookie prefix is used without Secure.",
+                        "cookie-prefix", 0.85)
         # --- transport / content ---
         if is_https and "strict-transport-security" not in low_headers:
             add("headers", "low", "HSTS not enforced on an HTTPS response.", "passive", 0.85)
+        elif is_https:
+            hsts = low_headers.get("strict-transport-security", "")
+            max_age = re.search(r"max-age\s*=\s*(\d+)", hsts, re.I)
+            if not max_age or int(max_age.group(1)) < 15552000:
+                add("headers", "low", "HSTS max-age is missing or shorter than 180 days.",
+                    "passive", 0.75)
         if is_https and re.search(r'(?:src|href)=["\']http://', body):
             add("info_disclosure", "info", "Mixed content: an HTTPS page loads resources over HTTP.", "passive", 0.7)
         if "html" in ctype and not re.search(r'charset=', ctype) and not re.search(r'<meta[^>]+charset', body[:2000], re.I):
@@ -1049,6 +1088,20 @@ class PassiveAuditor:
                 add("info_disclosure", "info", f"Cross-domain script include from {m2.group(1)} (supply-chain).",
                     "passive", 0.6)
                 break
+        for script_match in _CROSS_ORIGIN_SCRIPT.finditer(body):
+            tag = script_match.group(0)
+            source_host = _url.urlsplit(script_match.group(1)).hostname or ""
+            target_host = _url.urlsplit(url).hostname or ""
+            if source_host and source_host != target_host and "integrity=" not in tag.lower():
+                add("subresource_integrity", "medium",
+                    f"Cross-origin script {script_match.group(1)[:100]!r} has no SRI integrity attribute; "
+                    "a CDN compromise can alter executable client code.", "passive", 0.8)
+                break
+        source_map = _SOURCE_MAP.search(body)
+        if source_map:
+            add("info_disclosure", "medium",
+                f"JavaScript source map reference disclosed ({source_map.group(1)[:100]}). "
+                "Original source and internal paths may be recoverable.", "source-map", 0.85)
         # --- extra security headers (HTML docs) ---
         if "html" in ctype:
             for h, msg in _EXTRA_HEADERS.items():
@@ -1102,6 +1155,32 @@ class PassiveAuditor:
                 if ver and ver < safe:
                     add("vulnerable_library", "medium", f"Outdated {name} {m.group(1)} (< "
                         f"{'.'.join(map(str, safe))}): {note}.", "passive", 0.6)
+        # --- static DOM source-to-sink XSS surfaces (heuristic, never verified by response alone) ---
+        scripts = re.findall(r"<script\b[^>]*>(.*?)</script\s*>", body, re.I | re.S)
+        script_text = "\n".join(scripts) if scripts else body
+        for source in _DOM_SOURCES.finditer(script_text):
+            source_window = script_text[max(0, source.start() - 750):source.end() + 1500]
+            sink = _DOM_SINKS.search(source_window)
+            if sink:
+                add("dom_xss", "medium",
+                    "Potential DOM XSS data-flow: attacker-controlled browser state "
+                    f"({source.group(0)[:50]!r}) appears near a dangerous sink "
+                    f"({sink.group(0)[:50]!r}); runtime sanitization and execution were not verified.",
+                    "static-dom-flow", 0.65, verified=False)
+                break
+        auth_material = bool(
+            next((value for key, value in (req.headers or {}).items()
+                  if key.lower() in {"authorization", "cookie"}), "")
+        )
+        sensitive_body = bool(re.search(r"\b(?:dashboard|account balance|private|profile)\b",
+                                        body[:20000], re.I))
+        cache_control = low_headers.get("cache-control", "").lower()
+        if auth_material and sensitive_body and not (
+                "no-store" in cache_control or "private" in cache_control):
+            add("cache_control", "medium",
+                "Authenticated sensitive response lacks Cache-Control: private or no-store; "
+                "shared browser or intermediary caching may expose user data.",
+                "passive", 0.75)
         # --- JWT weakness analysis (Set-Cookie + body) — decode, crack weak HS secret, flag none/exp ---
         seen_jwt: set = set()
         for jm in _JWT_RE.finditer((low_headers.get("set-cookie", "") or "") + "\n" + body):
@@ -4020,10 +4099,27 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         except Exception as _pme:
             stages.append({"stage": "param_mining", "status": "error", "error_type": type(_pme).__name__})
         pa = PassiveAuditor()
+        passive_requests = 0
+        passive_analyzed = 0
+        passive_findings: list[WebFinding] = []
+        passive_errors = []
         for req in sm.requests:
             resp = sm.responses.get(req.key())
             if resp is not None:
-                findings += pa.analyze(req, resp)
+                passive_requests += 1
+                try:
+                    response_findings = pa.analyze(req, resp)
+                    passive_analyzed += 1
+                    passive_findings.extend(response_findings)
+                    findings.extend(response_findings)
+                except Exception as exc:
+                    passive_errors.append({"error_type": type(exc).__name__})
+        if passive_errors:
+            stages.append({
+                "stage": "passive_analysis",
+                "status": "error",
+                "error_count": len(passive_errors),
+            })
         heavy: dict = {}     # query/body/path — the high-value points, kept per endpoint+param
         light: dict = {}     # header/cookie — test ONCE across the whole host (host-wide), not per page
         for req in sm.requests:
@@ -4084,7 +4180,15 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                   or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active_points))
     coverage = {"status": "incomplete" if incomplete else "completed_configured_work",
                 "authentication": authentication,
-                "crawl": sm.coverage, "active": {"points": active_points}, "stages": stages,
+                "crawl": sm.coverage,
+                "passive": {
+                    "responses_available": passive_requests,
+                    "responses_analyzed": passive_analyzed,
+                    "findings": len(passive_findings),
+                    "finding_categories": sorted({finding.category for finding in passive_findings}),
+                    "errors": passive_errors[:100],
+                },
+                "active": {"points": active_points}, "stages": stages,
                 "policy_denials": policy_denials,
                 "transport": {"failed_requests": client.failures, "errors": client.errors}}
     return {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,

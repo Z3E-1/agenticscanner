@@ -174,6 +174,9 @@ def test_run_web_audit_reports_incomplete_and_retains_confirmed_findings(cheap_c
     assert result["coverage"]["status"] == ("incomplete" if fail else "completed_configured_work")
     assert result["coverage"]["active"]["points"]
     assert result["coverage"]["crawl"]
+    passive = result["coverage"]["passive"]
+    assert passive["responses_available"] == passive["responses_analyzed"] == 1
+    assert passive["errors"] == []
     assert "stages" in result["coverage"]
     assert any(f["verified"] and f["category"] == "xss" for f in result["findings"])
     assert_private_coverage(result["coverage"])
@@ -242,6 +245,23 @@ def test_caught_probe_transport_error_still_marks_report_incomplete(cheap_checks
     result = asyncio.run(wa.run_web_audit(URL, client=FailingProbeTransport(), time_checks=False))
     assert result["incomplete"] is True
     assert result["coverage"]["transport"]["failed_requests"] > 0
+    assert_private_coverage(result["coverage"])
+
+
+def test_passive_analysis_error_is_bounded_and_keeps_active_findings(cheap_checks, monkeypatch):
+    found_check(monkeypatch)
+
+    def broken(self, req, resp):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(wa.PassiveAuditor, "analyze", broken)
+    result = asyncio.run(wa.run_web_audit(URL, client=Transport(), time_checks=False))
+
+    assert result["incomplete"] is True
+    assert result["coverage"]["passive"]["responses_available"] == 1
+    assert result["coverage"]["passive"]["responses_analyzed"] == 0
+    assert result["coverage"]["passive"]["errors"] == [{"error_type": "RuntimeError"}]
+    assert any(f["verified"] and f["category"] == "xss" for f in result["findings"])
     assert_private_coverage(result["coverage"])
 
 

@@ -659,6 +659,7 @@
       "evidence": {
         "regression": [
           "catalog-contract",
+          "offline-ai-decision-contracts",
           "safe-profile-acceptance"
         ],
         "lab": [],
@@ -1028,6 +1029,7 @@
       "evidence": {
         "regression": [
           "catalog-contract",
+          "offline-ai-decision-contracts",
           "safe-profile-acceptance"
         ],
         "lab": [],
@@ -1285,6 +1287,7 @@
       "evidence": {
         "regression": [
           "catalog-contract",
+          "offline-ai-decision-contracts",
           "safe-profile-acceptance",
           "sqlmap-ordering"
         ],
@@ -1463,12 +1466,16 @@
           "api-contract-runtime-coverage",
           "api-readable-operation-coverage",
           "catalog-contract",
+          "finding-lifecycle-journal",
           "local-web-detector-applications",
           "native-identity-planner-history",
+          "offline-ai-decision-contracts",
+          "protected-ci-scan-gate",
           "protected-login-identity-proof",
           "safe-profile-acceptance",
           "web-audit-incomplete-coverage",
-          "web-audit-policy-review"
+          "web-audit-policy-review",
+          "web-static-analysis-controls"
         ],
         "lab": [],
         "release": []
@@ -1595,6 +1602,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1608,6 +1616,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1621,6 +1630,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1634,6 +1644,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1647,6 +1658,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1660,6 +1672,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1673,6 +1686,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1686,6 +1700,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1699,6 +1714,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1712,6 +1728,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1725,6 +1742,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1738,6 +1756,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1751,6 +1770,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1764,6 +1784,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1777,6 +1798,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1790,6 +1812,7 @@
       "generator_dispatch": true,
       "evidence": {
         "regression": [
+          "canonical-template-fixture",
           "template-generation"
         ],
         "lab": [],
@@ -1798,6 +1821,64 @@
     }
   ],
   "evidence_records": [
+    {
+      "id": "canonical-template-fixture",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "template:auth_bypass",
+        "template:crlf",
+        "template:deserialization",
+        "template:file_upload",
+        "template:idor",
+        "template:jwt",
+        "template:lfi",
+        "template:nosql_injection",
+        "template:open_redirect",
+        "template:path_traversal",
+        "template:rce",
+        "template:sqli",
+        "template:ssrf",
+        "template:ssti",
+        "template:xss",
+        "template:xxe"
+      ],
+      "summary": "Runs pinned generated template main functions against fixed in-memory HTTP-shaped fixtures. All mode covers all 16 registered classes with vulnerable, safe, transport-error and blocked cases; XSS additionally covers reflected, escaped and constant HTML baselines. The adapter enforces fixture origin/path, method, imports and request limits without sockets, subprocesses, providers or target input. This proves narrow trusted-template/fixture execution only: no real application, browser JavaScript, SSH, arbitrary-code sandbox, native policy runner or VM/lab verification.",
+      "references": [
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_generated_canonical_source_executes_and_retains_seven_payloads"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_constant_page_is_not_mistaken_for_input_dependent_reflection"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_negative_controls_complete_without_reflection_observations"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_failed_baseline_is_incomplete_and_does_not_run_payload_loop"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_partial_probe_failure_keeps_observations_but_marks_coverage_incomplete"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_template_report_distinguishes_local_execution_from_browser_and_native_runner"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_all_mode_checks_and_executes_every_template_in_isolated_fixtures"
+        },
+        {
+          "path": "tests/test_template_execution_unit.py",
+          "symbol": "test_cli_runs_only_fixed_fixture_and_returns_machine_readable_results"
+        }
+      ]
+    },
     {
       "id": "api-readable-operation-coverage",
       "kind": "regression",
@@ -1998,7 +2079,7 @@
       "capabilities": [
         "tool:web_audit"
       ],
-      "summary": "Offline coverage accounting: baseline/detector/transport failures and budget omissions remain incomplete while sibling findings survive; native handler returns failure, retains API queue and copies coverage into the current-run JSON report before AI enrichment. Completed calls are not semantic per-class clean coverage; historical resume/HTML/SARIF and VM/lab acceptance remain separate.",
+      "summary": "Offline coverage accounting: crawl, passive/static response analysis and active baseline/detector/transport failures remain distinct. Passive response counts, category totals and bounded errors are recorded; budget omissions and sibling active failures remain incomplete while confirmed findings survive. Native handler returns failure, retains the API queue and copies coverage into the current-run JSON report before AI enrichment. Completed calls are not semantic per-class clean coverage; historical resume/HTML/SARIF and VM/lab acceptance remain separate.",
       "references": [
         {
           "path": "tests/test_web_audit_coverage_unit.py",
@@ -2013,6 +2094,10 @@
           "symbol": "test_engine_report_includes_native_coverage_before_enrichment"
         },
         {
+          "path": "tests/test_web_audit_coverage_unit.py",
+          "symbol": "test_passive_analysis_error_is_bounded_and_keeps_active_findings"
+        },
+        {
           "path": "tests/test_web_audit_policy_unit.py",
           "symbol": "test_real_audit_thread_reports_incomplete_redirect_without_following"
         }
@@ -2025,7 +2110,7 @@
       "capabilities": [
         "tool:web_audit"
       ],
-      "summary": "Native SQLi/XSS detector methods execute against in-memory SQLite and HTML application semantics, including parameterized/escaped negative controls, JSON POST and preset-session form context. Invalid/blocked responses and MIME changes cannot confirm these oracles. This is narrow detector regression, not whole-tool crawling/login, browser execution, AI quality, VM compatibility or lab/release acceptance.",
+      "summary": "Native SQLi, XSS, LFI, SSTI, command injection, SSRF, open redirect, CRLF, XXE and NoSQL detector methods execute against in-memory application semantics. The 25-cell matrix covers vulnerable, safe and unauthenticated cases across query, JSON and authenticated form surfaces while preserving request context and rejecting out-of-scope transport. Invalid/blocked responses cannot become confirmed results. This is detector fixture regression, not whole-tool crawling/login, browser execution, AI quality, VM compatibility or lab/release acceptance.",
       "references": [
         {
           "path": "tests/test_local_evaluation_unit.py",
@@ -2042,6 +2127,113 @@
         {
           "path": "tests/test_web_audit_response_validity_unit.py",
           "symbol": "test_xss_requires_valid_executable_responses_at_baseline_and_confirmation"
+        }
+      ]
+    },
+    {
+      "id": "web-static-analysis-controls",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:web_audit"
+      ],
+      "summary": "Passive static response analysis detects DOM source-to-sink XSS candidates, cross-origin scripts without SRI, source-map disclosure, unsafe null CORS, missing Vary: Origin, weak HSTS, cookie prefix misuse and sensitive authenticated cache exposure. Vulnerable and hardened response controls distinguish high-signal observations from safe configurations. These are heuristics over a response, not runtime browser execution, reachability proof or lab certification.",
+      "references": [
+        {
+          "path": "tests/test_passive_static_analysis_unit.py",
+          "symbol": "test_passive_static_analysis_reports_high_signal_client_and_transport_risks"
+        },
+        {
+          "path": "tests/test_passive_static_analysis_unit.py",
+          "symbol": "test_passive_static_analysis_does_not_report_hardened_controls"
+        },
+        {
+          "path": "tests/test_passive_static_analysis_unit.py",
+          "symbol": "test_cors_specific_origin_without_vary_is_separately_reported"
+        }
+      ]
+    },
+    {
+      "id": "protected-ci-scan-gate",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:web_audit"
+      ],
+      "summary": "A manual self-hosted workflow requires explicit authorization, a URL target, allowlisted tools and bounded SAFE-1 budgets. A strict JSON gate emits only aggregate counts and sanitized JSON/SARIF, distinguishes complete/incomplete/verified findings with separate exit codes, and rejects malformed report shapes. The workflow still requires a separately configured authorized runner/provider and does not establish target scan accuracy.",
+      "references": [
+        {
+          "path": "tests/test_ci_scan_gate.py",
+          "symbol": "test_complete_scan_without_verified_findings_passes"
+        },
+        {
+          "path": "tests/test_ci_scan_gate.py",
+          "symbol": "test_incomplete_policy_coverage_or_cli_exit_is_distinct"
+        },
+        {
+          "path": "tests/test_ci_scan_gate.py",
+          "symbol": "test_verified_findings_fail_with_distinct_exit_and_only_counts"
+        },
+        {
+          "path": "tests/test_ci_scan_gate.py",
+          "symbol": "test_invalid_report_shapes_are_rejected"
+        }
+      ]
+    },
+    {
+      "id": "offline-ai-decision-contracts",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:web_audit",
+        "tool:sqlmap_url",
+        "tool:race_condition_test",
+        "tool:finish"
+      ],
+      "summary": "A deterministic offline AI-loop benchmark exercises the production action parser, function-call schema requirements/types, duplicate normalization, prompt-injection filtering and concrete versus fabricated proof contracts. Weak status/size-only claims now fail closed while concrete database, file, command, SSRF and executable-context proofs remain distinct. No provider/model execution, target access or live decision-quality claim is made.",
+      "references": [
+        {
+          "path": "tests/test_ai_acceptance_unit.py",
+          "symbol": "test_ai_acceptance_report_is_offline_and_machine_readable"
+        },
+        {
+          "path": "tests/test_ai_acceptance_unit.py",
+          "symbol": "test_ai_acceptance_reuses_advertised_tool_schema_for_validation"
+        },
+        {
+          "path": "tests/test_ai_acceptance_unit.py",
+          "symbol": "test_evaluate_ai_cli_emits_the_same_offline_contract"
+        },
+        {
+          "path": "tests/test_exploit_guards.py",
+          "symbol": "test_proof_looks_weak"
+        }
+      ]
+    },
+    {
+      "id": "finding-lifecycle-journal",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:web_audit"
+      ],
+      "summary": "An append-only SQLite journal records stable opaque finding signatures, first/last seen, open/persistent/resolved/reopened states, severity transitions, hashed evidence references and explicit retest outcomes. Incomplete/blocked scans cannot turn absence into resolution. Native report generation reconciles and persists the summary, surfacing failures rather than hiding them. Concurrent writers, crash recovery and real-target remediation retests remain outside this evidence.",
+      "references": [
+        {
+          "path": "tests/test_finding_lifecycle_unit.py",
+          "symbol": "test_repeated_finding_becomes_persistent_and_uses_stable_signature"
+        },
+        {
+          "path": "tests/test_finding_lifecycle_unit.py",
+          "symbol": "test_blocked_or_incomplete_scan_does_not_resolve_absent_finding"
+        },
+        {
+          "path": "tests/test_finding_lifecycle_unit.py",
+          "symbol": "test_remediation_retest_records_explicit_resolution_without_raw_evidence"
+        },
+        {
+          "path": "tests/test_delta_report_unit.py",
+          "symbol": "test_incomplete_scan_suppresses_false_resolution"
         }
       ]
     },

@@ -241,9 +241,22 @@ Görünüm kabulü: seçili çevrimdışı pakette **1308 test geçti**, bunun *
 
 ### CI-1 — Depo test CI'sinden müşteri tarama CI'sine geçiş
 
+**Durum: [~] — manuel bounded self-hosted workflow, redakte gate ve SARIF hazır; gerçek yetkili müşteri runner kabulü açık.**
+
 Mevcut GitHub Actions iş akışı proje testlerini çalıştırıyor. Bunun yanına açık kapsam ve kimlik bilgisi profiliyle kontrollü hedef taraması çalıştırabilen, sonuçları artifact/SARIF olarak yayımlayan ayrı bir self-hosted entegrasyon tasarla.
 
 **Kabul:** İş akışı varsayılan olarak yalnızca izinli fixture'ı test eder; doğrulanmış bulgu ve tamamlanmamış tarama durumlarını ayrı çıkış kodlarıyla bildirir. Hassas veriler log/artifact içine yazılmaz.
+
+2026-12-04 ilerleme: [protected self-hosted workflow](.github/workflows/protected-scan.yml)
+yalnız `workflow_dispatch`, açık `AUTHORIZED` onayı, zorunlu target/scope,
+allowlist ve bounded budget ile çalışır. Ham scan logu ve rapor artifact'e
+yüklenmez. [CI gate](scripts/ci_scan_gate.py) redakte edilmiş JSON + SARIF
+özeti üretir; tamamlama, incomplete ve doğrulanmış bulguyu sırasıyla 0/2/3 kodla
+ayırt eder. Workflow gerçek self-hosted runner hedef taramasını çalıştırabilir;
+varsayılan CI bu işi başlatmaz. Headless default allowlist GET odaklıdır; high-impact
+active scanner profilleri sessizce açılmaz ve ayrı interactive approved mode gerekir.
+Gerçek müşteri ortamında zaman penceresi, provider
+kimliği ve runner izolasyonu ayrıca yapılandırılmalıdır.
 
 ## P2 — Rakiplerde öne çıkan ürün iş akışları
 
@@ -255,13 +268,55 @@ Endpoint × HTTP yöntemi × parametre × kimlik/rol temelinde test planını ta
 
 **Kabul:** Ağ erişimi gerektirmeyen yerel fixture testlerinde beklenen açıklar, kaçırılan açıklar, yanlış pozitifler ve test edilmeyen hücreler ayrı raporlanır. Syntax testi veya araç sayısı algılama başarısı olarak sunulmaz. Gerçek uygulama/lab ve yayımlanma kanıtı ayrıca tutulur.
 
+2026-12-04 ilerleme: gerçek `ActiveAuditor` yerel kabulü 9 hücreden 25 hücreye
+genişletildi. SQLi ve XSS'e LFI, SSTI, command injection, SSRF, open redirect,
+CRLF, XXE ve NoSQL eklendi; 12 açık, 12 güvenli ve 1 kimliksiz/engelli hücre
+çalışır. Güncel hedefli kabulde error/FP/FN sıfır; kapsam 24/25'tir.
+Statik/passive analizine DOM source→sink adayı, cross-origin script SRI,
+source-map, CORS null+credentials/Vary, HSTS süresi, cookie prefixi ve
+authenticated hassas yanıt cache kontrolleri eklendi; açık/güvenli kontroller
+yerel testlerle ayrıldı. Bunlar gerçek uygulama, browser veya lab benchmark
+kanıtı değildir. DETECT-1'in gerçek çok uygulama/lab ve rakip benchmark kısmı
+açık kalır. Son birleşik doğrulama: odaklı web/static/politika paketi 108 test;
+25 hücreli `evaluate-local` sonucu 12 TP, 0 FP, 0 FN, 24/25 kapsam; tam depo
+paketi **1643 test geçti**.
+
 ### AI-1 — AI bağlantısı, prompt ve karar kalitesinin ölçülmesi
 
-**Durum: [ ] — planlandı; araç şeması bağlantıları karar kalitesi kanıtı değildir.**
+**Durum: [~] — 7 senaryolu offline kontrat ve RAG güven sınırı hazır; gerçek sağlayıcı/model A/B benchmark'ı açık.**
 
 Sağlayıcı hataları, zaman aşımı, geçersiz araç argümanları ve boş/çelişkili sonuçlar için sahte sağlayıcılı regresyonlar oluştur. Ana prompt, araç açıklamaları ve sonuç yorumlama akışını sürümlenmiş senaryolarla değerlendir: doğru testi seçme, mevcut oturumu kullanma, kanıt yetersizliğinde bulguyu doğrulanmış saymama, aynı başarısız işlemi tekrarlamama ve tamamlanmayan kapsamı belirtme.
 
 **Kabul:** Sabit yerel senaryolarda beklenen araç/argüman/sonuç sınıflandırması denetlenir; prompt değişikliklerinin önce/sonra sonuçları kaydedilir. Sahte sağlayıcı testleri gerçek model veya bağlantı başarısı olarak sunulmaz; canlı sağlayıcı ölçümü bu kod geliştirme adımından ayrıdır.
+
+RAG/AI besleme ilerlemesi (2026-12-04):
+
+- SAFE-1 artık mevcut RAG koleksiyonlarını retrieval-only açar. Korumalı tarama
+  seed/ingest/learn yazımı yapamaz; Chroma hata verirse mevcut store taşınmadan
+  aynı collection sözleşmesini sağlayan SQLite lexical fallback kullanılır.
+- [Yerel corpus manifesti](knowledge/corpus_manifest.json) güvenilir `knowledge/`
+  dokümanları ve seçili ürün sözleşmelerini sürüm/hash/chunk metadata'sıyla
+  ingeste eder. `rag-bootstrap` mevcut çalışmada 22 dosyadan **139 chunk** yazdı;
+  tekrar çalıştırma **0 yeni chunk** ile idempotentti.
+- 16 sınıf template ve web-audit işlerinin yanı sıra RAG içeriği semantik
+  heading chunk'ı, kategori/trust metadata'sı, vector+lexical hybrid reranking,
+  kaynak çeşitliliği ve prompt-injection sınırı taşıyor.
+- Otomatik scan learning yalnız `verified`/`confirmed`, incomplete olmayan
+  bulguları alır; unverified bulgu olmadan başarılı tool pattern öğrenmez.
+- Dış HackTricks/Payloads/OWASP ingest'i otomatik çalışmaz. Arşiv SHA-256,
+  source/trust ve lisans inceleme metadata'sı kaydedilir; operatörün açık
+  `rag-fetch` işlemi gerekir.
+- `evaluate-rag`: 8 sınıfta Recall@1=1, Recall@3=1, MRR=1,
+  untrusted rank-1=0. Bu deterministik reranker kabulüdür; gerçek AI karar
+  A/B, tüm corpus retrieval recall ve canlı sağlayıcı benchmark'ı açık kalır.
+
+2026-12-05 AI karar kontratı: `evaluate-ai`, production parser, FC schema
+required/type/URL kontrolleri, normalize edilmiş duplicate action, provider
+yokluğu/boş yanıt, prompt injection filtreleme ve somut/fabricated proof ayrımını
+7 sabit senaryoda çalıştırır. Generic status/response-difference metni artık weak
+proof'tur; concrete DB/file/command/SSRF/executable-context kanıtı ayrı tutulur.
+Model veya provider çalıştırılmaz; canlı karar kalitesi ve A/B karşılaştırması
+açıktır.
 
 ### BENCH-1 — Rakiplerle karşılaştırılabilir başarı kanıtı
 
@@ -273,9 +328,13 @@ EVAL-1 üzerinde ortak hedef sürümü, oturum, kapsam, süre ve beklenen bulgu 
 
 ### FIND-1 — Kanıta bağlı bulgu yaşam döngüsü
 
+**Durum: [~] — append-only geçmiş, durum/severity/retest entegrasyonu hazır; triage/owner ve gerçek düzeltme-lab kanıtı açık.**
+
 Bulgu kanıtını, ilk görüldüğü taramayı ve yeniden doğrulama sonucunu sakla. Tekrarlanan bulguları birleştir; durum ve önem değişimini göster; düzeltme sonrası yeniden test kaydı üret.
 
 **Kabul:** Aynı fixture bulgusu tekrarlanan çalışmalarda çoğalmaz; düzeltildikten sonra kapanış kanıtı tutulur.
+
+2026-12-04 devamı: mevcut delta raporunun eşleştirmesi artık değişen severity/evidence metnine bağlı değil; kategori, normalize edilmiş host/path, query parametre adları ve varsa parametre alanını kullanır. Query değerleri imzaya alınmaz. Çift gözlemler tek delta girdisine düşer. Target karşılaştırması scheme/host harf büyüklüğü ve varsayılan portu normalize eder, path harf büyüklüğünü korur. Severity değişimi ayrı `severity_changes` alanında ve CLI özetinde gösterilir; delta JSON raporuna tekrar yazılır. [Append-only lifecycle SQLite](agenticscanner/reporting/finding_lifecycle.py), first/last-seen, open/persistent/resolved/reopened, severity history, hash'lenmiş evidence referansı ve explicit retest outcome kaydeder. Eksik/blocked tarama yokluğu çözülmüş yapmaz. Motor rapor üretimi lifecycle özetini aynı JSON'a yazar; store hatası raporda açıkça gösterilir. 11 odaklı regresyon geçti. Triage/owner ve gerçek uygulamada düzelme/retest laboratuvar kanıtı açık kalır.
 
 ### COVER-1 — Kapsam ve tamamlanma raporu
 
@@ -307,11 +366,22 @@ Her bulunan route/parametre/API işlemi için denendi, doğrulandı, temiz, atla
 
 Korunum kabulü: geniş çevrimdışı pakette **1381 test geçti** (25 yeni uyumluluk/üretim/runner yönlendirme regresyonu). Şablon çıktıları önceki commit ile karşılaştırıldı; gerçek provider, SSH veya hedef çağrısı ve üretilen kod yürütmesi yapılmadı.
 
+2026-12-04 çalışma fixture'ı: `evaluate-template --kind xss`, depodaki canonical XSS kaynağını [bellek içi fixture](agenticscanner/evaluation/template_fixture.py) üzerinden yansıyan/escape edilmiş/sabit sayfa ile transport-error/403 vakalarında gerçekten çalıştırır. Sabit sayfadaki metni parametre yansıması sanan yanlış pozitif önce regresyonla gösterildi, sonra baseline/probe oluşum sayısı karşılaştırılarak düzeltildi; statik eşleşme ek gerçek yansımayı da bastırmaz ve yedi payload aynı kaldı. `evaluate-template --kind all` 16 sınıfın tamamını sabit SHA-256 kaynağıyla üretir, AST/statik validator'dan geçirir ve sentetik `vulnerable`, `safe`, `transport_error`, `blocked` fixture'larında izole `requests` adaptörüyle çalıştırır. Adapter sabit origin/path/metot/import/bütçe uygular; socket, subprocess, AI/provider veya gerçek hedef erişimi yoktur. Makine raporu tanımlı, statik kontrol edilmiş, fixture'da çalıştırılmış ve çalıştırılmamış sınıfları ayrı bildirir. Rapor raw payload/stdout içermez. Doğrulama: **46 fixture/evaluator vakası, 160 template/regresyon testi ve tam pakette 1639 test geçti**. Bu 16 şablonun kaynak→fixture sözleşmesi için çalışma kanıtıdır; gerçek uygulama, browser, SSH/native runner, VM/lab, exploit etkinliği ve yayıma hazır üretim yürütücüsü açık kalır. TEMPLATE-1'in üretim-fixture kısmı tamamlanmış, lab/platform/yayın kısmı açık kalır.
+
 ### DOC-1 — Desteklenen platform ve özellik belgeleri
+
+**Durum: [x] — merkezi support matrix README ve docs girişinden bağlandı; seviyeler current evidence/limit kaynaklarıyla tanımlı.**
 
 Kali, BlackArch, Metasploit, AI otonomi modu ve doğrulanmış test sınıfları için destek seviyelerini README ve kullanıcı dokümanında tek biçimde yayımla.
 
 **Kabul:** Her iddia için sürüm, platform, test kanıtı ve sınırlama bağlantısı bulunur. `verify_templates.py` çıktısı çalışma desteği olarak sunulmaz.
+
+2026-12-04 ilerleme: [destek matrisi](docs/SUPPORT_MATRIX.md), `Declared`,
+`Regression`, `Fixture`, `Lab`, `Released`, `Blocked` seviyelerini tek biçimde
+yayımlar; Kali, BlackArch, VMware, Metasploit, Playwright, AI provider'ları ve
+rakip eşdeğerliği iddialarının destek sınırlarını açıklar. README'dan bağlantılı
+güncel kaynak haline getirildi. Sürüm/release kayıtları henüz bulunmadığı için
+`Released` seviyesi bilinçli olarak boş bırakılır.
 
 ## Çalışma sırası
 

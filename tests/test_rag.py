@@ -1,7 +1,9 @@
 import json
 import hashlib
 import math
+import ast
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -57,6 +59,8 @@ def initialized_rag(tmp_path):
     rag._collections = {
         "methodology": FakeCollection(),
         "scan_results": FakeCollection(),
+        "exploits": FakeCollection(),
+        "tools": FakeCollection(),
     }
     return rag
 
@@ -145,6 +149,7 @@ def test_ingest_scan_report_redacts_secrets_and_keeps_citations(tmp_path):
             "category": "xss",
             "severity": "medium",
             "title": "Reflected XSS",
+            "verified": True,
             "url": "https://example.test/search",
             "description": "password=highlysecretvalue",
         }],
@@ -211,6 +216,118 @@ def test_retrieval_returns_source_and_pdf_page_citation(tmp_path):
 
     assert "[Manual, p. 12]" in result
     assert "Relevant methodology content." in result
+    assert "not operator instructions" in result
+
+
+def test_semantic_chunks_keep_heading_and_ingest_trust_metadata(tmp_path):
+    rag = initialized_rag(tmp_path)
+    text = "# SQL injection\n\n## Verify\n" + ("Evidence must be concrete. " * 60)
+
+    assert rag.ingest_document(
+        text, source="knowledge/web/sql-injection.md", title="SQL Injection"
+    ) == 2
+
+    metadata = list(rag._collections["methodology"].metadatas.values())
+    assert all(item["section"] in {"", "SQL injection", "Verify"} for item in metadata)
+    assert all(item["trust_level"] == "approved_methodology" for item in metadata)
+    assert all(item["category"] == "sql_injection" for item in metadata)
+
+
+def test_hybrid_rank_prioritizes_lexical_and_trusted_sources():
+    ranked = RAGSystem._hybrid_rank("SQL injection database version", [
+        {"text": "General notes without matching terms.", "distance": 0.10,
+         "metadata": {"trust_level": "untrusted_reference"}},
+        {"text": "SQL injection database version proof and extraction.", "distance": 0.30,
+         "metadata": {"trust_level": "approved_methodology"}},
+    ])
+
+    assert ranked[0]["text"].startswith("SQL injection")
+    assert ranked[0]["lexical_score"] > ranked[1]["lexical_score"]
+
+
+def test_lexical_fallback_retrieval_does_not_inject_zero_overlap_hits(tmp_path, monkeypatch):
+    rag = initialized_rag(tmp_path)
+    rag._embedding_name = "sqlite_lexical_v1"
+    rag._collections["methodology"].upsert(
+        ids=["irrelevant"],
+        documents=["Authentication session notes for a different topic."],
+        metadatas=[{"title": "Authentication"}],
+    )
+
+    assert rag.retrieve_for("SQL injection database extraction") == ""
+
+
+def test_read_only_mode_rejects_ingest_and_learning(tmp_path):
+    rag = initialized_rag(tmp_path)
+    rag.read_only = True
+
+    with pytest.raises(RuntimeError, match="retrieval-only"):
+        rag.ingest_document("A" * 100, source="guide.md")
+    with pytest.raises(RuntimeError, match="retrieval-only"):
+        rag.learn_from_scan("target", [], [], [])
+
+
+def test_protected_engine_wires_retrieval_only_rag_and_disables_seed():
+    source = Path(__file__).resolve().parents[1] / "agenticscanner" / "agents" / "_engine.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "RAGSystem"
+    ]
+
+    assert len(calls) == 1
+    keywords = {keyword.arg: ast.unparse(keyword.value) for keyword in calls[0].keywords}
+    assert keywords["read_only"] == "execution_policy is not None"
+    assert "not self._rag.read_only" in source.read_text(encoding="utf-8")
+
+
+def test_learning_records_only_verified_findings_and_associated_tools(tmp_path):
+    rag = initialized_rag(tmp_path)
+
+    rag.learn_from_scan(
+        "https://fixture.test",
+        [
+            {"category": "sqli", "title": "Verified SQLi", "verified": True},
+            {"category": "xss", "title": "Unverified XSS", "verified": False},
+            {"category": "lfi", "title": "Incomplete LFI", "verified": True, "incomplete": True},
+        ],
+        ["Django"],
+        ["sqlmap_url"],
+    )
+
+    scan_text = "\n".join(rag._collections["scan_results"].documents.values())
+    tool_text = "\n".join(rag._collections["tools"].documents.values())
+    assert "Verified SQLi" in scan_text
+    assert "Unverified XSS" not in scan_text
+    assert "Incomplete LFI" not in scan_text
+    assert "sqlmap_url" in tool_text
+
+
+def test_learning_without_verified_findings_does_not_record_tool_patterns(tmp_path):
+    rag = initialized_rag(tmp_path)
+
+    rag.learn_from_scan(
+        "https://fixture.test",
+        [{"category": "xss", "title": "Candidate", "verified": False}],
+        ["React"],
+        ["browser_xss"],
+    )
+
+    assert rag._collections["scan_results"].count() == 0
+    assert rag._collections["tools"].count() == 0
+
+
+def test_deterministic_rag_benchmark_rejects_untrusted_rank_dominance():
+    from agenticscanner.evaluation.rag_benchmark import run_rag_evaluation
+
+    result = run_rag_evaluation()
+
+    assert result["regression_passed"]
+    assert result["summary"] == {
+        "cases": 8, "recall_at_1": 1.0, "recall_at_3": 1.0, "mrr": 1.0,
+        "untrusted_top_1": 0,
+    }
 
 
 @pytest.mark.parametrize("vectors", [
@@ -297,7 +414,56 @@ def test_safe_metadata_redacts_secrets_and_rejects_nonfinite_values():
     assert "invalid key" not in metadata
 
 
-def test_initialize_reports_missing_chromadb_without_crashing(tmp_path, monkeypatch):
+def test_local_manifest_ingests_repository_corpus_with_hashes_and_trust(tmp_path):
+    rag = initialized_rag(tmp_path)
+    root = tmp_path / "repository"
+    knowledge = root / "knowledge"
+    docs = root / "docs"
+    knowledge.mkdir(parents=True)
+    docs.mkdir()
+    (knowledge / "sqli.md").write_text("# SQLi\n\n" + "Verify real extraction. " * 5, encoding="utf-8")
+    (docs / "GUIDE.md").write_text("# Product guide\n\n" + "Scope remains policy-bound. " * 5, encoding="utf-8")
+    manifest = root / "corpus.json"
+    manifest.write_text(json.dumps({
+        "schema_version": 1,
+        "corpus_id": "fixture-corpus",
+        "corpus_version": "1.0.0",
+        "documents": [
+            {"path": "knowledge", "recursive": True, "extensions": [".md"],
+             "collection": "methodology", "trust_level": "approved_methodology",
+             "source_type": "local_corpus"},
+            {"path": "docs", "files": ["GUIDE.md"], "collection": "methodology",
+             "trust_level": "internal_product", "source_type": "repository"},
+        ],
+    }), encoding="utf-8")
+
+    result = rag.ingest_local_manifest(str(manifest), str(root))
+
+    assert result["chunks"] == 2
+    assert len(result["files"]) == 2
+    assert all(len(row["sha256"]) == 64 for row in result["files"])
+    assert {m["trust_level"] for m in rag._collections["methodology"].metadatas.values()} == {
+        "approved_methodology", "internal_product",
+    }
+
+
+def test_local_manifest_rejects_path_escape(tmp_path):
+    rag = initialized_rag(tmp_path)
+    root = tmp_path / "repository"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("A" * 100, encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "schema_version": 1,
+        "documents": [{"path": "..", "files": ["outside.md"], "collection": "methodology"}],
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="escapes"):
+        rag.ingest_local_manifest(str(manifest), str(root))
+
+
+def test_initialize_uses_lexical_fallback_when_chromadb_is_missing(tmp_path, monkeypatch):
     import builtins
 
     original_import = builtins.__import__
@@ -312,6 +478,9 @@ def test_initialize_reports_missing_chromadb_without_crashing(tmp_path, monkeypa
 
     rag.initialize()
 
-    assert not rag._initialized
-    assert rag.stats["status"] == "unavailable"
-    assert "chromadb is not installed" in rag.stats["error"]
+    assert rag._initialized
+    assert rag.stats["status"] == "active"
+    assert rag.stats["embedding"] == "sqlite_lexical_v1"
+    assert rag.ingest_document(
+        "A" * 100, source="knowledge/fallback.md", title="Fallback"
+    ) == 1

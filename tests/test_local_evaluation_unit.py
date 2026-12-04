@@ -20,11 +20,11 @@ def test_local_matrix_scores_real_detectors_and_safe_controls_without_network(mo
     monkeypatch.setattr(socket, "create_connection", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     report = asyncio.run(run_local_evaluation())
-    assert report["status_counts"] == {"tested": 8, "skipped": 0, "blocked": 1, "error": 0}
-    assert report["totals"]["true_positives"] == 4
+    assert report["status_counts"] == {"tested": 24, "skipped": 0, "blocked": 1, "error": 0}
+    assert report["totals"]["true_positives"] == 12
     assert report["totals"]["false_positives"] == report["totals"]["missed"] == 0
-    assert report["totals"]["covered_units"] == 8
-    assert report["totals"]["declared_scope_units"] == 9
+    assert report["totals"]["covered_units"] == 24
+    assert report["totals"]["declared_scope_units"] == 25
     assert report["regression_passed"] is True
     assert report["detector_execution_verified"] is True
     assert report["lab_verified"] is report["platform_execution_verified"] is False

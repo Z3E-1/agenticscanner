@@ -38,7 +38,7 @@ def _finding_id(case, category):
 
 
 async def run_local_evaluation(cases=None):
-    """Run fixed SQLi/XSS cases without HTTP clients, services, providers or VMs.
+    """Run fixed active-detector cases without clients, services, providers or VMs.
 
     Optional cases are a Python-only test seam, never loaded from user files.
     This exercises detector methods and insertion-point enumeration, not crawling,
@@ -47,18 +47,21 @@ async def run_local_evaluation(cases=None):
     from agenticscanner.evaluation.local_fixtures import make_cases
     selected = tuple(make_cases() if cases is None else cases)
     corpus = {"schema_version": 1, "corpus_id": "local-detector-applications",
-              "corpus_version": "1.0.0", "profiles": ["in-memory-python"], "fixtures": []}
+              "corpus_version": "2.0.0", "profiles": ["in-memory-python"], "fixtures": []}
     observations = {"schema_version": 1, "corpus_id": corpus["corpus_id"],
-                    "corpus_version": corpus["corpus_version"], "run_id": "local-detectors-v1",
+                    "corpus_version": corpus["corpus_version"], "run_id": "local-detectors-v2",
                     "evidence_kind": "saved_observation_replay", "cells": []}
     details = []
     acceptance_failures = []
     for case in selected:
-        if case.detector not in {"sqli", "xss"}:
+        if case.detector not in {
+            "sqli", "xss", "lfi", "ssti", "cmdi", "ssrf", "open_redirect",
+            "crlf", "xxe", "nosql_injection",
+        }:
             raise ValueError("Unsupported local detector")
         request = case.request
         unit = f"{request.method}:{urlsplit(request.url).path}:{case.param}:{case.detector}"
-        corpus["fixtures"].append({"id": case.id, "version": "1.0.0", "surface": case.surface,
+        corpus["fixtures"].append({"id": case.id, "version": "2.0.0", "surface": case.surface,
             "auth_state": case.auth_state, "scope_units": [unit],
             "expected_findings": [_finding_id(case, category) for category in case.expected_categories],
             "required_tools": ["native_" + case.detector]})
@@ -83,7 +86,18 @@ async def run_local_evaluation(cases=None):
                 if not 200 <= baseline.status < 300:
                     return "error", "baseline_not_successful", []
                 auditor = web_audit.ActiveAuditor(client, oob=None, time_checks=False)
-                detector = auditor._sqli if case.detector == "sqli" else auditor._xss
+                detector = {
+                    "sqli": auditor._sqli,
+                    "xss": auditor._xss,
+                    "lfi": auditor._lfi,
+                    "ssti": auditor._ssti,
+                    "cmdi": auditor._cmdi,
+                    "ssrf": auditor._ssrf_inband,
+                    "open_redirect": auditor._open_redirect,
+                    "crlf": auditor._crlf,
+                    "xxe": auditor._xxe,
+                    "nosql_injection": auditor._nosql,
+                }[case.detector]
                 detector_invoked = True
                 found = await detector(points[0], baseline)
                 if client.failed:
@@ -112,7 +126,7 @@ async def run_local_evaluation(cases=None):
         expected = {_finding_id(case, category) for category in case.expected_categories}
         if status != case.expected_status or (status == "tested" and set(scored) != expected):
             acceptance_failures.append(case.id)
-        observations["cells"].append({"fixture_id": case.id, "fixture_version": "1.0.0",
+        observations["cells"].append({"fixture_id": case.id, "fixture_version": "2.0.0",
             "profile": "in-memory-python", "status": status, "reason": reason,
             "tools": {"native_" + case.detector: "available"},
             "covered_units": [unit] if status == "tested" else [],

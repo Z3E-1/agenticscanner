@@ -24,8 +24,8 @@ def mutate(fixture, value):
 
 def test_cases_are_frozen_and_requests_are_fresh():
     cases = make_cases()
-    assert len(cases) == 9
-    assert len({item.id for item in cases}) == 9
+    assert len(cases) == 25
+    assert len({item.id for item in cases}) == 25
     assert sum(item.expected_status == "blocked" for item in cases) == 1
     with pytest.raises(FrozenInstanceError):
         cases[0].id = "changed"

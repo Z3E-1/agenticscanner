@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from copy import deepcopy
 import html
 import json
+import re
 import sqlite3
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -42,13 +43,24 @@ class FixtureCase:
 
     @property
     def path(self):
-        return {"web": "/search" if self.detector == "sqli" else "/reflect",
+        return {"web": "/search" if self.detector in {"sqli", "nosql_injection", "ssrf",
+                                                      "open_redirect"} else "/reflect",
                 "api": "/api/search", "auth": "/account/search"}[self.surface]
 
     @property
     def request(self):
         if self.surface == "web":
-            return Request(url=ORIGIN + self.path + "?" + urlencode({"q": "apple"}))
+            original = {
+                "lfi": "home.txt",
+                "ssti": "hello",
+                "cmdi": "host.example",
+                "ssrf": "https://public.example.test/item",
+                "open_redirect": "https://app.example.test/home",
+                "crlf": "plain",
+                "xxe": "document.xml",
+                "nosql_injection": "apple",
+            }.get(self.detector, "apple")
+            return Request(url=ORIGIN + self.path + "?" + urlencode({"q": original}))
         if self.surface == "api":
             return Request(method="POST", url=ORIGIN + self.path,
                            headers={"Content-Type": "application/json"},
@@ -80,6 +92,22 @@ def make_cases() -> tuple[FixtureCase, ...]:
                                      (detector,) if vulnerable else ()))
     cases.append(FixtureCase("auth-form-unauthenticated", "auth", "unauthenticated", "sqli",
                              True, (), expected_status="blocked"))
+    for detector, category in (
+        ("lfi", "lfi"),
+        ("ssti", "ssti"),
+        ("cmdi", "rce"),
+        ("ssrf", "ssrf"),
+        ("open_redirect", "open_redirect"),
+        ("crlf", "crlf"),
+        ("xxe", "xxe"),
+        ("nosql_injection", "nosql_injection"),
+    ):
+        for vulnerable in (True, False):
+            cases.append(FixtureCase(
+                "web-" + detector + ("-vulnerable" if vulnerable else "-safe"),
+                "web", "anonymous", detector, vulnerable,
+                (category,) if vulnerable else (),
+            ))
     return tuple(cases)
 
 
@@ -136,10 +164,11 @@ class LocalFixtureTransport:
                         url=request.url, first_status=status, elapsed_ms=0)
 
     @staticmethod
-    def _pairs(raw):
+    def _pairs(raw, strict_encoding=True):
         try:
             pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True,
-                              encoding="utf-8", errors="strict", max_num_fields=8)
+                              encoding="utf-8", errors="strict" if strict_encoding else "replace",
+                              max_num_fields=8)
         except (ValueError, UnicodeError) as exc:
             raise FixtureRequestError("Invalid fixture parameter encoding") from exc
         if len({key for key, _value in pairs}) != len(pairs):
@@ -171,9 +200,22 @@ class LocalFixtureTransport:
         if len(headers) != len(request.headers):
             raise FixtureRequestError("Duplicate case-insensitive headers")
         if self.case.surface == "web":
-            if request.method != "GET" or request.body is not None or request.content_type:
-                raise FixtureRequestError("Web fixture requires a query-only GET")
-            params = self._pairs(parsed.query)
+            if self.case.detector == "lfi" and request.method == "POST":
+                if not isinstance(request.body, str) or not request.body.startswith("<?php"):
+                    raise FixtureRequestError("LFI POST is only valid for the php://input probe")
+                params = self._pairs(parsed.query, strict_encoding=False)
+            if self.case.detector == "xxe" and request.method == "POST":
+                if request.content_type:
+                    raise FixtureRequestError("XXE probe content_type metadata must remain empty")
+                if not isinstance(request.body, str):
+                    raise FixtureRequestError("XXE probe requires XML text")
+                params = {"q": request.body}
+            elif request.method == "GET":
+                if request.method != "GET" or request.body is not None or request.content_type:
+                    raise FixtureRequestError("Web fixture requires a query-only GET")
+                params = self._pairs(parsed.query, strict_encoding=self.case.detector != "lfi")
+            elif self.case.detector != "lfi":
+                raise FixtureRequestError("Unexpected web fixture method")
         else:
             if request.method != "POST" or parsed.query or not isinstance(request.body, str):
                 raise FixtureRequestError("Body fixture requires query-free POST")
@@ -208,6 +250,62 @@ class LocalFixtureTransport:
         if self.case.detector == "xss":
             value = params["q"] if self.case.vulnerable else html.escape(params["q"], quote=True)
             return self._response(request, 200, "<html><body><p>Search: " + value + "</p></body></html>")
+        value = params["q"]
+        if self.case.detector == "lfi":
+            body = ("root:x:0:0:fixture:/root:/bin/sh" if self.case.vulnerable
+                    and (".." in value or value.startswith("php://") or value.startswith("file://"))
+                    else "<html>ordinary file response</html>")
+            return self._response(request, 200, body)
+        if self.case.detector == "ssti":
+            body = "<html>hello</html>"
+            if self.case.vulnerable:
+                for match in re.finditer(r"(\d{2,6})\s*\*\s*(\d{2,6})", value):
+                    body = "<html>" + str(int(match.group(1)) * int(match.group(2))) + "</html>"
+                    break
+                if "popen('id')" in value and "popen(\"id\")" not in value:
+                    body = "<html>uid=1000(fixture) gid=1000(fixture)</html>"
+            return self._response(request, 200, body)
+        if self.case.detector == "cmdi":
+            body = "<html>normal host response</html>"
+            if self.case.vulnerable and re.search(r"(?:^|[;&|`$])\s*(?:id|echo)\b", value):
+                body = "<html>uid=1000(fixture) gid=1000(fixture)</html>"
+            return self._response(request, 200, body)
+        if self.case.detector == "ssrf":
+            body = "<html>public URL preview</html>"
+            if self.case.vulnerable and (
+                "169.254.169.254" in value or "metadata.google.internal" in value
+                or "file://" in value or "127.0.0.1" in value
+            ):
+                body = "instance-id i-fixture-1 ami-id ami-fixture accountId 123456789 region fixture-1"
+            return self._response(request, 200, body)
+        if self.case.detector == "open_redirect":
+            if self.case.vulnerable and value.startswith(("http://", "https://", "//", "/\\", "\\/")):
+                host = (re.search(r"(?:https?:)?//([^/]+)", value.replace("\\", "/")) or [None, ""])[1]
+                if host and host != "app.example.test":
+                    response = self._response(request, 302, "", "text/plain")
+                    response.headers["location"] = "https://" + host + "/"
+                    return response
+            return self._response(request, 200, "<html>redirect target rejected</html>")
+        if self.case.detector == "crlf":
+            response = self._response(request, 200, "<html>ordinary response</html>")
+            if self.case.vulnerable:
+                match = re.search(r"(x-crlf-[a-z0-9]+):\s*(inj[a-z0-9]+)", value, re.I)
+                if match:
+                    response.headers[match.group(1).lower()] = match.group(2)
+            return response
+        if self.case.detector == "xxe":
+            if request.method == "POST" and self.case.vulnerable and (
+                    "file:///etc/passwd" in request.body or "file:///c:/windows/win.ini" in request.body
+                    or "XInclude" in request.body):
+                return self._response(request, 200, "root:x:0:0:fixture:/root:/bin/sh")
+            return self._response(request, 200, "<xml>fixture</xml>", "application/xml")
+        if self.case.detector == "nosql_injection":
+            if self.case.vulnerable and ("'1'=='2" in value or '"1"=="2' in value
+                                        or "'7'=='8" in value or '"7"=="8' in value):
+                body = "denied"
+            else:
+                body = "records:" + ("fixture-row;" * 30)
+            return self._response(request, 200, "<html>" + body + "</html>")
         try:
             if self.case.vulnerable:
                 rows = self._db.execute("SELECT name FROM products WHERE name = '" + params["q"] + "'").fetchall()

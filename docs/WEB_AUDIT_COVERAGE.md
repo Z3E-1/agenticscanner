@@ -13,6 +13,10 @@ uygulamanın tamamının veya bütün zafiyet sınıflarının test edildiği an
 - `crawl`: sayfa/istek bütçesinden kalan URL sayısı ve fetch hataları. Ham URL veya
   exception mesajı kaydedilmez. `crawl=False` yalnız seed'i alır; robots/sitemap
   keşfi ve bağlantı takibi başlatmaz.
+- `passive`: response kaydı olan isteklerin kaçında statik/passive analiz
+  çalıştığını, analiz sırasında üretilen bulgu/kategori sayısını ve güvenli hata
+  türlerini raporlar. Bir yanıtın passive analizi hata verirse sibling bulgular
+  silinmez; rapor incomplete olur.
 - `active.points`: request parmak izi, nokta türü/alan adı, planlanan ve dönen
   detector çağrısı sayısı, durum, neden ve güvenli hata sınıfı.
 - `stages`: login, extra-request, param-mining ve stored-XSS aşamalarında dışarı
@@ -33,6 +37,18 @@ nokta türünde veya devre dışı OOB/time seçeneğinde erken döner; bu durum
 özgü test uygulanabilirliği veya temiz sonuç olarak yorumlanamaz. Detector'ın
 kendi içinde yutulan, transport dışı bütün hataları bu sürüm henüz sınıflandırmaz.
 Alan/rol/parametre başına semantik kapsam matrisi COVER-1'in kalan işidir.
+
+Yerel detector kabulü artık 25 hücrelik aç/güvenli matriste SQLi, XSS, LFI,
+SSTI, command injection, SSRF, open redirect, CRLF, XXE ve NoSQL için gerçek
+`ActiveAuditor` metotlarını çalıştırır. Bu sonuç, izole in-memory profildeki
+metot/fixture sözleşmesidir; tarama kapsamının tamamlandığı veya ürünün gerçek
+uygulamada aynı recall/precision değerini üreteceği anlamına gelmez.
+
+Statik/passive response analizi ayrıca DOM source-to-sink adayı, cross-origin
+script SRI, source-map ifşası, `null` CORS, `Vary: Origin`, HSTS, cookie prefixi ve
+hassas authenticated yanıt cache kontrollerini içerir. DOM/CORS satırları
+doğrulama gerektiren heuristiklerdir; response varlığı tek başına browser
+yürütmesi, sömürüm veya zafiyet kanıtı değildir.
 
 ## Motor ve rapor
 

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "corpus_id": "agenticscanner-local-security-knowledge",
+  "corpus_version": "1.0.0",
+  "documents": [
+    {
+      "path": "knowledge",
+      "recursive": true,
+      "extensions": [".md"],
+      "collection": "methodology",
+      "trust_level": "approved_methodology",
+      "source_type": "local_corpus"
+    },
+    {
+      "path": "docs",
+      "files": [
+        "WEB_AUDIT_COVERAGE.md",
+        "EXECUTION_POLICY.md",
+        "EXPLOIT_GENERATION.md",
+        "API_COVERAGE.md",
+        "AUTH_VERIFICATION.md",
+        "IDENTITY_COVERAGE.md",
+        "FINDING_LIFECYCLE.md",
+        "ARCHITECTURE.md"
+      ],
+      "collection": "methodology",
+      "trust_level": "internal_product",
+      "source_type": "repository"
+    }
+  ]
+}

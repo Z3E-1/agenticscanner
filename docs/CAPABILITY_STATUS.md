@@ -50,7 +50,7 @@
 | `execute_exploit_chain` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `fetch_page` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `file_upload_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `finish` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `finish` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [offline-ai-decision-contracts](#offline-ai-decision-contracts), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `gobuster_dir` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `graphql_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `grpc_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -73,7 +73,7 @@
 | `nuclei_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `open_redirect_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `privesc_enum` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `race_condition_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `race_condition_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [offline-ai-decision-contracts](#offline-ai-decision-contracts), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `rate_limit_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `recon_async` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `searchsploit` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -89,7 +89,7 @@
 | `sqlmap_dump` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance), [sqlmap-finding-link](#sqlmap-finding-link), [sqlmap-ordering](#sqlmap-ordering) | Not recorded | Not recorded |
 | `sqlmap_forms` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `sqlmap_post` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `sqlmap_url` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance), [sqlmap-ordering](#sqlmap-ordering) | Not recorded | Not recorded |
+| `sqlmap_url` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [offline-ai-decision-contracts](#offline-ai-decision-contracts), [safe-profile-acceptance](#safe-profile-acceptance), [sqlmap-ordering](#sqlmap-ordering) | Not recorded | Not recorded |
 | `ssh_command` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `ssl_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `ssrf_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -100,7 +100,7 @@
 | `theharvester` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wafw00f` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `wayback_urls` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [api-readable-operation-coverage](#api-readable-operation-coverage), [catalog-contract](#catalog-contract), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review) | Not recorded | Not recorded |
+| `web_audit` | Yes | Yes | Yes | reviewed_http | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [api-readable-operation-coverage](#api-readable-operation-coverage), [catalog-contract](#catalog-contract), [finding-lifecycle-journal](#finding-lifecycle-journal), [local-web-detector-applications](#local-web-detector-applications), [native-identity-planner-history](#native-identity-planner-history), [offline-ai-decision-contracts](#offline-ai-decision-contracts), [protected-ci-scan-gate](#protected-ci-scan-gate), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance), [web-audit-incomplete-coverage](#web-audit-incomplete-coverage), [web-audit-policy-review](#web-audit-policy-review), [web-static-analysis-controls](#web-static-analysis-controls) | Not recorded | Not recorded |
 | `websocket_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `whatweb` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `xss_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -117,26 +117,41 @@ Executor-only entries are not automatically exposed by this inventory. Their abs
 
 | Class | Declared | Generator dispatch | Regression sources | Lab sources | Release sources |
 |---|---:|---:|---:|---:|---:|
-| `auth_bypass` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `crlf` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `deserialization` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `file_upload` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `idor` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `jwt` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `lfi` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `nosql_injection` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `open_redirect` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `path_traversal` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `rce` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `sqli` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `ssrf` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `ssti` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `xss` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
-| `xxe` | Yes | Yes | [template-generation](#template-generation) | Not recorded | Not recorded |
+| `auth_bypass` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `crlf` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `deserialization` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `file_upload` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `idor` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `jwt` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `lfi` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `nosql_injection` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `open_redirect` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `path_traversal` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `rce` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `sqli` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `ssrf` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `ssti` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `xss` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
+| `xxe` | Yes | Yes | [canonical-template-fixture](#canonical-template-fixture), [template-generation](#template-generation) | Not recorded | Not recorded |
 
 Source count: 16 unique template classes.
 
 ## Evidence records
+
+### canonical-template-fixture
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+Runs pinned generated template main functions against fixed in-memory HTTP-shaped fixtures. All mode covers all 16 registered classes with vulnerable, safe, transport-error and blocked cases; XSS additionally covers reflected, escaped and constant HTML baselines. The adapter enforces fixture origin/path, method, imports and request limits without sockets, subprocesses, providers or target input. This proves narrow trusted-template/fixture execution only: no real application, browser JavaScript, SSH, arbitrary-code sandbox, native policy runner or VM/lab verification.
+
+- [tests/test_template_execution_unit.py::test_generated_canonical_source_executes_and_retains_seven_payloads](../tests/test_template_execution_unit.py#L24)
+- [tests/test_template_execution_unit.py::test_constant_page_is_not_mistaken_for_input_dependent_reflection](../tests/test_template_execution_unit.py#L17)
+- [tests/test_template_execution_unit.py::test_negative_controls_complete_without_reflection_observations](../tests/test_template_execution_unit.py#L38)
+- [tests/test_template_execution_unit.py::test_failed_baseline_is_incomplete_and_does_not_run_payload_loop](../tests/test_template_execution_unit.py#L46)
+- [tests/test_template_execution_unit.py::test_partial_probe_failure_keeps_observations_but_marks_coverage_incomplete](../tests/test_template_execution_unit.py#L54)
+- [tests/test_template_execution_unit.py::test_template_report_distinguishes_local_execution_from_browser_and_native_runner](../tests/test_template_execution_unit.py#L106)
+- [tests/test_template_execution_unit.py::test_all_mode_checks_and_executes_every_template_in_isolated_fixtures](../tests/test_template_execution_unit.py#L122)
+- [tests/test_template_execution_unit.py::test_cli_runs_only_fixed_fixture_and_returns_machine_readable_results](../tests/test_template_execution_unit.py#L171)
 
 ### api-readable-operation-coverage
 
@@ -209,23 +224,67 @@ Shared protected-page login proof: anonymous denial plus post-login identity mar
 
 Kind: `regression`. Scope: `handler_logic`. Source references only.
 
-Offline coverage accounting: baseline/detector/transport failures and budget omissions remain incomplete while sibling findings survive; native handler returns failure, retains API queue and copies coverage into the current-run JSON report before AI enrichment. Completed calls are not semantic per-class clean coverage; historical resume/HTML/SARIF and VM/lab acceptance remain separate.
+Offline coverage accounting: crawl, passive/static response analysis and active baseline/detector/transport failures remain distinct. Passive response counts, category totals and bounded errors are recorded; budget omissions and sibling active failures remain incomplete while confirmed findings survive. Native handler returns failure, retains the API queue and copies coverage into the current-run JSON report before AI enrichment. Completed calls are not semantic per-class clean coverage; historical resume/HTML/SARIF and VM/lab acceptance remain separate.
 
 - [tests/test_web_audit_coverage_unit.py::test_run_web_audit_reports_incomplete_and_retains_confirmed_findings](../tests/test_web_audit_coverage_unit.py#L168)
-- [tests/test_web_audit_coverage_unit.py::test_executor_returns_incomplete_failure_but_ingests_existing_findings](../tests/test_web_audit_coverage_unit.py#L182)
-- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L248)
+- [tests/test_web_audit_coverage_unit.py::test_executor_returns_incomplete_failure_but_ingests_existing_findings](../tests/test_web_audit_coverage_unit.py#L185)
+- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L268)
+- [tests/test_web_audit_coverage_unit.py::test_passive_analysis_error_is_bounded_and_keeps_active_findings](../tests/test_web_audit_coverage_unit.py#L251)
 - [tests/test_web_audit_policy_unit.py::test_real_audit_thread_reports_incomplete_redirect_without_following](../tests/test_web_audit_policy_unit.py#L115)
 
 ### local-web-detector-applications
 
 Kind: `regression`. Scope: `handler_logic`. Source references only.
 
-Native SQLi/XSS detector methods execute against in-memory SQLite and HTML application semantics, including parameterized/escaped negative controls, JSON POST and preset-session form context. Invalid/blocked responses and MIME changes cannot confirm these oracles. This is narrow detector regression, not whole-tool crawling/login, browser execution, AI quality, VM compatibility or lab/release acceptance.
+Native SQLi, XSS, LFI, SSTI, command injection, SSRF, open redirect, CRLF, XXE and NoSQL detector methods execute against in-memory application semantics. The 25-cell matrix covers vulnerable, safe and unauthenticated cases across query, JSON and authenticated form surfaces while preserving request context and rejecting out-of-scope transport. Invalid/blocked responses cannot become confirmed results. This is detector fixture regression, not whole-tool crawling/login, browser execution, AI quality, VM compatibility or lab/release acceptance.
 
 - [tests/test_local_evaluation_unit.py::test_local_matrix_scores_real_detectors_and_safe_controls_without_network](../tests/test_local_evaluation_unit.py#L16)
 - [tests/test_local_evaluation_unit.py::test_budget_failure_is_error_and_not_clean_or_measured_miss](../tests/test_local_evaluation_unit.py#L55)
 - [tests/test_web_audit_response_validity_unit.py::test_sqli_invalid_baseline_cannot_confirm_new_sql_error](../tests/test_web_audit_response_validity_unit.py#L56)
 - [tests/test_web_audit_response_validity_unit.py::test_xss_requires_valid_executable_responses_at_baseline_and_confirmation](../tests/test_web_audit_response_validity_unit.py#L88)
+
+### web-static-analysis-controls
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+Passive static response analysis detects DOM source-to-sink XSS candidates, cross-origin scripts without SRI, source-map disclosure, unsafe null CORS, missing Vary: Origin, weak HSTS, cookie prefix misuse and sensitive authenticated cache exposure. Vulnerable and hardened response controls distinguish high-signal observations from safe configurations. These are heuristics over a response, not runtime browser execution, reachability proof or lab certification.
+
+- [tests/test_passive_static_analysis_unit.py::test_passive_static_analysis_reports_high_signal_client_and_transport_risks](../tests/test_passive_static_analysis_unit.py#L17)
+- [tests/test_passive_static_analysis_unit.py::test_passive_static_analysis_does_not_report_hardened_controls](../tests/test_passive_static_analysis_unit.py#L47)
+- [tests/test_passive_static_analysis_unit.py::test_cors_specific_origin_without_vary_is_separately_reported](../tests/test_passive_static_analysis_unit.py#L77)
+
+### protected-ci-scan-gate
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+A manual self-hosted workflow requires explicit authorization, a URL target, allowlisted tools and bounded SAFE-1 budgets. A strict JSON gate emits only aggregate counts and sanitized JSON/SARIF, distinguishes complete/incomplete/verified findings with separate exit codes, and rejects malformed report shapes. The workflow still requires a separately configured authorized runner/provider and does not establish target scan accuracy.
+
+- [tests/test_ci_scan_gate.py::test_complete_scan_without_verified_findings_passes](../tests/test_ci_scan_gate.py#L12)
+- [tests/test_ci_scan_gate.py::test_incomplete_policy_coverage_or_cli_exit_is_distinct](../tests/test_ci_scan_gate.py#L30)
+- [tests/test_ci_scan_gate.py::test_verified_findings_fail_with_distinct_exit_and_only_counts](../tests/test_ci_scan_gate.py#L40)
+- [tests/test_ci_scan_gate.py::test_invalid_report_shapes_are_rejected](../tests/test_ci_scan_gate.py#L66)
+
+### offline-ai-decision-contracts
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+A deterministic offline AI-loop benchmark exercises the production action parser, function-call schema requirements/types, duplicate normalization, prompt-injection filtering and concrete versus fabricated proof contracts. Weak status/size-only claims now fail closed while concrete database, file, command, SSRF and executable-context proofs remain distinct. No provider/model execution, target access or live decision-quality claim is made.
+
+- [tests/test_ai_acceptance_unit.py::test_ai_acceptance_report_is_offline_and_machine_readable](../tests/test_ai_acceptance_unit.py#L9)
+- [tests/test_ai_acceptance_unit.py::test_ai_acceptance_reuses_advertised_tool_schema_for_validation](../tests/test_ai_acceptance_unit.py#L34)
+- [tests/test_ai_acceptance_unit.py::test_evaluate_ai_cli_emits_the_same_offline_contract](../tests/test_ai_acceptance_unit.py#L51)
+- [tests/test_exploit_guards.py::test_proof_looks_weak](../tests/test_exploit_guards.py#L55)
+
+### finding-lifecycle-journal
+
+Kind: `regression`. Scope: `handler_logic`. Source references only.
+
+An append-only SQLite journal records stable opaque finding signatures, first/last seen, open/persistent/resolved/reopened states, severity transitions, hashed evidence references and explicit retest outcomes. Incomplete/blocked scans cannot turn absence into resolution. Native report generation reconciles and persists the summary, surfacing failures rather than hiding them. Concurrent writers, crash recovery and real-target remediation retests remain outside this evidence.
+
+- [tests/test_finding_lifecycle_unit.py::test_repeated_finding_becomes_persistent_and_uses_stable_signature](../tests/test_finding_lifecycle_unit.py#L35)
+- [tests/test_finding_lifecycle_unit.py::test_blocked_or_incomplete_scan_does_not_resolve_absent_finding](../tests/test_finding_lifecycle_unit.py#L87)
+- [tests/test_finding_lifecycle_unit.py::test_remediation_retest_records_explicit_resolution_without_raw_evidence](../tests/test_finding_lifecycle_unit.py#L108)
+- [tests/test_delta_report_unit.py::test_incomplete_scan_suppresses_false_resolution](../tests/test_delta_report_unit.py#L106)
 
 ### catalog-contract
 

@@ -1,0 +1,136 @@
+name: Protected customer scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Explicitly authorized target URL
+        required: true
+        type: string
+      authorization_confirmed:
+        description: Type AUTHORIZED to confirm written permission for this target
+        required: true
+        type: string
+      scope:
+        description: Optional comma-separated include/exclude entries
+        required: false
+        default: ""
+        type: string
+      policy_tools:
+        description: Explicit reviewed-tool allowlist
+        required: true
+        default: security_headers,curl_get,fetch_page,js_analyze
+        type: string
+      max_calls:
+        required: true
+        default: "20"
+        type: string
+      max_requests:
+        required: true
+        default: "80"
+        type: string
+      duration_seconds:
+        required: true
+        default: "900"
+        type: string
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  protected-scan:
+    name: Bounded protected scan
+    runs-on: self-hosted
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require explicit authorization and bounded inputs
+        shell: bash
+        env:
+          AUTHORIZATION_CONFIRMED: ${{ inputs.authorization_confirmed }}
+          TARGET: ${{ inputs.target }}
+          MAX_CALLS: ${{ inputs.max_calls }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+          DURATION: ${{ inputs.duration_seconds }}
+        run: |
+          test "$AUTHORIZATION_CONFIRMED" = "AUTHORIZED"
+          [[ "$TARGET" =~ ^https?:// ]]
+          [[ "$MAX_CALLS" =~ ^[1-9][0-9]*$ ]]
+          [[ "$MAX_REQUESTS" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DURATION" =~ ^[1-9][0-9]*$ ]]
+          test "$MAX_CALLS" -le 100
+          test "$MAX_REQUESTS" -le 500
+          test "$DURATION" -le 1800
+
+      - name: Install package
+        shell: bash
+        run: python -m pip install -e .
+
+      - name: Run bounded protected scan
+        id: scan
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          SCOPE: ${{ inputs.scope }}
+          POLICY_TOOLS: ${{ inputs.policy_tools }}
+          MAX_CALLS: ${{ inputs.max_calls }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+          DURATION: ${{ inputs.duration_seconds }}
+        run: |
+          set +e
+          start="$(date +%s)"
+          end="$((start + DURATION))"
+          agenticscanner scan "$TARGET" \
+            --policy-mode bounded \
+            --policy-tools "$POLICY_TOOLS" \
+            --policy-max-calls "$MAX_CALLS" \
+            --policy-max-requests "$MAX_REQUESTS" \
+            --policy-duration "$DURATION" \
+            --policy-start "$start" \
+            --policy-end "$end" \
+            --scope "$SCOPE" \
+            --output ci-reports \
+            --yes \
+            > ci-scan.log 2>&1
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Create secret-minimal JSON and SARIF gate artifacts
+        id: gate
+        shell: bash
+        run: |
+          set +e
+          python scripts/ci_scan_gate.py \
+            --report-dir ci-reports \
+            --scan-exit-code "${{ steps.scan.outputs.exit_code }}" \
+            --output ci-gate-summary.json \
+            --sarif ci-gate-summary.sarif
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload gate summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agenticscanner-gate-summary
+          path: |
+            ci-gate-summary.json
+            ci-gate-summary.sarif
+          if-no-files-found: error
+
+      - name: Upload SARIF summary
+        if: always() && hashFiles('ci-gate-summary.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ci-gate-summary.sarif
+
+      - name: Enforce scan gate
+        shell: bash
+        env:
+          GATE_CODE: ${{ steps.gate.outputs.exit_code }}
+        run: |
+          test "$GATE_CODE" = "0"

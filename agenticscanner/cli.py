@@ -11,7 +11,9 @@ Commands:
   scope      - Scope management (resolve wildcards, probe alive)
   rag-seed   - Seed RAG knowledge base
   rag-ingest - Ingest files / URLs into RAG
+  rag-bootstrap - Ingest the versioned local repository corpus
   rag-ingest-scans - Import historical JSON scan reports into RAG
+  evaluate-rag - Run deterministic retrieval/trust regression benchmark
   rag-status - Show RAG initialization and collection status
   rag-query  - Search the local RAG knowledge base
   ai-test    - Test AI provider connectivity
@@ -37,6 +39,7 @@ import signal
 import sys
 import logging
 import hashlib
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from agenticscanner.infra.session_policy import own_cli_resources, track_cli_resource
@@ -1522,6 +1525,30 @@ def rag_ingest_scans(
         raise typer.Exit(1)
 
 
+@app.command(name="rag-bootstrap")
+def rag_bootstrap(
+    manifest: Path = typer.Option(
+        None, "--manifest", help="Corpus manifest; defaults to the repository knowledge manifest"
+    ),
+):
+    """Ingest the versioned repository knowledge corpus with trust metadata."""
+    from agenticscanner.intel.rag import RAGSystem
+
+    root = Path(__file__).resolve().parents[1]
+    selected = manifest or root / "knowledge" / "corpus_manifest.json"
+    rag = RAGSystem()
+    rag.initialize()
+    if not rag._initialized:
+        console.print(f"[red]RAG unavailable: {rag.stats.get('error', 'initialization failed')}[/red]")
+        raise typer.Exit(1)
+    try:
+        result = rag.ingest_local_manifest(str(selected), str(root))
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        console.print(f"[red]Corpus bootstrap failed: {type(exc).__name__}: {exc}[/red]")
+        raise typer.Exit(1)
+    console.print(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+
+
 @app.command(name="rag-status")
 def rag_status():
     """Show RAG initialization, embedder, collection counts, and the last query/ingest error."""
@@ -1538,6 +1565,28 @@ def rag_status():
     console.print(table)
     if stats.get("status") != "active":
         raise typer.Exit(1)
+
+
+@app.command(name="evaluate-rag")
+def evaluate_rag():
+    """Run deterministic retrieval ranking and trust-boundary checks without AI/network."""
+    from agenticscanner.evaluation.rag_benchmark import run_rag_evaluation
+
+    result = run_rag_evaluation()
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
+@app.command(name="evaluate-ai")
+def evaluate_ai():
+    """Run deterministic fake-provider AI acceptance checks without model, network or target."""
+    from agenticscanner.evaluation.ai_acceptance import run_ai_evaluation
+
+    result = run_ai_evaluation()
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
 
 
 @app.command(name="rag-query")
@@ -1599,7 +1648,7 @@ def rag_fetch(
     import httpx
     from pathlib import Path
     from agenticscanner.intel.rag import RAGSystem
-    cache_dir = Path("./rag_corpus")
+    cache_dir = Path(__file__).resolve().parents[1] / "rag_corpus"
     cache_dir.mkdir(parents=True, exist_ok=True)
     picks = sources or list(_RAG_SOURCES.keys())
     rag = RAGSystem()
@@ -1608,6 +1657,12 @@ def rag_fetch(
         console.print("[red]RAG unavailable — install chromadb + sentence-transformers (or set RAG_EMBEDDER=cpu).[/red]")
         raise typer.Exit(1)
     total = 0
+    corpus_manifest = {
+        "schema_version": 1,
+        "created_at": datetime.now().isoformat(),
+        "embedding": rag._embedding_name,
+        "sources": [],
+    }
     for s in picks:
         repo = _RAG_SOURCES.get(s)
         if not repo:
@@ -1639,7 +1694,11 @@ def rag_fetch(
             continue
         try:
             tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
-            mds = [m for m in tf.getmembers() if m.isfile() and m.name.lower().endswith(".md")][:max_files]
+            archive_sha256 = hashlib.sha256(data).hexdigest()
+            mds = sorted(
+                (m for m in tf.getmembers() if m.isfile() and m.name.lower().endswith(".md")),
+                key=lambda item: item.name,
+            )[:max_files]
         except Exception as e:
             console.print(f"[red]{s}: bad archive: {e}[/red]")
             continue
@@ -1654,7 +1713,15 @@ def rag_fetch(
             except Exception:
                 continue
             n += rag.ingest_document(text, source=f"{repo}/{m.name}",
-                                     title=m.name.split("/")[-1], collection="methodology")
+                                     title=m.name.split("/")[-1], collection="methodology",
+                                     metadata={
+                                         "corpus": s,
+                                         "repository": repo,
+                                         "trust_level": "untrusted_reference",
+                                         "source_type": "external_corpus",
+                                         "archive_sha256": archive_sha256,
+                                         "license": "requires_operator_review",
+                                     })
             if (i + 1) % 15 == 0 or (i + 1) == len(mds):
                 el = _time.time() - t0
                 rate = (i + 1) / el if el > 0 else 0
@@ -1662,7 +1729,20 @@ def rag_fetch(
                 console.print(f"  {i + 1}/{len(mds)} files | {n} chunks | {rate:.1f} files/s | "
                               f"~{eta / 60:.0f} min left", highlight=False)
         console.print(f"[green]{s}: +{n} chunks from {len(mds)} files in {(_time.time() - t0) / 60:.1f} min[/green]")
+        corpus_manifest["sources"].append({
+            "id": s,
+            "repository": repo,
+            "archive_sha256": archive_sha256,
+            "markdown_files": len(mds),
+            "chunks_added": n,
+            "trust_level": "untrusted_reference",
+            "license": "requires_operator_review",
+        })
         total += n
+    (cache_dir / "manifest.json").write_text(
+        json.dumps(corpus_manifest, indent=2, ensure_ascii=True, allow_nan=False),
+        encoding="utf-8",
+    )
     cnt = rag._collections["methodology"].count() if "methodology" in rag._collections else 0
     console.print(f"[bold green]Done. Ingested {total} chunks. 'methodology' now holds {cnt} documents.[/bold green]")
 
@@ -2016,7 +2096,7 @@ def evaluate_offline(
 
 @app.command(name="evaluate-local")
 def evaluate_local():
-    """Run native SQLi/XSS detectors against built-in in-memory application fixtures."""
+    """Run native web detectors against built-in in-memory application fixtures."""
     from agenticscanner.evaluation.local_runner import run_local_evaluation
     result = asyncio.run(run_local_evaluation())
     typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
@@ -2052,6 +2132,20 @@ def evaluate_api_spec(version: str = typer.Option("openapi3", "--version", help=
         result = asyncio.run(run_api_spec_evaluation(version))
     except ValueError:
         typer.echo("Unsupported or invalid API fixture configuration", err=True)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    if not result["regression_passed"]:
+        raise typer.Exit(2)
+
+
+@app.command(name="evaluate-template")
+def evaluate_template(kind: str = typer.Option("xss", "--kind", help="xss fixture or all-template static checks")):
+    """Run pinned local fixtures: XSS only, or every registered template in all mode."""
+    from agenticscanner.evaluation.template_runner import run_template_evaluation
+    try:
+        result = asyncio.run(run_template_evaluation(kind))
+    except ValueError:
+        typer.echo("Unsupported or invalid canonical template fixture", err=True)
         raise typer.Exit(1)
     typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
     if not result["regression_passed"]:

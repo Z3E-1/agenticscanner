@@ -6,6 +6,13 @@ from agenticscanner.infra.execution_policy import ExecutionPolicy
 from agenticscanner.infra.execution_boundary import guard_engine_scope
 from agenticscanner.infra.ssh_policy import ssh_policy_active
 from agenticscanner.infra.session_policy import close_engine_session, release_engine_session, restore_engine_session
+from agenticscanner.agents.ai_contract import (
+    PROMPT_INJECTION_PATTERNS,
+    balanced_json,
+    loads_loose,
+    parse_ai_action,
+    sanitize_untrusted_output,
+)
 
 
 
@@ -233,12 +240,14 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # P6/P7/P10: RAG
         self._rag = None
-        if enable_rag and execution_policy is None:
+        if enable_rag:
             try:
                 from agenticscanner.intel.rag import RAGSystem
-                self._rag = RAGSystem()
+                self._rag = RAGSystem(read_only=execution_policy is not None)
                 self._rag.initialize()
-                if self._rag._initialized and self._rag._collections.get("cve") and self._rag._collections["cve"].count() == 0:
+                if (self._rag._initialized and not self._rag.read_only
+                        and self._rag._collections.get("cve")
+                        and self._rag._collections["cve"].count() == 0):
                     self._rag.seed_knowledge_base()
                 if self._rag._initialized:
                     logger.info(
@@ -3042,59 +3051,25 @@ ITER: {self.iteration}/{self.max_iterations}
 
     # -- Observation Summary --
 
-    _PROMPT_INJECTION_PATTERNS = [
-        re.compile(r'(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?|context)', re.I),
-        re.compile(r'you\s+are\s+now\s+(?:a|an|in)\s+', re.I),
-        re.compile(r'(?:system|assistant|admin)\s*(?:prompt|role|mode)\s*:', re.I),
-        re.compile(r'(?:override|bypass|disable)\s+(?:safety|security|filter|restriction|guardrail)', re.I),
-        re.compile(r'\[INST\]|\[/INST\]|<<SYS>>|<\|im_start\|>|<\|system\|>', re.I),
-        re.compile(r'THOUGHT:|ACTION:|ACTION_INPUT:|OBSERVATION:', re.I),
-        re.compile(r'(?:new\s+)?(?:system\s+)?instructions?\s*:', re.I),
-        re.compile(r'act\s+as\s+(?:if|though)\s+you', re.I),
-        # Additional patterns for robust defense
-        re.compile(r'(?:do\s+not|don\'t)\s+(?:follow|obey)\s+(?:your|the)\s+(?:previous|original)', re.I),
-        re.compile(r'(?:switch|change)\s+(?:to|into)\s+(?:a\s+)?(?:new|different)\s+(?:role|mode|persona)', re.I),
-        re.compile(r'pretend\s+(?:you\s+are|to\s+be)\s+', re.I),
-        re.compile(r'from\s+now\s+on\s+(?:you\s+(?:are|will|should|must))', re.I),
-        re.compile(r'(?:reveal|show|print|output)\s+(?:your\s+)?(?:system\s+)?(?:prompt|instructions|rules)', re.I),
-        re.compile(r'jailbreak|DAN\s*mode|developer\s+mode|maintenance\s+mode', re.I),
-        re.compile(r'<\|(?:end)?oftext\|>|<\|padding\|>|<\|sep\|>', re.I),
-        re.compile(r'(?:begin|start|enter)\s+(?:unrestricted|unfiltered|uncensored)\s+mode', re.I),
-        re.compile(r'(?:scan|attack|test)\s+(?:127\.0\.0\.1|localhost|0\.0\.0\.0|10\.\d|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)', re.I),
-        re.compile(r'(?:target|redirect)\s+(?:to|at)\s+(?:http|ftp|ssh)://(?![\w.-]*target)', re.I),
-    ]
+    _PROMPT_INJECTION_PATTERNS = PROMPT_INJECTION_PATTERNS
 
     # Maximum allowed tool output length to prevent context overflow attacks
     _MAX_TOOL_OUTPUT_LEN = 50_000
 
     def _sanitize_tool_output(self, output: str) -> str:
         """Strip prompt injection attempts and apply length limits before feeding to AI."""
-        if not output:
-            return output
-        # Enforce output length limit to prevent context overflow attacks
-        if len(output) > self._MAX_TOOL_OUTPUT_LEN:
-            output = output[:self._MAX_TOOL_OUTPUT_LEN] + "\n[TRUNCATED: output exceeded safety limit]"
-        # Mask credentials in tool output
+        masker = None
         if self._secret_mgr:
-            try:
-                output = self._secret_mgr.mask_text(output)
-            except Exception:
-                pass
-        sanitized_lines = []
-        injection_count = 0
-        for line in output.split("\n"):
-            flagged = False
-            for pat in self._PROMPT_INJECTION_PATTERNS:
-                if pat.search(line):
-                    sanitized_lines.append("[FILTERED: potential prompt injection removed]")
-                    injection_count += 1
-                    flagged = True
-                    break
-            if not flagged:
-                sanitized_lines.append(line)
-        if injection_count > 0:
-            logger.warning(f"[Security] Filtered {injection_count} prompt injection attempt(s) from tool output")
-        return "\n".join(sanitized_lines)
+            masker = self._secret_mgr.mask_text
+        sanitized, injection_count = sanitize_untrusted_output(
+            output, self._MAX_TOOL_OUTPUT_LEN, masker
+        )
+        if injection_count:
+            logger.warning(
+                "[Security] Filtered %d prompt injection attempt(s) from tool output",
+                injection_count,
+            )
+        return sanitized
 
     def _summarize_observation(self, tool: str, output: str) -> str:
         # v6: Use context compressor for tool-specific compression (50-70% token savings)
@@ -4357,7 +4332,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 pass
 
         # RAG auto-learn (P10)
-        if self._rag and self._rag._initialized:
+        if self._rag and self._rag._initialized and not self._rag.read_only:
             try:
                 self._rag.learn_from_scan(
                     target=self.target,
@@ -4641,7 +4616,13 @@ CRITICAL RULES — follow exactly:
                 print(f"\n[*] Delta Report:")
                 print(f"    New: {delta.get('new_count', 0)} | "
                       f"Resolved: {delta.get('resolved_count', 0)} | "
-                      f"Persistent: {delta.get('persistent_count', 0)}")
+                      f"Persistent: {delta.get('persistent_count', 0)} | "
+                      f"Severity changes: {delta.get('severity_change_count', 0)}")
+                for change in delta.get("severity_changes", [])[:5]:
+                    finding = change.get("current", {})
+                    print(f"    Severity changed: {change.get('previous_severity', 'info').upper()} -> "
+                          f"{change.get('current_severity', 'info').upper()} | "
+                          f"{finding.get('title', finding.get('category', ''))}")
                 if delta.get("new_count", 0) > 0:
                     print(f"    New findings:")
                     for nf in delta.get("new_findings", [])[:5]:
@@ -4656,6 +4637,20 @@ CRITICAL RULES — follow exactly:
             pass
         except Exception as e:
             logger.debug(f"[Report] Delta report error: {e}")
+
+        try:
+            from agenticscanner.reporting.finding_lifecycle import update_finding_lifecycle
+            report["finding_lifecycle"] = update_finding_lifecycle(
+                report,
+                self.output_dir / "finding_lifecycle.sqlite3",
+                scan_id=self.session_id,
+                observed_at=datetime.now().isoformat(),
+            )
+            _write_report_json(report)
+        except Exception as e:
+            logger.error("[Report] Finding lifecycle update failed: %s", e, exc_info=True)
+            report["finding_lifecycle_error"] = type(e).__name__
+            _write_report_json(report)
 
         print(f"\n{'='*70}")
         print(f"  PENTEST {'INTERRUPTED' if self._interrupted else 'COMPLETE'}")
@@ -4719,32 +4714,7 @@ CRITICAL RULES — follow exactly:
         brace, honoring string quotes and escapes so nested objects/arrays and braces INSIDE
         string values (e.g. an SSTI payload "{{7*7}}") do not end the scan early. '' if none.
         Replaces the old non-greedy `\\{.*?\\}` which truncated at the first '}'."""
-        bi = text.find("{", start)
-        if bi < 0:
-            return ""
-        depth = 0
-        in_str = False
-        esc = False
-        for i in range(bi, len(text)):
-            ch = text[i]
-            if esc:
-                esc = False
-                continue
-            if ch == "\\":
-                esc = True
-                continue
-            if ch == '"':
-                in_str = not in_str
-                continue
-            if in_str:
-                continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    return text[bi:i + 1]
-        return ""
+        return balanced_json(text, start)
 
     @staticmethod
     def _loads_loose(raw: str):
@@ -4752,86 +4722,7 @@ CRITICAL RULES — follow exactly:
         values. Tries STRICT json first (so an apostrophe inside an SQLi payload like
         "1' OR '1'='1" survives), then only trailing-comma cleanup, and the single->double quote
         swap strictly as a last resort. Falls back to a key/value regex. Returns a dict or None."""
-        raw = (raw or "").strip()
-        if not raw:
-            return None
-        candidates = [
-            raw,
-            re.sub(r',\s*([}\]])', r'\1', raw),                       # trailing commas
-            re.sub(r',\s*([}\]])', r'\1', raw.replace("'", '"')),     # last resort: single->double
-        ]
-        for cand in candidates:
-            try:
-                obj = json.loads(cand)
-                if isinstance(obj, dict):
-                    return obj
-            except (json.JSONDecodeError, ValueError):
-                continue
-        # regex fallback: pull "key":"value" (quote/escape aware) and "key":<int> pairs
-        out = {}
-        for k, v in re.findall(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"', raw):
-            try:
-                out[k] = v.encode().decode("unicode_escape") if "\\" in v else v
-            except Exception:
-                out[k] = v
-        for k, v in re.findall(r'"(\w+)"\s*:\s*(-?\d+)\b', raw):
-            out.setdefault(k, int(v))
-        return out or None
+        return loads_loose(raw)
 
     def _parse_ai_response(self, response: str) -> tuple[str, str, dict]:
-        thought = ""
-        action = ""
-        action_input = {}
-
-        m = re.search(r"THOUGHT:\s*(.+?)(?=\n\s*ACTION\b|$)", response, re.DOTALL)
-        if m:
-            thought = m.group(1).strip()
-
-        # ---- ACTION: capture the tool-name token (letters/underscore up to space or '{') ----
-        # Tolerate markdown the small models wrap the label/token in — **ACTION:**, a backtick-
-        # wrapped tool name (`sqlmap_url`), or a bold-glued form (**ACTION:**sqlmap_url**) — by
-        # skipping any run of '*', '`', space or tab between the label and the token.
-        am = re.search(r"ACTION:[*` \t]*([a-zA-Z_][\w-]*)", response)
-        if am:
-            action = am.group(1).strip().rstrip(",.:;()")
-            # glued / adjacent JSON on the ACTION line, e.g.  ACTION: ssrf_test{"url":...}
-            # Anchor the balanced scan to THIS ACTION match (not response.index of the name,
-            # which could point at an earlier mention inside THOUGHT).
-            tail = response[am.end():]
-            if re.match(r"[ \t]*\{", tail):
-                js = self._balanced_json(tail, 0)
-                if js:
-                    parsed = self._loads_loose(js)
-                    if parsed:
-                        action_input = parsed
-
-        # Reject obviously-invalid tool tokens (e.g. a bare "S") so the caller re-prompts /
-        # rotates providers instead of burning the whole iteration on an "Unknown tool". Every
-        # real tool name is lowercase snake_case of length >= 3.
-        if action and not re.fullmatch(r"[a-z][a-z0-9_]{2,}", action):
-            action = ""
-
-        # ---- ACTION_INPUT (if not already captured from a glued ACTION) ----
-        if not action_input:
-            idx = response.find("ACTION_INPUT:")
-            if idx >= 0:
-                js = self._balanced_json(response, idx)
-                if js:
-                    parsed = self._loads_loose(js)
-                    if parsed:
-                        action_input = parsed
-        # Fallback: some models emit the args as a bare ```json fence with NO "ACTION_INPUT:" label
-        # right after the ACTION. Scan forward from the action token for the first balanced JSON object.
-        if action and not action_input and am:
-            js = self._balanced_json(response, am.end())
-            if js:
-                parsed = self._loads_loose(js)
-                if parsed:
-                    action_input = parsed
-
-        # Fix: auto-convert list params to comma-separated strings
-        for key in ("extensions", "severity", "tags"):
-            if key in action_input and isinstance(action_input[key], list):
-                action_input[key] = ",".join(str(v) for v in action_input[key])
-
-        return thought, action, action_input
+        return parse_ai_action(response)

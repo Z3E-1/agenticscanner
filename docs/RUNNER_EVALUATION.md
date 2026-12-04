@@ -121,9 +121,12 @@ csrf/submit ve Cookie bağlamını korur. Bu, login başarısı veya çoklu rol 
 doğrulaması değildir. XSS sonucu response içindeki yapısal yansıma oracle'ını
 doğrular; JavaScript'in gerçek tarayıcıda çalıştığını doğrulamaz.
 
-İlk yerel kabulde dört açık örneği bulundu, dört güvenli karşı örnekte doğrulanmış
-bulgu çıkmadı; oturumsuz form 401 ile engellendi. Kapsam 8/9'dur. Bu küçük setin
-oranları başka uygulamalara veya bütün zafiyet sınıflarına genellenemez.
+Güncel yerel kabul matrisi 25 hücreye genişletilmiştir: SQLi, XSS, LFI, SSTI,
+command injection, SSRF, open redirect, CRLF, XXE ve NoSQL için açık/güvenli
+kontroller; ayrıca kimliksiz form için engelli hücre bulunur. On iki açık örnekte
+beklenen bulgu doğrulanır, güvenli on iki karşı örnek doğrulanmış yanlış pozitif
+üretmez ve kimliksiz form 401 ile engellenir. Kapsam 24/25'tir. Bu 25 hücre, genel
+uygulama veya bütün zafiyet sınıfları için precision/recall garantisi değildir.
 
 Rapor; detector/fixture kaynak SHA-256 değerleri, yerel Python/platform bilgisi,
 gerçek istek sayıları, detector kanıtları ve ölçülen süreyi içerir.
