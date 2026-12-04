@@ -1398,7 +1398,7 @@ class ToolExecutor:
         kali_to = max(60, eff_timeout - 15)
         out, err, code = self._ssh(
             f"timeout {kali_to} sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --level={eff_level} --risk={eff_risk} "
-            f"{_conf_flags} --batch --random-agent --threads=5 --timeout=15 {tamper_flag} 2>/dev/null",
+            f"{_conf_flags} --flush-session --batch --random-agent --threads=5 --timeout=15 {tamper_flag} 2>/dev/null",
             timeout=eff_timeout)
         _cn = f"[fed web_audit-confirmed param '{_hint.get('param')}' -> {_conf_flags}] " if _hint else ""
         result = f"{_cn}[sqli_probe:{probe_verdict}] {probe_ev}\n" + self._truncate(out or err)
@@ -1413,11 +1413,18 @@ class ToolExecutor:
             r"do you want to exploit this SQL injection",
             result, re.IGNORECASE
         ))
+        stale_session = bool(re.search(
+            r"resumed .*session file last updated|results above were resumed from a session file",
+            result,
+            re.IGNORECASE,
+        ))
+        if stale_session:
+            result = "[STALE SESSION REJECTED: no fresh SQLi confirmation]\n" + result
         not_injectable = bool(re.search(
             r"might not be injectable|not appear.* injectable|does not appear to be dynamic|all tested parameters do not appear",
             result, re.IGNORECASE
         ))
-        success = found_injection and not (not_injectable and not found_injection)
+        success = found_injection and not stale_session and not (not_injectable and not found_injection)
         return success, result
 
     def _tool_sqlmap_forms(self, args: dict) -> tuple[bool, str]:

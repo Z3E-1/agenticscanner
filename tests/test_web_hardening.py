@@ -294,6 +294,22 @@ def test_sqlmap_url_command_carries_session():
     ex._waf_sqlmap_tamper = lambda: ""
     ok, out = ex._tool_sqlmap_url({"url": "http://t/p.php?id=1"})
     assert "--cookie=" in cap["cmd"] and "PHPSESSID=abc" in cap["cmd"]
+    assert "--flush-session" in cap["cmd"]
+
+
+def test_sqlmap_stale_session_output_is_not_success():
+    ex = _executor(cookies={"PHPSESSID": "abc"})
+    ex._ssh = lambda cmd, timeout=300: (
+        "[02:55] sqlmap resumed the following injection point(s) from stored session:\n"
+        "Parameter: id (GET)\n"
+        "results above were resumed from a session file last updated 34 days ago",
+        "",
+        0,
+    )
+    ex._waf_sqlmap_tamper = lambda: ""
+    ok, out = ex._tool_sqlmap_url({"url": "http://t/p.php?id=1"})
+    assert not ok
+    assert "STALE SESSION REJECTED" in out
 
 
 def test_sqlmap_url_no_cookie_when_unauthenticated():
