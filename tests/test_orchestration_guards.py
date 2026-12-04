@@ -114,6 +114,36 @@ def test_stop_block_respects_stop_after_first_negative_confirmation_attempt():
     assert "BLOCKED" in e._stop_block_message("sqlmap_url", args)
 
 
+def test_confirmation_cell_exhaustion_blocks_repeat_without_supervisor_stop():
+    e = _engine(iteration=5)
+    args = {"url": "http://t/vulnerabilities/fi/?page=include.php"}
+    e._note_tool_outcome(
+        "sqlmap_url", True,
+        "all tested parameters do not appear to be injectable", args,
+    )
+    assert "confirmation attempt" in e._confirm_exhausted_message("sqlmap_url", args)
+
+
+def test_supervisor_cannot_force_exhausted_confirmation_cell():
+    e = _engine(iteration=5)
+    args = {"url": "http://t/vulnerabilities/fi/?page=include.php"}
+    e._note_tool_outcome(
+        "sqlmap_url", True,
+        "all tested parameters do not appear to be injectable", args,
+    )
+    e._supervisor_directive = {
+        "tool": "sqlmap_url",
+        "url": args["url"],
+        "param": "page",
+        "raw": "run sqlmap_url",
+    }
+    e._supervisor_deviation = 1
+    action, returned = e._enforce_supervisor("lfi_test", args)
+    assert action == "lfi_test"
+    assert returned == args
+    assert e._supervisor_directive is None
+
+
 def test_stop_block_does_block_confirming_tool_once_confirmed():
     e = _engine(iteration=5)
     e._stop_blocked = {"sqlmap_url": 7}

@@ -828,6 +828,26 @@ class AgenticPentestEngine(ExploitationMixin):
             return action, action_input
         self._supervisor_deviation = getattr(self, "_supervisor_deviation", 0) + 1
         if self._supervisor_deviation >= 2 and want_url:
+            forced_input = {"url": want_url}
+            if d.get("param"):
+                forced_input["param"] = d["param"]
+            if want_tool in self._CONFIRM_TOOLS and not self._is_confirm_protected(
+                    want_tool, forced_input):
+                logger.info(
+                    "[Supervisor] dropped exhausted confirmation directive %s %s",
+                    want_tool,
+                    self._confirm_cell(forced_input),
+                )
+                self._supervisor_directive = None
+                self._supervisor_deviation = 0
+                guidance = list(getattr(self, "_operator_guidance", []))
+                guidance.append(
+                    "[ANTI-LOOP] That SQLi endpoint+parameter has already had its one "
+                    "confirmation attempt without proof. Pivot to a different vulnerability "
+                    "class or endpoint; do not re-run sqlmap there."
+                )
+                self._operator_guidance = guidance[-8:]
+                return action, action_input
             # NEVER force sqlmap/sqli/xss back onto an endpoint whose injection is already confirmed and
             # where sqlmap has repeatedly failed — that IS the death-loop. Drop the directive and steer
             # the worker to pivot instead of enforcing another wasted run.
@@ -879,9 +899,10 @@ class AgenticPentestEngine(ExploitationMixin):
         param = str(action_input.get("param") or "")
         if not param:
             try:
+                import urllib.parse as _up
                 names = sorted({
-                    name for name, _value in _url.parse_qsl(
-                        _url.urlsplit(url).query, keep_blank_values=True
+                    name for name, _value in _up.parse_qsl(
+                        _up.urlsplit(url).query, keep_blank_values=True
                     )
                 })
                 if len(names) == 1:
@@ -933,6 +954,21 @@ class AgenticPentestEngine(ExploitationMixin):
             return ""  # never block a first confirmation
         return (f"BLOCKED: the supervisor issued STOP {action}; it is suspended until iteration {exp}. "
                 f"Run the supervisor's next action or a DIFFERENT vuln check / endpoint instead.")
+
+    def _confirm_exhausted_message(self, action: str, action_input: dict) -> str:
+        """Reject a second SQLi confirmation on the same endpoint+parameter cell."""
+        if action not in self._CONFIRM_TOOLS:
+            return ""
+        base, param = self._confirm_cell(action_input)
+        if not base or (base in getattr(self, "_confirmed_inj_bases", set())):
+            return ""
+        if (base, param) not in getattr(self, "_confirm_attempts", set()):
+            return ""
+        return (
+            f"BLOCKED: {action} already completed its one confirmation attempt for "
+            f"{base}{('?' + param) if param else ''} without confirmed proof. "
+            "Pivot to another vulnerability class or endpoint."
+        )
 
     def _note_tool_outcome(self, action: str, success: bool, output: str, action_input: dict) -> None:
         """Track confirmation state from tool output so ORCH-1 protection + anti-loop routing are
@@ -4240,7 +4276,11 @@ ITER: {self.iteration}/{self.max_iterations}
                 # wasted: if a SQLi candidate is still unconfirmed, force the sqlmap_url confirming run
                 # (ORCH-1) the supervisor kept vetoing; otherwise skip and let the worker pivot.
                 if not self._force_this_action:
-                    _blk = self._stop_block_message(action, action_input) or self._readonly_cap_hit(action, action_input)
+                    _blk = (
+                        self._confirm_exhausted_message(action, action_input)
+                        or self._stop_block_message(action, action_input)
+                        or self._readonly_cap_hit(action, action_input)
+                    )
                     if _blk:
                         # ORCH-4: don't waste the blocked iteration — drive the next untested coverage
                         # cell (confirming tool at a REAL endpoint×param with its companion form fields).
