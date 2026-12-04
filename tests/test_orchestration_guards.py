@@ -103,6 +103,17 @@ def test_stop_block_never_blocks_unconfirmed_confirming_tool():
     assert e._stop_block_message("sqlmap_url", {"url": "http://t/vulnerabilities/sqli/?id=1"}) == ""
 
 
+def test_stop_block_respects_stop_after_first_negative_confirmation_attempt():
+    e = _engine(iteration=5)
+    e._stop_blocked = {"sqlmap_url": 7}
+    args = {"url": "http://t/vulnerabilities/fi/?page=include.php"}
+    e._note_tool_outcome(
+        "sqlmap_url", True,
+        "all tested parameters do not appear to be injectable", args,
+    )
+    assert "BLOCKED" in e._stop_block_message("sqlmap_url", args)
+
+
 def test_stop_block_does_block_confirming_tool_once_confirmed():
     e = _engine(iteration=5)
     e._stop_blocked = {"sqlmap_url": 7}
@@ -271,3 +282,18 @@ def test_parse_supervisor_respects_stop_when_confirmed():
     )
     assert tool != "sqlmap_url", f"confirmed STOP must be honored, got {tool!r}"
     assert tool == "xss_test"
+
+
+def test_parse_supervisor_respects_stop_after_attempted_negative_confirmation():
+    e = _engine()
+    args = {"url": "http://t/vulnerabilities/fi/?page=include.php"}
+    e._note_tool_outcome(
+        "sqlmap_url", True,
+        "all tested parameters do not appear to be injectable", args,
+    )
+    tool, url, param = e._parse_supervisor_directive(
+        "STOP sqlmap_url. Try lfi_test on "
+        "http://t/vulnerabilities/fi/?page=include.php instead."
+    )
+    assert tool == "lfi_test"
+    assert "vulnerabilities/fi" in url

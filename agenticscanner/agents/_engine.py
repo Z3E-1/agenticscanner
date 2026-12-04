@@ -785,11 +785,18 @@ class AgenticPentestEngine(ExploitationMixin):
             # vuln (original DVWA bug: supervisor kept STOPping sqlmap_url on ids).
             _confirms_in_stop = stop_tools & self._CONFIRM_TOOLS
             if _confirms_in_stop and url:
-                _base_norm = self._norm_base(url)
                 _confirmed = getattr(self, "_confirmed_inj_bases", set())
-                if _base_norm not in _confirmed:
+                _still_unattempted = any(
+                    self._is_confirm_protected(tool, {"url": url})
+                    for tool in _confirms_in_stop
+                )
+                if _still_unattempted and self._norm_base(url) not in _confirmed:
                     stop_tools -= _confirms_in_stop
-                    logger.info(f"[ORCH-1] Ignoring STOP {sorted(_confirms_in_stop)} on unconfirmed base {_base_norm}")
+                    logger.info(
+                        "[ORCH-1] Ignoring STOP %s on unattempted confirmation cell %s",
+                        sorted(_confirms_in_stop),
+                        self._confirm_cell({"url": url}),
+                    )
             tool = ""
             for m in re.finditer(r"(\w+)", text):
                 w = m.group(1)
@@ -865,13 +872,32 @@ class AgenticPentestEngine(ExploitationMixin):
         except Exception:
             return (url or "").lower()
 
+    def _confirm_cell(self, action_input: dict) -> tuple[str, str]:
+        """Identity for a single SQLi confirmation attempt, preserving the parameter."""
+        url = str(action_input.get("url") or action_input.get("target") or "")
+        base = self._norm_base(url)
+        param = str(action_input.get("param") or "")
+        if not param:
+            try:
+                names = sorted({
+                    name for name, _value in _url.parse_qsl(
+                        _url.urlsplit(url).query, keep_blank_values=True
+                    )
+                })
+                if len(names) == 1:
+                    param = names[0]
+            except Exception:
+                pass
+        return base, param.lower()
+
     def _is_confirm_protected(self, action: str, action_input: dict) -> bool:
-        """A confirming tool on a base whose injection is NOT yet confirmed is protected: it must
-        be allowed to run so the vuln can be confirmed (ORCH-1)."""
+        """Protect the first confirmation attempt for each endpoint+parameter cell."""
         if action not in self._CONFIRM_TOOLS:
             return False
-        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
-        return bool(base) and base not in getattr(self, "_confirmed_inj_bases", set())
+        base, param = self._confirm_cell(action_input)
+        confirmed = getattr(self, "_confirmed_inj_bases", set())
+        attempted = getattr(self, "_confirm_attempts", set())
+        return bool(base) and base not in confirmed and (base, param) not in attempted
 
     def _readonly_cap_hit(self, action: str, action_input: dict) -> str:
         """ORCH-3: hard cap on read-only churn. fetch_page/curl_get on the SAME normalized base-path
@@ -915,6 +941,10 @@ class AgenticPentestEngine(ExploitationMixin):
         if not base:
             return
         out = output or ""
+        if action in self._CONFIRM_TOOLS:
+            attempts = set(getattr(self, "_confirm_attempts", set()))
+            attempts.add(self._confirm_cell(action_input))
+            self._confirm_attempts = attempts
         confirmed_re = re.search(
             r"is vulnerable|identified the following injection|is\s+'?\w+'?\s+injectable|"
             r"resumed the following injection point|Parameter:\s*'?\w+'?\s*\((?:GET|POST)",
