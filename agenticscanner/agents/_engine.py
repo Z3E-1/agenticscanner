@@ -1025,13 +1025,17 @@ class AgenticPentestEngine(ExploitationMixin):
         # ORCH-4: mark the coverage cell this tool just exercised so the planner doesn't re-drive it.
         _cls = {"sqlmap_url": "sqli", "sqlmap_forms": "sqli-form", "sqlmap_post": "sqli",
                 "sqli_probe": "sqli", "xss_test": "xss", "dalfox_xss": "xss",
-                "lfi_test": "lfi", "commix_test": "cmdi"}.get(action)
+                "lfi_test": "lfi", "commix_test": "cmdi", "cmdi_test": "cmdi",
+                "ssrf_test": "ssrf", "ssti_test": "ssti", "nosqli_test": "nosqli",
+                "open_redirect_test": "open_redirect", "idor_test": "idor",
+                "crlf_test": "crlf", "csrf_test": "csrf", "xxe_test": "xxe",
+                "file_upload_test": "file_upload"}.get(action)
         if _cls:
             param = str(action_input.get("param") or "")
-            if _cls == "sqli-form":
-                self._mark_cov_attempted((base, "", "sqli-form"))
-            else:
-                self._mark_cov_attempted((base, param, _cls))
+            method = str(action_input.get("method") or
+                         ("POST" if action_input.get("data") or _cls == "sqli-form" else "GET")).upper()
+            cell = (base, param, _cls) if method == "GET" else (base, param, _cls, method)
+            self._mark_cov_attempted(cell)
 
     def _pending_sqli_confirm(self) -> str:
         """ORCH-1 positive driver: a param-URL for a SQLi candidate that is still unconfirmed and has
@@ -1064,6 +1068,14 @@ class AgenticPentestEngine(ExploitationMixin):
     _BENIGN_TARGET_PARAMS = {"c", "o", "s", "submit", "btng", "btnk", "btnsubmit", "go", "login", "send"}
     _LFI_PARAM_HINTS = {"page", "file", "path", "doc", "include", "template", "view", "load", "read", "dir", "folder", "lang"}
     _CMDI_PARAM_HINTS = {"cmd", "exec", "command", "ip", "host", "ping", "run", "do", "func", "query"}
+    _SSRF_PARAM_HINTS = {"url", "uri", "link", "feed", "callback", "webhook", "fetch",
+                         "target", "dest", "destination", "image", "proxy"}
+    _REDIRECT_PARAM_HINTS = {"url", "uri", "next", "return", "returnurl", "redirect", "redirect_uri",
+                             "continue", "target", "dest", "destination", "callback"}
+    _IDOR_PARAM_HINTS = {"id", "uid", "user_id", "userid", "account_id", "account", "item",
+                         "item_id", "object_id", "order_id", "invoice", "profile", "doc_id"}
+    _SSTI_PARAM_HINTS = {"template", "view", "name", "title", "render", "format", "preview"}
+    _NOSQL_PARAM_HINTS = {"filter", "query", "search", "where", "username", "email", "password"}
 
     @staticmethod
     def _companion_value(name: str) -> str:
@@ -1100,6 +1112,92 @@ class AgenticPentestEngine(ExploitationMixin):
             parts.append(f"{f}={self._companion_value(f)}")
         return f"{base.split('?')[0]}?" + "&".join(parts)
 
+    def _coverage_surfaces(self) -> list[dict]:
+        """Normalize crawler, browser and legacy KB surface into request-aware insertion points."""
+        import json
+        import urllib.parse as _up
+        surfaces: dict[tuple[str, str, str], dict] = {}
+
+        def json_leaves(value, prefix: str = "") -> dict:
+            leaves = {}
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    path = f"{prefix}.{key}" if prefix else str(key)
+                    leaves.update(json_leaves(child, path))
+            elif isinstance(value, list):
+                for index, child in enumerate(value[:50]):
+                    leaves.update(json_leaves(child, f"{prefix}.{index}" if prefix else str(index)))
+            else:
+                leaves[prefix] = "" if value is None else str(value)
+            return leaves
+
+        def add(method: str, url: str, param: str, fields: dict, content_type: str = "",
+                raw_body: str = "", headers: dict | None = None) -> None:
+            method = (method or "GET").upper()
+            url = (url or "").split("#")[0]
+            param = str(param or "")
+            if not param or not self._cell_in_scope(url):
+                return
+            normalized = self._norm_base(url)
+            values = {str(k): str(v) for k, v in (fields or {}).items()}
+            body = raw_body if method != "GET" else ""
+            if method != "GET" and not body:
+                body = _up.urlencode(values)
+            identity = (normalized, method, param)
+            current = surfaces.get(identity)
+            if current is None or ("?" in url and "?" not in current["url"]) or len(body) > len(current["body"]):
+                surfaces[identity] = {
+                    "method": method, "url": url, "param": param, "fields": values,
+                    "body": body, "content_type": content_type,
+                    "headers": dict(headers or {}),
+                }
+
+        for request in list(getattr(self.executor, "_discovered_requests", []) or []):
+            if not isinstance(request, dict):
+                continue
+            method = str(request.get("method") or "GET").upper()
+            url = str(request.get("url") or "")
+            fields = {}
+            raw = str(request.get("body") or "")
+            if method == "GET":
+                fields = dict(_up.parse_qsl(_up.urlsplit(url).query, keep_blank_values=True))
+            else:
+                try:
+                    decoded = json.loads(raw)
+                    fields = json_leaves(decoded)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    fields = dict(_up.parse_qsl(raw, keep_blank_values=True))
+            for param in fields:
+                add(method, url, param, fields, str(request.get("content_type") or ""),
+                    raw_body=raw, headers=request.get("headers") or {})
+
+        post_groups: dict[str, dict] = {}
+        get_groups: dict[str, dict] = {}
+        for item in list(getattr(self.kb, "parameters_found", []) or []):
+            if item.startswith("POST ") and "->" in item:
+                action, param = item[5:].split(" -> ", 1)
+                post_groups.setdefault(action.strip(), {})[param.strip()] = "1"
+                continue
+            if "?" not in item or item.startswith("POST "):
+                continue
+            base, query = item.split("?", 1)
+            for name, value in _up.parse_qsl(query, keep_blank_values=True):
+                lname = name.lower()
+                selected = (self._companion_value(name)
+                            if lname in self._BENIGN_TARGET_PARAMS and lname not in {"c", "o", "s"}
+                            else (value or "1"))
+                get_groups.setdefault(base, {})[name] = selected
+
+        for base, fields in get_groups.items():
+            url = f"{base}?{_up.urlencode(fields)}"
+            for param in fields:
+                add("GET", url, param, fields)
+
+        for action, fields in post_groups.items():
+            for param in fields:
+                add("POST", action, param, fields, "form")
+        return list(surfaces.values())
+
     def _cell_in_scope(self, url: str) -> bool:
         """The planner must NEVER drive a tool at an out-of-scope host. A rendered/linked page pulls in
         third-party URLs (youtube, irongeek, CDNs) that leak into the KB via several extraction paths;
@@ -1128,40 +1226,78 @@ class AgenticPentestEngine(ExploitationMixin):
             return False
 
     def _coverage_worklist(self) -> list:
-        """Deterministic (tool, args, cov_key) cells over the discovered REAL params × vuln-class.
-        GET params → sqlmap_url/xss_test (+lfi/cmdi by name); POST form params → sqlmap_forms.
-        Out-of-scope params are dropped (the planner never attacks a third-party host)."""
+        """Build bounded endpoint × parameter × applicable class cells with method/body fidelity."""
+        import urllib.parse as _up
         cells = []
-        seen_get: set = set()
-        for p in list(getattr(self.kb, "parameters_found", [])):
-            # POST form param -> sqlmap_forms on the action URL
-            if p.startswith("POST ") and "->" in p:
-                action_url = p[5:].split(" -> ")[0].strip()
-                if not self._cell_in_scope(action_url):
-                    continue
-                key = (self._norm_base(action_url), "", "sqli-form")
-                cells.append(("sqlmap_forms", {"target": action_url}, key))
+        endpoint_classes: set[tuple[str, str]] = set()
+        for surface in self._coverage_surfaces():
+            method = surface["method"]
+            param = surface["param"]
+            lname = param.lower().rsplit(".", 1)[-1]
+            if lname in self._BENIGN_TARGET_PARAMS:
                 continue
-            if "?" not in p:
-                continue
-            base, _, q = p.partition("?")
-            if not self._cell_in_scope(base):
-                continue
-            nm = q.split("=")[0]
-            if not nm or nm.lower() in self._BENIGN_TARGET_PARAMS:
-                continue
-            nb = self._norm_base(base)
-            if (nb, nm) in seen_get:
-                continue
-            seen_get.add((nb, nm))
-            fields = self._form_fields_for_base(base)
-            url = self._build_param_url(base, nm, fields)
-            cells.append(("sqlmap_url", {"url": url, "param": nm}, (nb, nm, "sqli")))
-            cells.append(("xss_test", {"url": url, "param": nm}, (nb, nm, "xss")))
-            if nm.lower() in self._LFI_PARAM_HINTS:
-                cells.append(("lfi_test", {"url": url, "param": nm}, (nb, nm, "lfi")))
-            if nm.lower() in self._CMDI_PARAM_HINTS:
-                cells.append(("commix_test", {"url": url, "param": nm}, (nb, nm, "cmdi")))
+            base = self._norm_base(surface["url"])
+            fields = dict(surface["fields"])
+            url = surface["url"]
+            body = ""
+            if method != "GET":
+                body = surface["body"] or _up.urlencode(fields)
+                args_common = {
+                    "url": url, "param": param, "method": method, "data": body,
+                    "content_type": surface["content_type"],
+                    "headers": dict(surface["headers"]),
+                }
+            else:
+                pairs = list(fields.items())
+                if not pairs:
+                    pairs = [(param, "1")]
+                url = f"{base}?" + _up.urlencode(pairs)
+                args_common = {"url": url, "param": param, "method": "GET"}
+
+            def emit(tool: str, cls: str, extra: dict | None = None) -> None:
+                args = dict(args_common)
+                if extra:
+                    args.update(extra)
+                key = ((base, param, cls) if method == "GET"
+                       else (base, param, cls, method))
+                cells.append((tool, args, key))
+
+            if method == "GET":
+                emit("sqlmap_url", "sqli")
+            else:
+                emit("sqlmap_forms", "sqli-form", {
+                    "target": url, "url": url, "data": body, "param": param, "method": method,
+                    "content_type": surface["content_type"], "headers": dict(surface["headers"])})
+            emit("xss_test", "xss")
+            emit("nosqli_test", "nosqli")
+            if lname in self._LFI_PARAM_HINTS:
+                emit("lfi_test", "lfi")
+            if lname in self._CMDI_PARAM_HINTS:
+                emit("cmdi_test", "cmdi")
+            if lname in self._SSRF_PARAM_HINTS:
+                emit("ssrf_test", "ssrf")
+            if lname in self._SSTI_PARAM_HINTS:
+                emit("ssti_test", "ssti")
+            if lname in self._REDIRECT_PARAM_HINTS:
+                emit("open_redirect_test", "open_redirect")
+            if lname in self._IDOR_PARAM_HINTS:
+                emit("idor_test", "idor")
+            if "header" in lname or lname in {"redirect", "url", "path"}:
+                emit("crlf_test", "crlf")
+            endpoint_key = (base, method)
+            if method != "GET" and (base, "csrf") not in endpoint_classes:
+                endpoint_classes.add((base, "csrf"))
+                cells.append(("csrf_test", {"url": url}, (base, "", "csrf", method)))
+            if (method != "GET"
+                    and ("xml" in surface["content_type"].lower() or lname in {"xml", "data"})
+                    and (base, "xxe") not in endpoint_classes):
+                endpoint_classes.add((base, "xxe"))
+                cells.append(("xxe_test", {"url": url}, (base, "", "xxe", method)))
+            if (method != "GET" and lname in {"file", "upload", "attachment", "image", "avatar"}
+                    and (base, "file_upload") not in endpoint_classes):
+                endpoint_classes.add((base, "file_upload"))
+                cells.append(("file_upload_test", {"url": url, "field": param},
+                              (base, param, "file_upload", method)))
         from agenticscanner.infra.identity_session import filter_identity_candidates
         return filter_identity_candidates(self, cells)
 
@@ -1170,9 +1306,25 @@ class AgenticPentestEngine(ExploitationMixin):
         then xss, then lfi/cmdi (worklist order). Confirmed cells are skipped."""
         attempted = getattr(self, "_cov_attempted", set())
         confirmed = getattr(self, "_confirmed_inj_bases", set())
-        # Priority: sqli cells before xss before lfi/cmdi.
-        order = {"sqli": 0, "sqli-form": 0, "xss": 1, "lfi": 2, "cmdi": 3}
-        for tool, args, key in sorted(self._coverage_worklist(), key=lambda c: order.get(c[2][2], 9)):
+        order = {"sqli": 0, "sqli-form": 0, "cmdi": 1, "xxe": 1, "file_upload": 1,
+                 "ssrf": 2, "ssti": 2, "xss": 3, "nosqli": 3, "lfi": 4,
+                 "open_redirect": 5, "crlf": 5, "csrf": 6, "idor": 6}
+        def priority(cell):
+            _tool, args, key = cell
+            vulnerability_class = key[2]
+            param = str(args.get("param") or "").lower()
+            semantic = 0
+            if vulnerability_class == "sqli":
+                if param in self._LFI_PARAM_HINTS or param in self._SSRF_PARAM_HINTS:
+                    semantic = 20
+                elif param in {"id", "uid", "query", "search", "q"}:
+                    semantic = -10
+            elif vulnerability_class in {"lfi", "cmdi", "ssrf", "ssti", "open_redirect"}:
+                semantic = -5
+            return (order.get(vulnerability_class, 9) + max(0, semantic),
+                    semantic, len(str(args.get("url") or args.get("target") or "")))
+
+        for tool, args, key in sorted(self._coverage_worklist(), key=priority):
             from agenticscanner.infra.identity_session import planner_attempt_key
             if planner_attempt_key(self, key) in attempted:
                 continue
@@ -1180,6 +1332,76 @@ class AgenticPentestEngine(ExploitationMixin):
             # URL-only historical confirmations cannot complete another identity/parameter.
             return tool, args, key
         return None, None, None
+
+    def _adapt_action_to_parameter(self, action: str, action_input: dict) -> tuple[str, dict]:
+        """Do not spend a minutes-long SQLmap run on a parameter whose semantics clearly indicate
+        another first-line test. The full SQLi cell remains available as fallback coverage."""
+        if action not in {"sqlmap_url", "sqli_probe", "sqlmap_post", "sqlmap_forms"}:
+            return action, action_input
+        param = str(action_input.get("param") or "").lower()
+        route = ""
+        if param in self._LFI_PARAM_HINTS:
+            route = "lfi_test"
+        elif param in self._CMDI_PARAM_HINTS:
+            route = "cmdi_test"
+        elif param in self._SSRF_PARAM_HINTS:
+            route = "ssrf_test"
+        elif param in self._REDIRECT_PARAM_HINTS:
+            route = "open_redirect_test"
+        if not route:
+            return action, action_input
+        base = self._norm_base(str(action_input.get("url") or action_input.get("target") or ""))
+        attempted = getattr(self, "_cov_attempted", set())
+        from agenticscanner.infra.identity_session import planner_attempt_key
+        class_key = {"lfi_test": "lfi", "cmdi_test": "cmdi",
+                     "ssrf_test": "ssrf", "open_redirect_test": "open_redirect"}[route]
+        key = (base, param, class_key)
+        if planner_attempt_key(self, key) in attempted:
+            return action, action_input
+        adapted = dict(action_input)
+        adapted["url"] = adapted.get("url") or adapted.get("target") or ""
+        print(f"\n[ORCH-ROUTE] {param!r} is a {class_key}-hinted parameter — "
+              f"routing {action} to bounded {route} first.")
+        return route, adapted
+
+    def _coverage_matrix_report(self) -> dict:
+        """Per-class configured/attempted/confirmed/clean/pending outcome telemetry."""
+        from agenticscanner.infra.identity_session import planner_attempt_key
+        attempted = set(getattr(self, "_cov_attempted", set()))
+        matrix: dict[str, dict] = {}
+        for _tool, _args, key in self._coverage_worklist():
+            vulnerability_class = key[2]
+            row = matrix.setdefault(vulnerability_class, {
+                "configured": 0, "attempted": 0, "confirmed": 0, "clean": 0,
+                "pending": 0, "errors": 0,
+            })
+            row["configured"] += 1
+            if planner_attempt_key(self, key) in attempted:
+                row["attempted"] += 1
+            else:
+                row["pending"] += 1
+        category_aliases = {
+            "sqli": "sqli", "sqli-form": "sqli", "xss": "xss",
+            "nosqli": "nosql_injection", "lfi": "lfi", "cmdi": "command_injection",
+            "ssrf": "ssrf", "ssti": "ssti", "open_redirect": "open_redirect",
+            "idor": "idor", "crlf": "crlf", "csrf": "csrf", "xxe": "xxe",
+            "file_upload": "file_upload",
+        }
+        for vulnerability_class, category in category_aliases.items():
+            if vulnerability_class not in matrix:
+                continue
+            confirmed = sum(
+                1 for finding in self.kb.findings
+                if (finding.category or "").lower() == category
+                and (finding.confirmed or finding.verified or finding.exploitable)
+            )
+            matrix[vulnerability_class]["confirmed"] = confirmed
+            matrix[vulnerability_class]["clean"] = max(
+                0, matrix[vulnerability_class]["attempted"] - confirmed)
+        return {
+            "status": "complete" if not any(row["pending"] for row in matrix.values()) else "incomplete",
+            "classes": matrix,
+        }
 
     def _mark_cov_attempted(self, key) -> None:
         if not key:
@@ -1745,6 +1967,9 @@ ITER: {self.iteration}/{self.max_iterations}
         # tool (native, sqlmap, or web_audit) produced it, so the fixes hold even for
         # findings that don't pass through the per-tool detectors. ──
         _cat = (finding.category or "").lower()
+        if _cat == "auth" and finding.severity == "high" and not (
+                finding.verified or finding.confirmed or finding.exploitable):
+            finding.severity = "low"
         _fparam = str(args.get("param", "") or args.get("field", "")) if isinstance(args, dict) else ""
         if not _fparam and finding.url and "?" in (finding.url or ""):
             try:
@@ -1773,6 +1998,34 @@ ITER: {self.iteration}/{self.max_iterations}
                            for f in self.kb.findings):
                 logger.info(f"[dedup] merged {_cat} on {_ep} (already recorded)")
                 return False
+        if _cat == "headers":
+            try:
+                host = urlparse(finding.url or self.target).netloc.lower()
+                header_match = re.search(
+                    r"(?:Missing|without|weak)\s+([A-Za-z0-9-]+)|"
+                    r"Set-Cookie without ([A-Za-z0-9-]+)|"
+                    r"Cookie (?:without|scoped)",
+                    finding.evidence or "",
+                    re.I,
+                )
+                header = ""
+                if header_match:
+                    header = next((group for group in header_match.groups() if group), "")
+                if not header:
+                    header = re.sub(r"\s+", " ", (finding.evidence or "").splitlines()[0]).lower()
+                duplicate = next((existing for existing in self.kb.findings
+                                  if (existing.category or "").lower() == "headers"
+                                  and urlparse(existing.url or "").netloc.lower() == host
+                                  and header.lower() in (existing.evidence or "").lower()), None)
+                if duplicate:
+                    count = int(getattr(duplicate, "affected_pages", 1)) + 1
+                    setattr(duplicate, "affected_pages", count)
+                    duplicate.description = re.sub(
+                        r"\s*\(\d+ pages? affected\)", "", duplicate.description or ""
+                    ) + f" ({count} pages affected)"
+                    return False
+            except Exception:
+                pass
 
         # #1: attach a concrete, reproducible PoC to every finding we keep.
         try:
@@ -2039,6 +2292,14 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                     f.param = selected_param
                     f.confirmed = explicit_confirmation
+                    deterministic_proof = getattr(self, "_deterministic_sqli_union_proof", None)
+                    if (explicit_confirmation and callable(deterministic_proof)
+                            and not deterministic_proof(
+                                f, target_url, selected_param, output, args)):
+                        logger.debug(
+                            "[Exploit] SQLmap confirmed %s but deterministic proof was unavailable",
+                            selected_param,
+                        )
                     self._verify_and_add_finding(
                         f, tool, {**args, "param": selected_param}, output,
                         tool_confirmed=True, tool_confirmed_strong=bool(parameter_line))
@@ -3475,10 +3736,11 @@ ITER: {self.iteration}/{self.max_iterations}
             # finishing. Bounded (≤10 gates) so a genuinely-exhausted scan still terminates.
             _nt, _na, _nk = self._planner_next_action()
             _gated = getattr(self, "_finish_gated_count", 0)
-            if _nt and self.iteration < (self.max_iterations - 1) and _gated < 10:
+            max_gates = max(1, min(len(self._coverage_worklist()),
+                                   int(os.getenv("ORCH_PLANNER_FINISH_GATES", "50"))))
+            if _nt and _gated < max_gates:
                 self._finish_gated_count = _gated + 1
-                self._mark_cov_attempted(_nk)
-                print(f"\n[ORCH-4] finish gated ({_gated + 1}/10) — untested coverage cell remains: "
+                print(f"\n[ORCH-4] finish gated ({_gated + 1}/{max_gates}) — untested coverage cell remains: "
                       f"{_nt} {_na.get('url') or _na.get('target')}")
                 self._last_observation = (
                     f"NOT finishing yet — an untested high-value endpoint remains. Running {_nt} on "
@@ -3511,6 +3773,18 @@ ITER: {self.iteration}/{self.max_iterations}
                 print(f"\n[!] DUPLICATE FINDING BLOCKED: [{new_cat}] {new_url} (already recorded)")
                 # After 2 consecutive duplicate add_finding attempts in REPORTING phase, auto-finish
                 if self._consecutive_dupes >= 2 and self._current_phase == ScanPhase.REPORTING:
+                    next_tool, next_args, _next_key = self._planner_next_action()
+                    if next_tool:
+                        print(
+                            "\n[ORCH-4] auto-finish gated — untested coverage cell remains: "
+                            f"{next_tool} {next_args.get('url') or next_args.get('target')}"
+                        )
+                        self._last_observation = (
+                            "Duplicate finding attempt blocked; continuing through the remaining "
+                            "deterministic coverage work instead of finishing."
+                        )
+                        self._force_this_action = True
+                        return False, False, next_tool, next_args
                     print("\n[*] Auto-finishing: all findings already recorded, no need to re-add.")
                     self._last_observation = "All findings are already recorded. Scan auto-finishing."
                     return True, False, "finish", {"summary": "All findings recorded — auto-finish triggered"}
@@ -3739,7 +4013,8 @@ ITER: {self.iteration}/{self.max_iterations}
         # Validate action_input structure (AI hallucination guard)
         url_required_tools = {
             "fetch_page", "sqli_probe", "sqlmap_url", "sqlmap_forms", "sqlmap_post", "sqlmap_dump",
-            "xss_test", "lfi_test", "ssrf_test", "ssti_test", "commix_test", "dalfox_xss",
+            "xss_test", "stored_xss_test", "lfi_test", "ssrf_test", "ssti_test", "nosqli_test",
+            "cmdi_test", "commix_test", "dalfox_xss",
             "csrf_test", "cors_test", "open_redirect_test", "idor_test", "jwt_test",
             "xxe_test", "file_upload_test", "crlf_test", "host_header_test",
             "smuggling_test", "deserialization_test", "websocket_test",
@@ -4321,6 +4596,7 @@ ITER: {self.iteration}/{self.max_iterations}
                         "\n[ORCH-SEED] Operator supplied a parameterized exploitation target — "
                         f"confirming {action_input['param']} before broad model routing."
                     )
+                action, action_input = self._adapt_action_to_parameter(action, action_input)
                 action, action_input = self._enforce_supervisor(action, action_input)
                 action, action_input = self._break_loop(action, action_input)  # #1 anti-loop
 
@@ -4490,9 +4766,12 @@ ITER: {self.iteration}/{self.max_iterations}
                 "findings_count": {"total": len(self.kb.findings)},
             }
             try:
+                emergency_to_save = _emergency
+                if self._secret_mgr:
+                    emergency_to_save = self._secret_mgr.mask_dict(_emergency)
                 _ep = self.output_dir / f"agentic_report_EMERGENCY_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
                 with open(_ep, "w", encoding="utf-8") as _ef:
-                    json.dump(_emergency, _ef, indent=2, ensure_ascii=False)
+                    json.dump(emergency_to_save, _ef, indent=2, ensure_ascii=False)
                 print(f"[*] Emergency findings dump written: {_ep} ({len(self.kb.findings)} findings)")
             except Exception as _ee:
                 logger.error(f"[Report] Emergency dump ALSO failed: {_ee}", exc_info=True)
@@ -4539,6 +4818,22 @@ ITER: {self.iteration}/{self.max_iterations}
                 "low": sum(1 for f in self.kb.findings if f.severity == "low"),
                 "info": sum(1 for f in self.kb.findings if f.severity == "info"),
             },
+            "finding_classes": {
+                "confirmed_exploit": sum(
+                    1 for f in self.kb.findings
+                    if f.to_dict().get("finding_class") == "confirmed-exploit"),
+                "active_unconfirmed": sum(
+                    1 for f in self.kb.findings
+                    if f.to_dict().get("finding_class") == "active-unconfirmed"),
+                "passive": sum(
+                    1 for f in self.kb.findings
+                    if f.to_dict().get("finding_class") == "passive"),
+            },
+            "coverage_matrix": (
+                self._coverage_matrix_report()
+                if callable(getattr(self, "_coverage_matrix_report", None))
+                else {"status": "unavailable", "classes": {}}
+            ),
             "actions_taken": len(self.kb.actions_taken),
             "actions_failed": len(self.kb.failed_actions),
             "action_log": self.kb.actions_taken,
@@ -4557,6 +4852,13 @@ ITER: {self.iteration}/{self.max_iterations}
             report["execution_policy"] = self.executor.execution_policy.summary()
             if self._interrupted:
                 report["execution_policy"]["status"] = "incomplete"
+        print("\n[*] Coverage matrix:")
+        for vulnerability_class, row in report["coverage_matrix"]["classes"].items():
+            print(
+                f"    {vulnerability_class:16} configured={row['configured']} "
+                f"attempted={row['attempted']} confirmed={row['confirmed']} "
+                f"clean={row['clean']} pending={row['pending']} errors={row['errors']}"
+            )
 
         # M10/C14: Compliance mapping
         try:

@@ -1430,6 +1430,8 @@ class ToolExecutor:
         return success, result
 
     def _tool_sqlmap_forms(self, args: dict) -> tuple[bool, str]:
+        if args.get("data") and args.get("url"):
+            return self._tool_sqlmap_post(args)
         target = self._validate_url(args.get("target", ""))
         if not target:
             return False, "ERROR: Invalid target URL"
@@ -1443,10 +1445,41 @@ class ToolExecutor:
         if not url:
             return False, "ERROR: Invalid URL"
         data = args.get("data", "")
+        param = re.sub(r"[^A-Za-z0-9_.\[\]-]", "", str(args.get("param", "")))[:64]
+        param_flag = f" -p {self._sanitize_shell_arg(param)}" if param else ""
+        method = str(args.get("method") or "POST").upper()
+        method_flag = f" --method={method}" if method != "POST" else ""
+        content_type = str(args.get("content_type") or "")
+        content_flag = ""
+        if "json" in content_type.lower() or str(data).lstrip().startswith(("{", "[")):
+            content_flag = " -H 'Content-Type: application/json'"
+        request_header_flags = []
+        for name, value in dict(args.get("headers") or {}).items():
+            clean_name = re.sub(r"[^A-Za-z0-9-]", "", str(name))
+            clean_value = str(value).replace("\r", "").replace("\n", "")
+            if not clean_name or not clean_value:
+                continue
+            request_header_flags.append(f"-H {self._sanitize_shell_arg(f'{clean_name}: {clean_value}')}")
+        request_flags = (" " + " ".join(request_header_flags)) if request_header_flags else ""
         out, err, code = self._ssh(
-            f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} --data={self._sanitize_shell_arg(data)} --batch --random-agent --level=3 --risk=2 --threads=5 --timeout=15 2>/dev/null",
+            f"sqlmap -u {self._sanitize_shell_arg(url)}{self._sqlmap_auth_flags()} "
+            f"--data={self._sanitize_shell_arg(data)}{param_flag}{method_flag}{content_flag}{request_flags} "
+            f"--flush-session --batch "
+            f"--random-agent --level=3 --risk=2 --threads=5 --timeout=15 2>/dev/null",
             timeout=600)
-        return True, self._truncate(out or err)
+        result = self._truncate(out or err)
+        stale = bool(re.search(
+            r"resumed .*session file last updated|results above were resumed from a session file",
+            result, re.I,
+        ))
+        found = bool(re.search(
+            r"is vulnerable|identified the following injection|is .+ injectable|"
+            r"Parameter:\s*'?\w+'?\s*\((?:GET|POST|COOKIE|URI)",
+            result, re.I,
+        ))
+        if stale:
+            result = "[STALE SESSION REJECTED: no fresh SQLi confirmation]\n" + result
+        return found and not stale, result
 
     def _tool_sqlmap_dump(self, args: dict) -> tuple[bool, str]:
         url = self._validate_url(args.get("url", ""))
@@ -3460,7 +3493,8 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        is_post = str(args.get("method", "GET")).upper() == "POST" or bool(args.get("data"))
+        request_method = str(args.get("method") or ("POST" if args.get("data") else "GET")).upper()
+        is_body = request_method != "GET"
         extra_data = str(args.get("data", ""))
         base, param, bval = self._pick_param(url, args)
         if not param:
@@ -3470,21 +3504,20 @@ class ToolExecutor:
             return True, (f"[*] Skipping SQLi test on '{param}': it is an anti-CSRF/session token, not a "
                           f"data parameter. Errors near it come from the page itself, not injection "
                           f"(this avoids the classic user_token false positive).")
+        if is_body:
+            bval = self._param_baseline(url, param, args)
 
         def fetch(payload: str) -> str:
-            if is_post:
-                body = f"{param}={_up.quote(payload)}" + (f"&{extra_data}" if extra_data else "")
-                out, _, _ = self._curl(url, method="POST", data=body,
-                                       include_response_headers=False, follow=False, timeout=15)
-            else:
-                out, _, _ = self._curl(self._inject_get(base, param, payload),
-                                       include_response_headers=False, follow=False, timeout=15)
+            out, _, _ = self._send_param_request(
+                url, param, payload, args, include_response_headers=False,
+                follow=False, timeout=15)
             return out or ""
 
         def timed(payload: str) -> float:
-            if is_post:
-                body = f"{param}={_up.quote(payload)}" + (f"&{extra_data}" if extra_data else "")
-                el, _ = self._timed_request(url, method="POST", data=body)
+            if is_body:
+                body = self._mutate_request_body(extra_data, param, payload)
+                el, _ = self._timed_request(
+                    url, method=request_method, data=body, headers=args.get("headers"))
             else:
                 el, _ = self._timed_request(self._inject_get(base, param, payload))
             return el
@@ -3574,11 +3607,20 @@ class ToolExecutor:
         base, param, bval = self._pick_param(url, args)
         if not param:
             return False, "ERROR: nosqli_test needs a parameter (?param=value or param=...)."
+        method = str(args.get("method") or ("POST" if args.get("data") else "GET")).upper()
+        if method != "GET":
+            bval = self._param_baseline(url, param, args)
+            baseline_body = self._mutate_request_body(str(args.get("data") or ""), param, bval)
+            b_out, b_err, _ = self._curl(
+                url, method=method, data=baseline_body, headers=args.get("headers"),
+                include_response_headers=True, follow=False, timeout=15)
+            b_resp = b_out or b_err or ""
+        else:
+            # Baseline (benign value) — capture status + body.
+            b_out, b_err, _ = self._curl(self._inject_get(base, param, bval),
+                                         include_response_headers=True, follow=False, timeout=15)
+            b_resp = b_out or b_err or ""
 
-        # Baseline (benign value) — capture status + body.
-        b_out, b_err, _ = self._curl(self._inject_get(base, param, bval),
-                                     include_response_headers=True, follow=False, timeout=15)
-        b_resp = b_out or b_err or ""
         bm = re.search(r'http/\d(?:\.\d)?\s+(\d{3})', b_resp, re.I)
         b_status = bm.group(1) if bm else "0"
         b_body = b_resp.split("\r\n\r\n", 1)[-1]
@@ -3603,6 +3645,8 @@ class ToolExecutor:
                            # real param, so a non-Mongo app may just return a default listing); require
                            # >=2 operators to reproduce before reporting, and never as high severity.
         for k, v in operator_variants:
+            if method != "GET":
+                continue
             out, err, _ = self._curl(_op_url(k, v), include_response_headers=True, follow=False, timeout=15)
             resp = out or err or ""
             m = re.search(r'http/\d(?:\.\d)?\s+(\d{3})', resp, re.I)
@@ -3632,8 +3676,10 @@ class ToolExecutor:
 
         # JSON body operator injection (for JSON APIs).
         for jbody in (f'{{"{param}":{{"$ne":null}}}}', f'{{"{param}":{{"$gt":""}}}}'):
-            out, err, _ = self._curl(url, method="POST", data=jbody,
-                                     headers={"Content-Type": "application/json"},
+            request_headers = dict(args.get("headers") or {})
+            request_headers["Content-Type"] = "application/json"
+            out, err, _ = self._curl(url, method=method if method != "GET" else "POST", data=jbody,
+                                     headers=request_headers,
                                      include_response_headers=True, follow=False, timeout=15)
             resp = out or err or ""
             body = resp.split("\r\n\r\n", 1)[-1]
@@ -3663,7 +3709,7 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        param = re.sub(r'[^A-Za-z0-9_\-\[\]]', '', str(args.get("param", "")))[:60]
+        param = re.sub(r'[^A-Za-z0-9_.\-\[\]]', '', str(args.get("param", "")))[:120]
         if not param:
             return False, "ERROR: stored_xss_test needs a 'param' (the field that gets stored)."
         method = str(args.get("method", "POST")).upper()
@@ -3758,11 +3804,14 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        is_post = str(args.get("method", "GET")).upper() == "POST" or bool(args.get("data"))
+        request_method = str(args.get("method") or ("POST" if args.get("data") else "GET")).upper()
+        is_body = request_method != "GET"
         extra_data = str(args.get("data", ""))
         base, param, bval = self._pick_param(url, args)
         if not param:
             return False, "ERROR: cmdi_test needs a parameter (?param=value or param=...)."
+        if is_body:
+            bval = self._param_baseline(url, param, args)
 
         def _get_url(payload: str) -> str:
             # Payloads carrying a PRE-ENCODED separator (e.g. "%0a" newline) must reach the server
@@ -3774,19 +3823,22 @@ class ToolExecutor:
 
         def _post_body(payload: str) -> str:
             # Keep '%' unescaped so a pre-encoded "%0a" survives into the body; everything else quoted.
-            return f"{param}={_up.quote(payload, safe='%')}" + (f"&{extra_data}" if extra_data else "")
+            return self._mutate_request_body(extra_data, param, payload)
 
         def timed(payload: str) -> float:
-            if is_post:
-                el, _ = self._timed_request(url, method="POST", data=_post_body(payload))
+            if is_body:
+                el, _ = self._timed_request(
+                    url, method=request_method, data=_post_body(payload),
+                    headers=args.get("headers"))
             else:
                 el, _ = self._timed_request(_get_url(payload))
             return el
 
         def fetch(payload: str) -> str:
-            if is_post:
-                out, _, _ = self._curl(url, method="POST", data=_post_body(payload),
-                                       include_response_headers=False, follow=False, timeout=15)
+            if is_body:
+                out, _, _ = self._send_param_request(
+                    url, param, payload, args, include_response_headers=False,
+                    follow=False, timeout=15)
             else:
                 out, _, _ = self._curl(_get_url(payload),
                                        include_response_headers=False, follow=False, timeout=15)
@@ -4245,7 +4297,7 @@ class ToolExecutor:
         intact) so _inject_get can REPLACE the target param in place via _set_url_param while
         PRESERVING every sibling parameter — the old version stripped the query, dropping siblings
         and testing the param out of its real context (false negatives on multi-param endpoints)."""
-        param = re.sub(r'[^A-Za-z0-9_\-\[\]]', '', str(args.get("param", "")))[:60]
+        param = re.sub(r'[^A-Za-z0-9_.\-\[\]]', '', str(args.get("param", "")))[:120]
         bval = "1"
         if "?" in url:
             _, q = url.split("?", 1)
@@ -4265,6 +4317,92 @@ class ToolExecutor:
         """Build a GET test URL with `param`=`payload`, replacing any existing value of that param
         and keeping siblings (via the single correct builder _set_url_param)."""
         return self._set_url_param(base, param, payload, encode=True)
+
+    @staticmethod
+    def _mutate_request_body(raw: str, param: str, payload: str) -> str:
+        """Replace one parameter in a captured form/JSON body and preserve all siblings."""
+        import json
+        import urllib.parse as _up
+        raw = str(raw or "")
+        if raw.lstrip().startswith(("{", "[")):
+            try:
+                value = json.loads(raw)
+                cursor = value
+                parts = param.split(".")
+                final = parts[-1]
+                for part in parts[:-1]:
+                    if isinstance(cursor, dict):
+                        cursor = cursor.setdefault(part, {})
+                    elif isinstance(cursor, list) and part.isdigit():
+                        cursor = cursor[int(part)]
+                    else:
+                        raise ValueError("JSON parameter path is not traversable")
+                if isinstance(cursor, dict):
+                    cursor[final] = payload
+                    return json.dumps(value, separators=(",", ":"))
+                if isinstance(cursor, list) and final.isdigit():
+                    cursor[int(final)] = payload
+                    return json.dumps(value, separators=(",", ":"))
+            except (json.JSONDecodeError, IndexError, TypeError, ValueError):
+                pass
+        pairs = _up.parse_qsl(raw, keep_blank_values=True)
+        if not pairs:
+            return _up.urlencode({param: payload})
+        out, replaced = [], False
+        for key, old in pairs:
+            if key == param and not replaced:
+                out.append((key, payload))
+                replaced = True
+            else:
+                out.append((key, old))
+        if not replaced:
+            out.append((param, payload))
+        return _up.urlencode(out)
+
+    def _send_param_request(
+        self, url: str, param: str, payload: str, args: dict, *, payload_encoded: bool = False,
+        include_response_headers: bool = False, follow: bool = False, timeout: int = 20,
+        headers: dict | None = None, head: bool = False, extra: str = "",
+    ) -> tuple[str, str, int]:
+        """Send a parameter mutation as the discovered GET or POST request."""
+        method = str(args.get("method") or ("POST" if args.get("data") else "GET")).upper()
+        if method == "GET":
+            target = self._set_url_param(url, param, payload, encode=not payload_encoded)
+            return self._curl(target, include_response_headers=include_response_headers,
+                              follow=follow, timeout=timeout, headers=headers, head=head, extra=extra)
+        body = self._mutate_request_body(str(args.get("data") or ""), param, payload)
+        request_headers = dict(args.get("headers") or {})
+        request_headers.update(dict(headers or {}))
+        if str(args.get("content_type") or "").lower() in {"json", "application/json"} \
+                and (str(args.get("data") or "").lstrip().startswith("{")):
+            request_headers.setdefault("Content-Type", "application/json")
+        return self._curl(url, method=method, data=body, headers=request_headers,
+                          include_response_headers=include_response_headers, follow=follow,
+                          timeout=timeout, extra=extra)
+
+    def _param_baseline(self, url: str, param: str, args: dict) -> str:
+        raw = str(args.get("data") or "")
+        if raw.lstrip().startswith("{"):
+            try:
+                import json
+                obj = json.loads(raw)
+                cursor = obj
+                for part in param.split("."):
+                    if isinstance(cursor, dict):
+                        cursor = cursor.get(part)
+                    elif isinstance(cursor, list) and part.isdigit():
+                        cursor = cursor[int(part)]
+                    else:
+                        return "1"
+                return str(cursor if cursor is not None else "1")
+            except Exception:
+                return "1"
+        import urllib.parse as _up
+        values = dict(_up.parse_qsl(raw, keep_blank_values=True))
+        if param in values:
+            return values[param] or "1"
+        _, selected, current = self._pick_param(url, {"param": param})
+        return current if selected else "1"
 
     def _is_anti_csrf_param(self, name: str) -> bool:
         """Anti-CSRF/session-token param check (module-level impl, shared with the
@@ -4303,11 +4441,13 @@ class ToolExecutor:
             return 1.0
         return min(la, lb) / max(la, lb) if max(la, lb) else 1.0
 
-    def _timed_request(self, url: str, *, method=None, data=None, timeout: int = 25) -> tuple[float, str]:
+    def _timed_request(self, url: str, *, method=None, data=None, headers=None,
+                       timeout: int = 25) -> tuple[float, str]:
         """(elapsed_seconds, http_status) for one request — for time-based blind
         detection. Auth-aware; body discarded server-side (-o /dev/null)."""
         out, err, _ = self._curl(
-            url, method=method, data=data, include_response_headers=False, follow=False,
+            url, method=method, data=data, headers=headers,
+            include_response_headers=False, follow=False,
             extra="-o /dev/null -w '%{time_total}|%{http_code}'", timeout=timeout)
         m = re.search(r'([\d.]+)\|(\d{3})', out or "")
         if m:
@@ -4634,7 +4774,7 @@ class ToolExecutor:
             pass
         return urls
 
-    def _ingest_web_audit(self, seed: str, result: dict):
+    def _ingest_web_audit(self, seed: str, result: dict, operations: list | None = None):
         """Fold web_audit's deterministic output into the KB: discovered URLs/params
         become testable surface, and confirmed (or high-confidence) findings flow
         through the engine's verifier + FP/dedup guards like any other finding."""
@@ -4683,6 +4823,40 @@ class ToolExecutor:
                     timestamp=datetime.now().isoformat(),
                     exploitable=verified,
                 )
+                fnd.param = fparam
+                fnd.technique = f.get("technique", "")
+                fnd.confirmed = bool(verified)
+                if verified and cat in {"sqli", "sql_injection"} and fparam:
+                    import urllib.parse as _up
+                    parsed_finding = _up.urlsplit(furl)
+                    confirmed = getattr(self, "_confirmed_sqli", None)
+                    if not isinstance(confirmed, dict):
+                        confirmed = self._confirmed_sqli = {}
+                    endpoint = confirmed.setdefault((parsed_finding.netloc, parsed_finding.path), {})
+                    endpoint[fparam] = f.get("technique", "")
+                    request_meta = getattr(self, "_confirmed_sqli_requests", None)
+                    if not isinstance(request_meta, dict):
+                        request_meta = self._confirmed_sqli_requests = {}
+                    matching = next((
+                        operation for operation in (operations or [])
+                        if _normalize_url(operation.get("url", "")) and
+                        _up.urlsplit(operation["url"]).netloc == parsed_finding.netloc and
+                        _up.urlsplit(operation["url"]).path == parsed_finding.path and
+                        (operation.get("method") == "GET"
+                         or fparam in str(operation.get("body") or ""))
+                    ), None)
+                    if matching:
+                        request_meta[(parsed_finding.netloc, parsed_finding.path, fparam)] = {
+                            "method": matching.get("method") or "GET",
+                            "url": matching.get("url") or furl,
+                            "body": matching.get("body") or "",
+                            "content_type": next((
+                                value for key, value in (matching.get("headers") or {}).items()
+                                if key.lower() == "content-type"
+                            ), ""),
+                            "headers": dict(matching.get("headers") or {}),
+                            "technique": f.get("technique", ""),
+                        }
                 eng._verify_and_add_finding(
                     fnd, "web_audit", {"url": furl, "param": fparam},
                     str(f.get("evidence", "")), tool_confirmed=verified)
@@ -4834,9 +5008,9 @@ class ToolExecutor:
                 turl = self._set_url_param(url, param, urllib.parse.quote(injected, safe=""), encode=False)
                 out, _, _ = self._curl(turl, include_response_headers=True, follow=False, timeout=15)
             else:
-                data = f"{param}={urllib.parse.quote(injected)}"
-                out, _, _ = self._curl(url, method="POST", data=data,
-                                       include_response_headers=True, follow=False, timeout=15)
+                out, _, _ = self._send_param_request(
+                    url, param, injected, args,
+                    include_response_headers=True, follow=False, timeout=15)
             resp = out or ""
             parts = resp.split("\r\n\r\n", 1)
             headers = parts[0].lower() if parts else ""
@@ -4858,15 +5032,16 @@ class ToolExecutor:
                 i = body.find(mark, i + 1)
             return False
 
+        requested_method = str(args.get("method") or ("POST" if args.get("data") else "GET")).upper()
         for payload in payloads[:max_try]:
             if payload in ("{{7*7}}", "${7*7}"):   # template probes handled by the SSTI block below
                 continue
-            if _xss_confirm(payload, method="GET"):
+            if _xss_confirm(payload, method=requested_method):
                 confirmed.append(payload)
                 if len(confirmed) >= 2:
                     break
         # POST fallback — SAME reflection-proof, content-type-gated oracle (not bare reflection).
-        if not confirmed:
+        if not confirmed and requested_method == "GET":
             for payload in payloads[:5]:
                 if payload in ("{{7*7}}", "${7*7}"):
                     continue
@@ -4939,7 +5114,9 @@ class ToolExecutor:
         # Baseline (un-injected) page — every content signature below must be ABSENT here, so a
         # help/docs/CTF-hint page that already shows /etc/passwd-like text cannot raise a false
         # positive. The old version never fetched a baseline.
-        _bl_out, _, _ = self._curl(url, include_response_headers=False, follow=False, timeout=15)
+        baseline_value = self._param_baseline(url, param, args)
+        _bl_out, _, _ = self._send_param_request(
+            url, param, baseline_value, args, include_response_headers=False, follow=False, timeout=15)
         baseline = _bl_out or ""
         base_low = baseline.lower()
         passwd_in_base = any(ind in baseline for ind in lfi_strong)
@@ -4951,8 +5128,11 @@ class ToolExecutor:
             # defeats the bypass). Plain path payloads are encoded exactly once by _set_url_param.
             pre_encoded = ("%" in p) or ("\x00" in p)
             val = p.replace("\x00", "%00")
-            turl = self._set_url_param(url, param, val, encode=not pre_encoded)
-            out, err, _ = self._curl(turl, include_response_headers=False, follow=False, timeout=20)
+            out, err, _ = self._send_param_request(
+                url, param, val, args, payload_encoded=pre_encoded,
+                include_response_headers=False, follow=False, timeout=20)
+            turl = (self._set_url_param(url, param, val, encode=not pre_encoded)
+                    if str(args.get("method", "GET")).upper() == "GET" else url)
             return out or err or ""
 
         def _b64_source_leak(body: str, needles: tuple) -> str:
@@ -5026,8 +5206,10 @@ class ToolExecutor:
             callback_url = oob_data.get("http_callback", "")
             if callback_url:
                 encoded = urllib.parse.quote(callback_url, safe="")
+                self._send_param_request(
+                    url, param, callback_url, args, include_response_headers=False,
+                    follow=False, timeout=15)
                 test_url = self._set_url_param(url, param, encoded, encode=False)
-                self._curl(test_url, include_response_headers=False, follow=False, timeout=15)
                 # Check for OOB interaction
                 import time as _t
                 _t.sleep(5)
@@ -5042,7 +5224,9 @@ class ToolExecutor:
         
         # Baseline (un-injected) page — every in-band oracle below requires its signature to be
         # ABSENT here, so a page that naturally contains a token can't raise a false positive.
-        _nb_out, _, _ = self._curl(url, include_response_headers=False, follow=False, timeout=15)
+        baseline_value = self._param_baseline(url, param, args)
+        _nb_out, _, _ = self._send_param_request(
+            url, param, baseline_value, args, include_response_headers=False, follow=False, timeout=15)
         normal_body = (_nb_out or "").lower()
 
         def _strip_payload(body: str, *forms: str) -> str:
@@ -5067,9 +5251,11 @@ class ToolExecutor:
         ]
         for payload_url, indicators, extra_header in metadata_tests:
             encoded = urllib.parse.quote(payload_url, safe="")
-            test_url = self._set_url_param(url, param, encoded, encode=False)
             header_flag = f"-H '{extra_header}'" if extra_header else ""
-            out, err, code = self._curl(test_url, extra=header_flag, include_response_headers=False, follow=False, timeout=15)
+            out, err, code = self._send_param_request(
+                url, param, payload_url, args, include_response_headers=False,
+                follow=False, timeout=15, extra=header_flag)
+            test_url = self._set_url_param(url, param, encoded, encode=False)
             body = out or err or ""
             hay = _strip_payload(body, payload_url)
             # strong, metadata-specific tokens: require >=2 present now AND absent from the baseline
@@ -5205,15 +5391,18 @@ class ToolExecutor:
             (f"%{{{a1}*{b1}}}", p1, f"{a1}*{b1}"),        # OGNL / Struts2
             (f"{{{{{a2}*{b2}}}}}", p2, f"{a2}*{b2}"),     # cross-verify (different product)
         ]
-        base_out, _, _ = self._curl(url, include_response_headers=False, follow=False, timeout=15)
+        base_value = self._param_baseline(url, param, args)
+        base_out, _, _ = self._send_param_request(
+            url, param, base_value, args, include_response_headers=False, follow=False, timeout=15)
         baseline = base_out or ""
         confirmed = []
         for expression, expected, raw_math in ssti_tests:
             if expected in baseline:          # product already on the page → oracle unusable here
                 continue
+            out, err, code = self._send_param_request(
+                url, param, expression, args, include_response_headers=False, follow=False, timeout=15)
             encoded = urllib.parse.quote(expression, safe="")
             test_url = self._set_url_param(url, param, encoded, encode=False)
-            out, err, code = self._curl(test_url, include_response_headers=False, follow=False, timeout=15)
             body = out or ""
             # The EVALUATED product must appear, while NEITHER the literal template NOR the raw
             # `a*b` arithmetic is what we matched — only a real template evaluation counts.
@@ -5244,9 +5433,10 @@ class ToolExecutor:
             f"${{__import__('os').popen('echo {can}').read()}}",
         ]
         for pl in rce_payloads:
+            out, _, _ = self._send_param_request(
+                url, param, pl, args, include_response_headers=False, follow=False, timeout=15)
             enc = urllib.parse.quote(pl, safe="")
             test_url = self._set_url_param(url, param, enc, encode=False)
-            out, _, _ = self._curl(test_url, include_response_headers=False, follow=False, timeout=15)
             body = out or ""
             if can in body and f"echo {can}" not in body:
                 return True, self._truncate(
@@ -5269,9 +5459,10 @@ class ToolExecutor:
         # mere reflection of the literal (the old fallback flagged reflection, a false positive).
         if "49" not in baseline:
             for fb in ("{{7*7}}", "${7*7}", "#{7*7}", "<%= 7*7 %>", "%{7*7}"):
+                out, _, _ = self._send_param_request(
+                    url, param, fb, args, include_response_headers=False, follow=False, timeout=15)
                 enc = urllib.parse.quote(fb, safe="")
                 turl = self._set_url_param(url, param, enc, encode=False)
-                out, _, _ = self._curl(turl, include_response_headers=False, follow=False, timeout=15)
                 b = out or ""
                 if "49" in b and fb not in b and "7*7" not in b:
                     return True, self._truncate(
@@ -5457,10 +5648,10 @@ class ToolExecutor:
         ]
         for payload in payloads:
             encoded = urllib.parse.quote(payload, safe='')
-            test_url = self._set_url_param(url, param, encoded, encode=False)
-            out, err, code = self._curl(
-                test_url, include_response_headers=True, follow=False,
+            out, err, code = self._send_param_request(
+                url, param, payload, args, include_response_headers=True, follow=False,
                 extra="--max-redirs 0", timeout=15)
+            test_url = self._set_url_param(url, param, encoded, encode=False)
             resp = out or err or ""
             loc = re.search(r"(?im)^location:\s*(.+)$", resp)
             if not loc:
@@ -5500,8 +5691,8 @@ class ToolExecutor:
         for test_id in ["1", "2", "3", "100", "999", "0", "-1"]:
             test_url = self._set_url_param(url, param, test_id, encode=True)
             # _curl injects the session automatically → tests authenticated access.
-            out, err, code = self._curl(
-                test_url, include_response_headers=False, follow=False,
+            out, err, code = self._send_param_request(
+                url, param, test_id, args, include_response_headers=False, follow=False,
                 extra="-o /dev/null -w '%{http_code}:%{size_download}'", timeout=15)
             resp = (out or err or "").strip()
             results.append(f"  {param}={test_id}: {resp}")
@@ -5512,6 +5703,12 @@ class ToolExecutor:
         ok_objects = {i: sz for i, (c, sz) in served.items() if c == "200" and sz > 64}
         distinct_sizes = set(ok_objects.values())
         authed = bool(self._auth_cookies or self._auth_headers)
+        if str(args.get("method", "GET")).upper() != "GET":
+            return True, (
+                "[*] POST IDOR enumeration completed; cross-identity authorization proof "
+                "requires a second replayable identity/request template. No IDOR confirmed.\n"
+                + "\n".join(results)
+            )
 
         # ── TRUE authorization test (cross-identity) — the ONLY way to confirm IDOR. Differing
         #    response sizes across IDs are NORMAL for any listing endpoint and are NOT IDOR. ──
@@ -5774,12 +5971,12 @@ class ToolExecutor:
             # %0d%0a verbatim (encode=False / no re-quoting of '%').
             safe_payload = payload.replace(" ", "%20")
             if param:
+                out, err, _ = self._send_param_request(
+                    url, param, safe_payload, args, payload_encoded=True, head=True, timeout=15)
                 test_url = self._set_url_param(url, param, safe_payload, encode=False)
             else:
                 test_url = f"{url.rstrip('/')}/{safe_payload}"
-            # head=True → response headers only, so a canary here proves header injection
-            # (not mere body reflection). Auth-aware via _curl.
-            out, err, _ = self._curl(test_url, head=True, timeout=15)
+                out, err, _ = self._curl(test_url, head=True, timeout=15)
             head_block = (out or err or "")
             low = head_block.lower()
             if f"{hdr_name}: injected" in low:
@@ -6068,6 +6265,15 @@ class ToolExecutor:
                 return False, "web_audit error: guarded_audit_failed"
             return False, f"web_audit error: {type(e).__name__}: {e}"
         identity_operations = result.pop("_identity_operations", [])
+        if rc_note and any(marker in rc_note.lower() for marker in (
+                "skipped", "failed", "unavailable", "error")):
+            result.setdefault("coverage", {}).setdefault("stages", []).append({
+                "stage": "render_crawl",
+                "status": "incomplete",
+                "reason": "browser_unavailable_static_fallback",
+                "detail": rc_note[:300],
+            })
+            result["incomplete"] = True
         from agenticscanner.infra.api_session import record_api_audit
         try:
             api_context_ok = record_api_audit(self, bound_identity, result, identity_operations)
@@ -6125,7 +6331,12 @@ class ToolExecutor:
 
         findings = result.get("findings", [])
         discovered = result.get("discovered", [])
-        self._ingest_web_audit(url, result)
+        import inspect
+        ingest = self._ingest_web_audit
+        if len(inspect.signature(ingest).parameters) >= 3:
+            ingest(url, result, identity_operations)
+        else:
+            ingest(url, result)
         engine = getattr(self, "_engine_ref", None)
         if engine is not None and hasattr(engine, "target") and hasattr(engine, "kb"):
             try:
@@ -6325,6 +6536,7 @@ class ToolExecutor:
 
     def _tool_login(self, args: dict) -> tuple[bool, str]:
         """Commit a new session only after anonymous/authenticated protected-page proof."""
+        prior_cookies = dict(getattr(self, "_auth_cookies", {}) or {})
         self._last_login_verification = {"verified": False, "status": "unverified", "reason": "verification_required", "role": "unverified"}
         from agenticscanner.infra.auth_verification import (
             validate_login_verification, evaluate_login_verification,
@@ -6377,8 +6589,14 @@ class ToolExecutor:
         loaded = self._load_cookie_jar(jar_text or "") if jar_code == 0 and not jar_error else {}
         if not loaded:
             return False, "Login unverified: verified session cookies could not be imported; existing session unchanged."
-        # Replace rather than merge: a previous admin session must not contaminate a user identity.
-        self._auth_cookies = dict(loaded)
+        # Replace identity cookies, but preserve explicit non-auth application state such as
+        # security/locale/feature cookies supplied before login. The bench exposed that dropping
+        # these changed a requested high-security session back to the application's default.
+        preserved = {
+            key: value for key, value in prior_cookies.items()
+            if not re.search(r"sess|sid|auth|token|jwt|cookie", key, re.I)
+        }
+        self._auth_cookies = {**dict(loaded), **preserved}
         self._auth_headers = {key: value for key, value in self._auth_headers.items()
                               if key.lower() not in {"cookie", "authorization"}}
         self._last_authenticated = True

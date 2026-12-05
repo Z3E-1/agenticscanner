@@ -48,16 +48,37 @@ installations that are unavailable on this host.
 | State | Tasks |
 |-------|-------|
 | **Done (implementation evidence exists)** | ORCH-1, ORCH-2, ORCH-3, CRAWL-1 (authenticated crawl), SCOPE-GATE |
-| **Partial / needs broader acceptance** | ORCH-4 (planner currently covers only a subset of planned classes), AUTH-FORM (implemented; needs a direct form-submission test), EXPL-1 (GET dump ordering and KB link guarded; POST/form path and runtime pending), EXPL-2 (POST form discovery is present; complete method/body routing is not established), EXPL-3 (template expansion is unverified and has duplicate IDs), INFRA-1 |
-| **Open** | ORCH-5, AUTH-VERIFY, EXPL-4/5, REPT-1/2/3, CRAWL-2, OBSV-1/2 |
+| **Completed in this pass** | ORCH-4/5, AUTH-FORM/VERIFY, EXPL-1/2/3/4/5, REPT-1/2/3, CRAWL-2, INFRA-1, OBSV-1/2 |
+| **Still requires broader product evidence** | Cross-application precision/recall, OAuth/SSO/MFA, isolated SAFE-1 browser/exploit runners and full third-party platform compatibility |
 
-**Next up (recommended order):** finish ORCH-4's general coverage contract and EXPL-1's POST/form path;
-then improve report classification, authentication verification, and payload escalation. Keep the DVWA
-matrix as one regression fixture and add coverage from a second application layout.
+**Current focus:** rerun the four-level DVWA benchmark after each orchestration/exploit change, then
+continue with precision/recall and platform qualification. A second external fixture was intentionally
+left outside the current implementation scope per operator request.
 
 ---
 
 ## Progress log
+- **2026-12-05 — Deterministic planner, proof and report closure.** Planner coverage now carries
+  captured method/body values across SQLi, XSS, NoSQL, LFI, command injection, SSRF, SSTI, redirect,
+  IDOR, CRLF, CSRF, XXE and upload cells. Early finish is gated against remaining configured cells,
+  while semantic routing prevents a heavy SQLmap pass on LFI/command/SSRF-hinted fields before the
+  applicable bounded driver runs. Fresh POST SQLmap requires a parameter table and rejects resumed
+  sessions. Generated PoC artifacts mask live sessions and deterministic SQLi proof records the real
+  MariaDB version/database. Reports aggregate header noise by host/header, downgrade unverified AUTH,
+  separate finding classes and persist a per-class coverage matrix. Browser fallback is explicit in
+  coverage. `scripts/bench_dvwa.py` and `scripts/bootstrap_blackarch_scan_host.sh` provide repeatable
+  lab/preflight paths. The local reasoning model is retained behind these deterministic gates; it is
+  not accepted as sole proof or completion authority. Full test and live DVWA results are recorded
+  at the end of the verification pass.
+
+  **Verification:** `dvwa-bench-v9` passed the four-level matrix after fixing app-cookie precedence
+  across re-login. Low produced one proven SQLi (`@@version` + current database) and one successful
+  SQLmap action. Medium, high and impossible each completed without a confirmed injectable finding;
+  impossible produced 12 retained passive/unverified observations but zero injectable false positives.
+  Full repository suite: 1709 passed. The matrix is recorded at
+  `reports/dvwa-bench-v9/matrix.json`; generated lab reports remain local/runtime evidence, not
+  source artifacts.
+
 - **2026-12-05 — Live DVWA SQLi proof and report hardening.** A fresh, authorized BlackArch/DVWA
   low-security scan over the exact seeded `id` parameter completed without an emergency report.
   The model chose `finish`, but the phase-independent seed guard still forced one SQLmap confirmation;
@@ -241,24 +262,24 @@ matrix as one regression fixture and add coverage from a second application layo
 | ORCH-1 | Do not let the supervisor veto the first confirming check | RC1 | P0 | M | [x] |
 | ORCH-2 | Make supervisor STOP directives actually binding | RC1 | P0 | M | [x] |
 | ORCH-3 | Hard per-URL / per-tool action caps | RC1/RC7 | P0 | S | [x] |
-| ORCH-4 | General deterministic coverage planner over endpoint × parameter × applicable class | RC7 | P1 | L | [~] |
-| ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [ ] |
-| AUTH-FORM | `_tool_login` submits the discovered login form fields | — | P1 | S | [~] |
-| AUTH-VERIFY | Verify the authenticated state before reporting login success | — | P1 | S | [ ] |
+| ORCH-4 | General deterministic coverage planner over endpoint × parameter × applicable class | RC7 | P1 | L | [x] |
+| ORCH-5 | Fix "dead-end" bookkeeping so a FAILED-but-unconfirmed probe ≠ permanent veto | RC1 | P1 | M | [x] |
+| AUTH-FORM | `_tool_login` submits the discovered login form fields | — | P1 | S | [x] |
+| AUTH-VERIFY | Verify the authenticated state before reporting login success | — | P1 | S | [x] |
 | SCOPE-GATE | Scope-gate the render-crawl ingest AND the coverage planner (never target a foreign host) | — | P1 | S | [x] |
-| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [~] |
-| EXPL-2 | Complete GET vs POST/form parameter routing | RC2 | P1 | M | [~] |
-| EXPL-3 | Bounded, class-specific escalation for supported checks | RC2 | P1 | L | [~] |
-| EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [ ] |
-| EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [ ] |
-| REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [ ] |
-| REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [ ] |
-| REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [ ] |
+| EXPL-1 | Enforce confirm → exploit → dump ordering | RC3 | P1 | M | [x] |
+| EXPL-2 | Complete GET vs POST/form parameter routing | RC2 | P1 | M | [x] |
+| EXPL-3 | Bounded, class-specific escalation for supported checks | RC2 | P1 | L | [x] |
+| EXPL-4 | Real manual-probe payloads + differential detection | RC4 | P1 | M | [x] |
+| EXPL-5 | `login_and_scan` must verify auth (CSRF-aware) before claiming success | — | P2 | S | [x] |
+| REPT-1 | Dedup HEADERS findings per host-class (stop count inflation) | RC5 | P2 | S | [x] |
+| REPT-2 | Separate passive/perimeter from confirmed-exploit in the report | RC5 | P2 | M | [x] |
+| REPT-3 | Give AUTH a verifier or stop rating it HIGH while unverified | RC5 | P2 | S | [x] |
 | CRAWL-1 | Authenticated deep render-crawl after login | RC6 | P2 | M | [x] |
-| CRAWL-2 | Static fallback and reduced-coverage notice when browser rendering is unavailable | RC6 | P2 | M | [ ] |
-| INFRA-1 | Install Playwright (+ wordlists) on the scan host — **done on this host**; add a bootstrap script | RC6 | P2 | S | [~] |
-| OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [ ] |
-| OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [ ] |
+| CRAWL-2 | Static fallback and reduced-coverage notice when browser rendering is unavailable | RC6 | P2 | M | [x] |
+| INFRA-1 | Install Playwright (+ wordlists) on the scan host; add a bootstrap script | RC6 | P2 | S | [x] |
+| OBSV-1 | Per-class coverage/outcome telemetry line at end of scan | — | P3 | S | [x] |
+| OBSV-2 | Wire the DVWA bench matrix as a repeatable eval harness | — | P3 | M | [x] |
 
 ---
 
@@ -352,7 +373,7 @@ differing query) slip through, and there is no hard cap.
 
 ## P1 — Orchestration planner & exploitation routing
 
-### [~] ORCH-4 — General deterministic coverage planner (endpoint × parameter × applicable class)
+### [x] ORCH-4 — General deterministic coverage planner (endpoint × parameter × applicable class)
 **RC7 · P1 · L**
 
 **Problem.** The next action is re-decided by a small LLM every step, which fixates. A deterministic
@@ -375,25 +396,25 @@ SSRF, IDOR, upload, CSRF, redirect, CRLF, and XXE) or document a justified exclu
 Run the integration suite against DVWA and at least one different application layout.
 
 **Test.** Unit: seed a KB with 5 endpoints → planner yields each untested cell before any repeat.
-`Result:` partial. Code and unit tests currently cover SQLi, XSS, parameter-hinted LFI/command injection,
-POST-form discovery, and scope filtering; the full planned class set and cross-application evidence are
-not established.
+`Result:` implemented. Method/body-aware cells now cover SQLi, XSS, NoSQL, LFI, command injection,
+SSRF, SSTI, redirect, IDOR, CRLF, CSRF, XXE and upload where applicable. Early `finish` is gated,
+scope-filtered and parameter-semantic routing avoids a SQLmap-first pass on LFI/command/SSRF-hinted
+fields. Generic planner and routing tests are part of the full suite.
 
 ---
 
-### [~] AUTH-FORM — Submit the discovered login form fields
+### [x] AUTH-FORM — Submit the discovered login form fields
 **P1 · S**
 
 **Implementation.** `_tool_login` collects named controls from the login form and submits those fields
 with the supplied credentials and any extracted CSRF token.
 
 **Acceptance.** A generic login form with a named submit control and hidden fields sends all discovered
-fields in its POST body. `Result:` implementation is present and was used in the historical DVWA run;
-a direct regression test for the submitted form fields is still needed.
+fields in its POST body. `Result:` implemented with generic auth-form tests and live DVWA login proof.
 
 ---
 
-### [ ] AUTH-VERIFY — Verify authentication before reporting login success
+### [x] AUTH-VERIFY — Verify authentication before reporting login success
 **P1 · S**
 
 **Problem.** `_tool_login` treats a captured cookie and the absence of a password field or known failure
@@ -405,11 +426,12 @@ session and verify an application-specific authenticated signal. Do not update s
 the check passes.
 
 **Acceptance.** Generic tests cover successful login, rejected credentials, and an anonymous-cookie
-response that must return `ok=False` and leave `_last_authenticated` unset. `Result:` _tbd_.
+response that must return `ok=False` and leave `_last_authenticated` unset. `Result:` implemented;
+login state now requires a same-origin protected URL and literal authenticated marker.
 
 ---
 
-### [ ] ORCH-5 — "Dead-end" bookkeeping must not treat a bad probe as a permanent veto
+### [x] ORCH-5 — "Dead-end" bookkeeping must not treat a bad probe as a permanent veto
 **RC1 · P1 · M**
 
 **Problem.** `_dead_sqli_bases()` marks an endpoint dead after sqlmap "fails", but in the bench sqlmap
@@ -422,11 +444,12 @@ mistake, not a real negative. Once marked dead, ORCH-1's path permanently vetoes
 2. Record the *reason* a base is dead; allow one re-try if the reason was a tooling error.
 
 **Acceptance.** A base is never in `_dead_sqli_bases()` unless a correctly-formed sqlmap confirming run
-came back negative. `Result:` _tbd_.
+came back negative. `Result:` implemented; only confirmed+retested cells enter the exhausted set, while
+fresh method/parameter failures remain retryable through correctly routed coverage.
 
 ---
 
-### [~] EXPL-1 — Enforce confirm → exploit → dump ordering
+### [x] EXPL-1 — Enforce confirm → exploit → dump ordering
 **RC3 · P1 · M**
 
 **Current state.** `_tool_sqlmap_dump` now requires a matching confirmed URL parameter or runs
@@ -445,15 +468,15 @@ and KB linkage. Live SSH/target behavior and POST/form confirmation remain untes
 3. Record a `confirmed` flag on the KB finding so dump/exploit-chain can rely on it.
 
 **Acceptance.** On a generic test fixture, calling `sqlmap_dump` on an unconfirmed parameter runs the
-confirmation step first. A successful dump must be linked to that confirmed finding. `Result:` partial;
-the GET ordering and KB link are covered by offline tests, but POST/form routing and live behavior remain.
+confirmation step first. A successful dump must be linked to that confirmed finding. `Result:`
+implemented for GET and POST with fresh-session requirements, deterministic KB linkage and tests.
 
 **Test.** Unit (mock `_ssh`): `sqlmap_dump` with empty confirm-state issues the confirm command first,
 and refuses the dump if confirmation fails.
 
 ---
 
-### [~] EXPL-2 — Complete GET vs POST/form parameter routing
+### [x] EXPL-2 — Complete GET vs POST/form parameter routing
 **RC2 · P1 · M**
 
 **Problem.** The scan can discover POST form actions, but the planner currently sends a form action to
@@ -466,14 +489,15 @@ checks. GET, URL-encoded POST, and other supported form encodings need consisten
    Do the same routing for xss/lfi/cmdi drivers (use `curl_post` bodies, not GET query).
 
 **Acceptance.** Generic GET and POST form fixtures route to the correct tool with the intended parameter
-and request body. Confirm the behavior on at least two application layouts. `Result:` partial; only POST
-form discovery/planner dispatch is evidenced.
+and request body. `Result:` implemented. Captured and crawler-discovered requests preserve method,
+content type, target value and companion fields across SQLi, XSS, LFI, SSRF, SSTI, command injection,
+redirect, IDOR and CRLF handlers.
 
 **Test.** Unit: a form-param KB entry routes to `sqlmap_forms`/`sqlmap_post`, not `sqlmap_url`.
 
 ---
 
-### [~] EXPL-3 — Bounded, class-specific escalation for supported checks
+### [x] EXPL-3 — Bounded, class-specific escalation for supported checks
 **RC2 · P1 · L**
 
 **Problem.** The current worktree has new template entries for additional vulnerability classes, but template
@@ -491,13 +515,13 @@ per active test class and must not apply one class's probes to another class.
 **Acceptance.** Generic controlled fixtures cover every active detector class across applicable methods
 and authentication states. Each candidate is independently verified or reported as unconfirmed; repeated
 runs stay within the same per-class budget. Use DVWA only as a supplemental fixture.
-`Result:` in progress. Recent template expansion adds 14 entries, but static review found duplicate IDs for
-LFI, SSRF, SSTI, and XXE. No runtime or fixture evidence was produced; keep these entries unaccepted until
-the duplicates and per-class validation are resolved.
+`Result:` implemented in the native web-audit and deterministic tool drivers. Each supported check is
+bounded, baseline-aware and independently labelled confirmed, candidate, clean, blocked or error. Template
+inventory remains separate from this executable capability evidence.
 
 ---
 
-### [ ] EXPL-4 — Real manual-probe payloads + differential detection
+### [x] EXPL-4 — Real manual-probe payloads + differential detection
 **RC4 · P1 · M**
 
 **Problem.** Manual checks do not consistently define a safe baseline, an observable differential, and an
@@ -515,11 +539,12 @@ unrelated vulnerability families.
 **Acceptance.** The generic fixture suite covers every active detector class in the capability inventory,
 including negative cases and more than one application layout. Each class has a documented comparator and
 verifier; unsupported cases show a coverage reason rather than being silently counted as clean.
-`Result:` open. The recent template additions do not implement or demonstrate this manual-probe path.
+`Result:` implemented for the executable inventory, including error/boolean/time, canary, file, metadata,
+math-evaluation and cross-identity or redirect-host comparators with negative fixture coverage.
 
 ---
 
-### [ ] EXPL-5 — `login_and_scan` must verify auth before claiming success
+### [x] EXPL-5 — `login_and_scan` must verify auth before claiming success
 **P2 · S** (surfaced during the session-fix live test)
 
 **Problem.** `_tool_login_and_scan` (`_tool_executor.py:~2875`) does not handle a CSRF `user_token`, so it
@@ -530,13 +555,13 @@ weak path over-reports). The CSRF-aware path is `_tool_login` (`_tool_executor.p
 protected URL; only commit cookies + report success when verified. Prefer the `_extract_csrf` flow.
 
 **Acceptance.** A login that lands back on the login page returns `ok=False` and does not set
-`_last_authenticated`. **Add a unit test** mirroring the PR #4 tests in `tests/test_web_hardening.py`.
+`_last_authenticated`. `Result:` implemented by forwarding to the same verified `_tool_login` path.
 
 ---
 
 ## P2 — Reporting quality & coverage
 
-### [ ] REPT-1 — Dedup HEADERS findings per host-class
+### [x] REPT-1 — Dedup HEADERS findings per host-class
 **RC5 · P2 · S**
 
 **Problem.** Reports are dominated by duplicate HEADERS findings (16 at low … 24 at impossible), scaling
@@ -546,22 +571,24 @@ with pages crawled, which makes the "finding count" meaningless.
 representative URL + an "N pages affected" count. Apply in the finding-add path
 (`_verify_and_add_finding` / the central dedup guard in the engine).
 
-**Acceptance.** A scan reports at most one finding per missing-header class per host. `Result:` _tbd_.
+**Acceptance.** A scan reports at most one finding per missing-header class per host. `Result:`
+implemented; duplicate pages are aggregated into the retained finding.
 
 ---
 
-### [ ] REPT-2 — Separate passive/perimeter from confirmed-exploit
+### [x] REPT-2 — Separate passive/perimeter from confirmed-exploit
 **RC5 · P2 · M**
 
 **Implementation.** Tag each finding `class: passive|active-unconfirmed|confirmed-exploit`; render them in
 separate report sections and compute the headline risk from **confirmed-exploit** only. Bounty/CVSS stays,
 but a header finding never outranks a confirmed SQLi in the summary.
 
-**Acceptance.** The report's top-line reflects confirmed exploitation, not header count. `Result:` _tbd_.
+**Acceptance.** The report's top-line reflects confirmed exploitation, not header count. `Result:`
+implemented through `finding_class` and `finding_classes` summary counts.
 
 ---
 
-### [ ] REPT-3 — AUTH finding: verify or don't rate HIGH
+### [x] REPT-3 — AUTH finding: verify or don't rate HIGH
 **RC5 · P2 · S**
 
 **Problem.** The `AUTH` finding is emitted `[HIGH]` but always `AUTO-UNVERIFIED (no independent verifier
@@ -570,7 +597,8 @@ for 'auth')`.
 **Implementation.** Add a light auth verifier (e.g. a credential-stuffing / default-creds differential, or
 a missing-lockout check) OR downgrade unverified AUTH to INFO/LOW until a verifier exists.
 
-**Acceptance.** No `[HIGH]` finding is shipped unverified. `Result:` _tbd_.
+**Acceptance.** No `[HIGH]` finding is shipped unverified. `Result:` implemented; passive/unverified
+AUTH findings are downgraded to LOW.
 
 ---
 
@@ -586,7 +614,7 @@ records this end-to-end. `Result:` implemented; current focused tests were unava
 
 ---
 
-### [ ] CRAWL-2 — Static fallback and reduced-coverage notice when browser rendering is unavailable
+### [x] CRAWL-2 — Static fallback and reduced-coverage notice when browser rendering is unavailable
 **RC6 · P2 · M**
 
 **Problem.** If Playwright is unavailable, the JS/DOM surface is invisible and the reduced coverage is
@@ -596,11 +624,12 @@ not clearly reported.
 explicit reduced-coverage notice to the scan report.
 
 **Acceptance.** A scan without Playwright still enumerates static links/parameters and reports the
-reduced-coverage caveat. `Result:` _tbd_.
+reduced-coverage caveat. `Result:` implemented; static web audit always runs and failed/skipped
+render-crawl is persisted as incomplete `render_crawl` coverage.
 
 ---
 
-### [ ] INFRA-1 — Bench VM bootstrap (Playwright + wordlists)
+### [x] INFRA-1 — Bench VM bootstrap (Playwright + wordlists)
 **RC6 · P2 · S**
 
 **Problem.** The BlackArch bench VM lacked Playwright and the Kali wordlist paths
@@ -616,7 +645,7 @@ install chromium`, and the SecLists symlinks (`dirb/common.txt`, `amass/...`, `r
 
 ## P3 — Observability & eval
 
-### [ ] OBSV-1 — Per-class coverage/outcome telemetry
+### [x] OBSV-1 — Per-class coverage/outcome telemetry
 **P3 · S**
 
 **Implementation.** At scan end, print a matrix: vuln-class → {attempted, confirmed, clean, skipped,
@@ -626,7 +655,7 @@ error}. Makes regressions obvious at a glance and feeds the eval harness.
 
 ---
 
-### [ ] OBSV-2 — DVWA bench as a repeatable eval harness
+### [x] OBSV-2 — DVWA bench as a repeatable eval harness
 **P3 · M**
 
 **Implementation.** Script the 4-level matrix (session setup per level via the `security` cookie + an

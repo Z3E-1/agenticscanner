@@ -235,6 +235,111 @@ def test_coverage_worklist_post_form_param():
     assert ("sqlmap_forms", "sqli-form") in {(c[0], c[2][2]) for c in cells}
 
 
+def test_coverage_worklist_preserves_post_body_and_all_applicable_classes():
+    e = _engine()
+    e.executor._discovered_requests = [{
+        "method": "POST",
+        "url": "http://t/render",
+        "body": "template=hello&next=/home&csrf=token",
+        "content_type": "form",
+    }]
+
+    cells = e._coverage_worklist()
+    by_class = {cell[2][2]: cell for cell in cells}
+
+    assert set(("sqli-form", "xss", "ssti", "open_redirect", "csrf", "nosqli")) <= set(by_class)
+    form_args = by_class["sqli-form"][1]
+    assert form_args["method"] == "POST"
+    assert "template=hello" in form_args["data"]
+    assert "next=/home" in form_args["data"]
+    assert form_args["target"].endswith("/render")
+
+
+def test_coverage_worklist_preserves_nested_json_and_request_headers():
+    e = _engine()
+    e.executor._discovered_requests = [{
+        "method": "PATCH",
+        "url": "http://t/api/profile",
+        "body": '{"user":{"name":"alice"},"next":"/home"}',
+        "content_type": "json",
+        "headers": {"Authorization": "Bearer fixture"},
+    }]
+
+    cells = e._coverage_worklist()
+    xss = next(cell for cell in cells
+               if cell[2][1] == "user.name" and cell[2][2] == "xss")
+
+    assert xss[1]["method"] == "PATCH"
+    assert xss[1]["content_type"] == "json"
+    assert xss[1]["headers"]["Authorization"] == "Bearer fixture"
+    assert xss[1]["data"] == '{"user":{"name":"alice"},"next":"/home"}'
+
+
+def test_post_coverage_outcome_uses_method_aware_cell_key():
+    e = _engine()
+    e.kb.parameters_found = ["POST http://t/comment -> message"]
+    _tool, _args, key = next(
+        (tool, args, key) for tool, args, key in e._coverage_worklist()
+        if key[2] == "xss"
+    )
+    expected = __import__(
+        "agenticscanner.infra.identity_session",
+        fromlist=["planner_attempt_key"],
+    ).planner_attempt_key(e, key)
+
+    e._note_tool_outcome("xss_test", True, "clean", {
+        "url": "http://t/comment", "param": "message",
+        "method": "POST", "data": "message=1",
+    })
+
+    assert expected in e._cov_attempted
+
+
+def test_finish_is_gated_by_remaining_coverage_on_reporting_iteration():
+    import asyncio
+    e = _engine(iteration=1)
+    e.max_iterations = 1
+    e._current_phase = "reporting"
+    e.kb.parameters_found = ["http://t/item?id=1"]
+
+    should_break, should_continue, action, args = asyncio.run(
+        e._handle_action_routing("finish", {"summary": "done"})
+    )
+
+    assert should_break is False and should_continue is False
+    assert action == "sqlmap_url"
+    assert args["param"] == "id"
+
+
+def test_duplicate_finding_auto_finish_respects_remaining_coverage():
+    import asyncio
+    e = _engine(iteration=1)
+    e._current_phase = "reporting"
+    e._consecutive_dupes = 1
+    e.kb.parameters_found = ["http://t/item?id=1"]
+    e.kb.findings = [types.SimpleNamespace(
+        category="headers", url="http://t/item", title="Missing CSP")]
+
+    result = asyncio.run(e._handle_action_routing(
+        "add_finding", {"category": "headers", "url": "http://t/item",
+                        "title": "Missing CSP"}))
+
+    assert result[0] is False and result[1] is False
+    assert result[2] == "sqlmap_url"
+
+
+def test_coverage_matrix_reports_pending_and_confirmed():
+    e = _engine()
+    e.kb.parameters_found = ["http://t/item?id=1"]
+    e.kb.findings.append(types.SimpleNamespace(
+        category="sqli", confirmed=True, verified=True, exploitable=True))
+    report = e._coverage_matrix_report()
+
+    assert report["status"] == "incomplete"
+    assert report["classes"]["sqli"]["confirmed"] == 1
+    assert report["classes"]["sqli"]["pending"] == 1
+
+
 def test_planner_prioritizes_sqli_and_skips_attempted():
     e = _engine()
     e.kb.parameters_found = ["http://t/sqli/?id=1", "http://t/sqli/?Submit=1"]
@@ -244,6 +349,30 @@ def test_planner_prioritizes_sqli_and_skips_attempted():
     e._mark_cov_attempted(key)
     tool2, _args2, key2 = e._planner_next_action()
     assert key2[2] == "xss"
+
+
+def test_planner_avoids_sqlmap_first_on_lfi_hinted_param():
+    e = _engine()
+    e.kb.parameters_found = [
+        "http://t/files?page=include.php",
+        "http://t/items?id=1",
+    ]
+
+    tool, args, key = e._planner_next_action()
+
+    assert tool == "sqlmap_url"
+    assert args["param"] == "id"
+    assert key[2] == "sqli"
+
+
+def test_sqlmap_action_adapts_to_lfi_parameter_before_heavy_run():
+    e = _engine()
+
+    action, args = e._adapt_action_to_parameter(
+        "sqlmap_url", {"url": "http://t/file?page=include.php", "param": "page"})
+
+    assert action == "lfi_test"
+    assert args["param"] == "page"
 
 
 def test_planner_does_not_treat_url_only_confirmation_as_identity_completion():

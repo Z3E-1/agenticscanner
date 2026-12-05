@@ -146,6 +146,7 @@
 <body>
     <header>
         <div class="container">
+            {% set finding_classes = finding_classes | default({'confirmed_exploit': 0, 'active_unconfirmed': 0, 'passive': 0}) %}
             <h1>🔒 AgenticScanner Pentest Report</h1>
             <div class="subtitle">Autonomous AI Penetration Testing Report</div>
             <div class="version">Engine: {{ engine_version | default('v4') }} | Session: {{ session_id }}</div>
@@ -173,6 +174,10 @@
                     {{ findings_count.total }}
                 </div>
             </div>
+            <div class="meta-card">
+                <div class="label">Confirmed Exploits</div>
+                <div class="value">{{ finding_classes.confirmed_exploit | default(0) }}</div>
+            </div>
             {% if token_stats %}
             <div class="meta-card">
                 <div class="label">AI Tokens Used</div>
@@ -184,7 +189,7 @@
         <!-- Risk Score -->
         {% set max_cvss = [] %}
         {% for f in findings %}
-            {% if f.cvss_score is defined and f.cvss_score %}
+            {% if f.finding_class == 'confirmed-exploit' and f.cvss_score is defined and f.cvss_score %}
                 {% if max_cvss.append(f.cvss_score) %}{% endif %}
             {% endif %}
         {% endfor %}
@@ -277,7 +282,13 @@
         <!-- Detailed Findings -->
         <div class="section">
             <h2>Detailed Findings ({{ findings|length }})</h2>
-            {% for finding in findings %}
+            <p><strong>Confirmed exploit:</strong> {{ finding_classes.confirmed_exploit | default(0) }}
+               &nbsp; <strong>Active/unconfirmed:</strong> {{ finding_classes.active_unconfirmed | default(0) }}
+               &nbsp; <strong>Passive:</strong> {{ finding_classes.passive | default(0) }}</p>
+            {% set class_labels = {'confirmed-exploit':'Confirmed Exploitation', 'active-unconfirmed':'Active / Unconfirmed', 'passive':'Passive / Perimeter'} %}
+            {% for group in findings|sort(attribute='finding_class')|groupby('finding_class') %}
+            <h3>{{ class_labels.get(group.grouper, group.grouper) }} ({{ group.list|length }})</h3>
+            {% for finding in group.list %}
             <div class="finding-card {{ finding.severity }}">
                 <div class="finding-header">
                     <span class="finding-title">{{ finding.id }}: {{ finding.title }}</span>
@@ -352,6 +363,7 @@
                     {% endif %}
                 </div>
             </div>
+            {% endfor %}
             {% endfor %}
             {% if not findings %}
             <p style="color: var(--text2);">No vulnerabilities found.</p>

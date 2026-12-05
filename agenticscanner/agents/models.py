@@ -83,6 +83,20 @@ class Finding:
                 self.nist = info.nist
 
     def to_dict(self) -> dict:
+        active_categories = {
+            "sqli", "sql_injection", "nosqli", "nosql_injection", "xss", "lfi",
+            "command_injection", "cmdi", "rce", "ssti", "ssrf", "xxe", "idor",
+            "open_redirect", "crlf", "csrf", "file_upload", "auth_bypass",
+            "jwt", "cors", "access_control", "http_methods", "cache_poison",
+            "host_header", "request_smuggling", "smuggling", "deserialization",
+            "mass_assignment", "graphql", "websocket",
+        }
+        if self.exploitable and (self.verified or self.confirmed):
+            finding_class = "confirmed-exploit"
+        elif self.category.lower() in active_categories:
+            finding_class = "active-unconfirmed"
+        else:
+            finding_class = "passive"
         d = {
             "id": self.id, "severity": self.severity, "category": self.category,
             "title": self.title, "description": self.description,
@@ -94,6 +108,7 @@ class Finding:
             "owasp_category": self.owasp_category, "owasp_id": self.owasp_id,
             "remediation": self.remediation,
             "pci_dss": self.pci_dss, "iso27001": self.iso27001, "nist": self.nist,
+            "finding_class": finding_class,
         }
         for name in ("param", "technique"):
             value = getattr(self, name, "")

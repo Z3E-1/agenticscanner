@@ -63,7 +63,7 @@ def test_restored_schemas_require_handler_inputs(catalog, name, required):
 
 
 def test_executor_only_handlers_are_not_silently_advertised(catalog):
-    excluded = {"sqli_test", "nosqli_test", "cmdi_test", "stored_xss_test", "access_control_test", "crawl_and_extract_params"}
+    excluded = {"sqli_test", "access_control_test", "crawl_and_extract_params"}
     assert excluded.isdisjoint(catalog["ENGINE_TOOL_NAMES"])
     assert "invented_tool" not in catalog["ENGINE_TOOL_NAMES"]
 

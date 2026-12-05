@@ -88,3 +88,39 @@ Every level's report is dominated by **duplicate HEADERS findings** (16–24, sc
 5. **RC6**: Playwright on the host + non-JS fallback.
 
 None of the above is DVWA-specific; DVWA only made the gaps measurable.
+
+## 5. Current remediation status (2026-12-05)
+
+The historical result above remains a valid record of the old failure, not a current
+claim. The engine now:
+
+- deterministically seeds one fresh confirmation for an operator-supplied endpoint and parameter;
+- expands discovered GET/POST forms into method- and body-aware coverage cells;
+- gates early `finish` against remaining high-value cells;
+- routes SQLmap away from semantically stronger LFI/command/SSRF first-line params;
+- masks session material in generated PoC artifacts and all report formats;
+- extracts concrete SQLi impact with a deterministic column-count-aware UNION proof;
+- records per-class coverage and separates passive, active-unconfirmed and proven findings.
+
+The repeatable four-level harness is `scripts/bench_dvwa.py`. It uses DVWA only as a
+supplemental acceptance fixture; all routing and proof behavior remains application-agnostic.
+The local `gpt-oss-20b-heretic-ara-v3-i1` model remains suitable for bounded function-calling
+and report assistance, but it is not sufficient as the sole orchestration or exploit-proof
+authority. The scanner therefore treats its decisions as input to deterministic coverage,
+policy and proof gates rather than as final evidence.
+
+### 5.1 Four-level result
+
+The `reports/dvwa-bench-v9` matrix completed:
+
+| Level | Findings | Confirmed exploit | Confirmed injectable |
+|-------|----------|-------------------|----------------------|
+| low | 16 | 1 SQLi | 1 |
+| medium | 15 | 0 | 0 |
+| high | 15 | 0 | 0 |
+| impossible | 12 | 0 | 0 |
+
+The low proof extracted the MariaDB version and current database through a fresh two-column UNION.
+Medium/high/impossible completed without an injectable false positive. This closes the historical
+“same perimeter-only output at every level” regression for the tested SQLi route while retaining the
+existing limitation: it does not certify every DVWA vulnerability class or broad live-target recall.

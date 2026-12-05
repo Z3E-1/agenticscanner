@@ -29,7 +29,8 @@ def engine(tmp_path=None):
     tree = ast.parse((ROOT / "agenticscanner/agents/_engine.py").read_text(encoding="utf-8"))
     source = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AgenticPentestEngine")
     names = {"_coverage_worklist", "_planner_next_action", "_mark_cov_attempted", "_norm_base",
-             "_companion_value", "_form_fields_for_base", "_build_param_url", "_try_resume", "_save_session"}
+             "_companion_value", "_form_fields_for_base", "_build_param_url", "_coverage_surfaces",
+             "_cell_in_scope", "_try_resume", "_save_session"}
     methods = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name in names]
     cls = ast.ClassDef(name="NativeMethods", bases=[], keywords=[], body=methods, decorator_list=[])
     namespace = {"datetime": datetime, "time": time, "logger": logging.getLogger(__name__)}
@@ -38,11 +39,17 @@ def engine(tmp_path=None):
     value._BENIGN_TARGET_PARAMS = {"submit"}
     value._LFI_PARAM_HINTS = {"file"}
     value._CMDI_PARAM_HINTS = {"cmd"}
+    value._SSRF_PARAM_HINTS = {"url"}
+    value._REDIRECT_PARAM_HINTS = {"next"}
+    value._IDOR_PARAM_HINTS = {"id"}
+    value._SSTI_PARAM_HINTS = {"template"}
+    value._NOSQL_PARAM_HINTS = {"filter"}
     value.target = "https://app.example.test"
     value.kb = SimpleNamespace(urls_discovered=[URL], forms_found=["POST https://app.example.test/update"],
         parameters_found=[URL], technologies=[], open_ports=[], services={}, notes=[], _action_hashes=set(),
         actions_taken=[], failed_actions=[], findings=[])
     value.executor = SimpleNamespace(_auth_cookies={}, _auth_headers={}, _auth_login={},
+                                    _discovered_requests=[],
                                     _last_authenticated=False, execution_policy=None)
     value._scope = ScopeManager()
     value._scope.load_from_args(["app.example.test", "!https://app.example.test/private"])

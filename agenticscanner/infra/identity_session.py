@@ -105,13 +105,14 @@ def planner_attempt_key(engine, key):
     planner = getattr(engine, "_identity_planner", None)
     if planner is None or getattr(engine, "_identity_fingerprint", None) != identity_context(engine.executor)["fingerprint"]:
         planner = sync_identity_planner(engine)
-    method = "POST" if key[2] == "sqli-form" else "GET"
+    method = key[3] if len(key) > 3 else ("POST" if key[2] == "sqli-form" else "GET")
     return (planner.generation, planner.current_identity, method, *key)
 
 
 def filter_identity_candidates(engine, candidates):
     operations = [{"url": args.get("url") or args.get("target"),
-                   "method": "POST" if key[2] == "sqli-form" else "GET"}
+                   "method": str(args.get("method") or
+                                 ("POST" if key[2] == "sqli-form" else "GET")).upper()}
                   for _tool, args, key in candidates]
     planner = sync_identity_planner(engine, operations)
     return [cell for cell, operation in zip(candidates, operations)

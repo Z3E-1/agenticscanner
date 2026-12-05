@@ -169,11 +169,27 @@ class SecretManager:
             text = pattern.sub(replacement, text)
         return text
 
+    @staticmethod
+    def _sensitive_key(key: str) -> bool:
+        normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+        if normalized in {"tokencount", "total_tokens", "totaltokens", "passwordpolicy"}:
+            return False
+        if normalized in {"pass", "loginpass", "userpass"}:
+            return True
+        return bool(re.search(
+            r"password|passwd|pwd|secret|api_key|apikey|authorization|"
+            r"access_key|accesskey|cookie|sessionid|phpsessid|jwt|bearer",
+            normalized,
+            re.I,
+        ))
+
     def mask_dict(self, data: dict) -> dict:
-        """Recursively mask sensitive values in a dictionary."""
+        """Recursively mask sensitive values, including bare values keyed as credentials."""
         masked = {}
         for key, value in data.items():
-            if isinstance(value, str):
+            if self._sensitive_key(str(key)):
+                masked[key] = "[REDACTED]"
+            elif isinstance(value, str):
                 masked[key] = self.mask_text(value)
             elif isinstance(value, dict):
                 masked[key] = self.mask_dict(value)

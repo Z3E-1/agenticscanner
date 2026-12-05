@@ -112,6 +112,36 @@ def test_native_missing_verification_and_out_of_scope_probe_never_use_ssh():
     assert executor.calls == []
 
 
+def test_native_login_preserves_non_identity_application_cookie():
+    client = AuthFixtureClient()
+    executor = native(client)
+    executor._auth_cookies["security"] = "high"
+
+    ok, message = executor._tool_login(client.login_config)
+
+    assert ok, message
+    assert executor._auth_cookies == {
+        "security": "high",
+        "fixture_session": "user",
+    }
+
+
+def test_native_login_preexisting_application_cookie_overrides_server_default():
+    client = AuthFixtureClient()
+    executor = native(client)
+    executor._auth_cookies["security"] = "impossible"
+    original_loader = executor._load_cookie_jar
+    executor._load_cookie_jar = lambda text: {
+        **original_loader(text),
+        "security": "low",
+    }
+
+    ok, message = executor._tool_login(client.login_config)
+
+    assert ok, message
+    assert executor._auth_cookies["security"] == "impossible"
+
+
 def test_cli_rejects_login_without_proof_before_ssh(monkeypatch):
     monkeypatch.setattr(cli, "setup_logging", lambda *args: None)
     monkeypatch.setattr(cli, "_ensure_ssh", lambda **kwargs: pytest.fail("SSH must not start"))
