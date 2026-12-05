@@ -17,6 +17,7 @@ _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 _WORK = {"incomplete", "completed_configured_work"}
 _POINT = {"completed_calls", "findings", "error", "blocked", "skipped", "not_attempted"}
 _STAGES = {"baseline", "point", "fetch", "oast", "login", "extra_request", "param_mining", "stored_xss",
+           "passive_analysis",
            "_sqli", "_nosql", "_xss", "_lfi", "_ssti", "_cmdi", "_code_injection", "_open_redirect",
            "_crlf", "_ssrf_inband", "_ssi", "_ldap_xpath", "_hpp", "_xml_injection", "_mail_header",
            "_xxe", "_host_header", "_cache_poison", "_csrf", "_mass_assign", "_bola", "_oast"}
@@ -173,7 +174,7 @@ def validate_web_coverage_history(value, *, historical=False):
         if past:
             snapshot["historical"] = True
         coverage = snapshot["coverage"]
-        _object(coverage, {"status", "crawl", "active", "stages", "transport", "policy_denials", "authentication"}, {"status", "crawl", "active", "stages"})
+        _object(coverage, {"status", "crawl", "passive", "active", "stages", "transport", "policy_denials", "authentication"}, {"status", "crawl", "active", "stages"})
         _enum(coverage["status"], _WORK)
         crawl = coverage["crawl"]
         _object(crawl, {"status", "errors", "pending_urls", "error_count", "failed_requests"})
@@ -191,13 +192,32 @@ def validate_web_coverage_history(value, *, historical=False):
             _point(point, past)
         _list(coverage["stages"], 100)
         for stage in coverage["stages"]:
-            _object(stage, {"stage", "status", "reason", "error_type"}, {"stage", "status"})
+            _object(stage, {"stage", "status", "reason", "error_type", "error_count"}, {"stage", "status"})
             _enum(stage["stage"], _STAGES)
             _enum(stage["status"], {"error", "blocked", "skipped", "completed_calls"})
             if "reason" in stage:
                 _reason(stage["reason"])
             if "error_type" in stage:
                 _identifier(stage["error_type"])
+            if "error_count" in stage:
+                _integer(stage["error_count"])
+        if "passive" in coverage:
+            passive = coverage["passive"]
+            _object(passive, {
+                "responses_available", "responses_analyzed", "findings",
+                "finding_categories", "errors",
+            }, {
+                "responses_available", "responses_analyzed", "findings",
+                "finding_categories", "errors",
+            })
+            for key in ("responses_available", "responses_analyzed", "findings"):
+                _integer(passive[key])
+            if passive["responses_analyzed"] > passive["responses_available"]:
+                _fail()
+            _list(passive["finding_categories"], 200)
+            for category in passive["finding_categories"]:
+                _identifier(category)
+            _errors(passive["errors"])
         if "transport" in coverage:
             transport = coverage["transport"]
             _object(transport, {"failed_requests", "errors"}, {"failed_requests", "errors"})
@@ -223,6 +243,7 @@ def validate_web_coverage_history(value, *, historical=False):
                 _fail()
         has_failure = (crawl.get("status") == "incomplete" or bool(crawl.get("errors")) or bool(crawl.get("pending_urls"))
                        or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active["points"])
+                       or bool(coverage.get("passive", {}).get("errors"))
                        or bool(coverage["stages"]) or bool(coverage.get("policy_denials"))
                        or bool(coverage.get("transport", {}).get("failed_requests")))
         if has_failure and coverage["status"] != "incomplete":

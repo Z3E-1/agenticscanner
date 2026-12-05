@@ -113,6 +113,28 @@ def test_native_error_shapes_remain_safe_and_do_not_become_completed():
         validate_web_coverage_history([item])
 
 
+def test_passive_analysis_snapshot_roundtrips_and_errors_force_incomplete():
+    item = snapshot()
+    coverage = item["coverage"]
+    coverage["passive"] = {
+        "responses_available": 3,
+        "responses_analyzed": 3,
+        "findings": 2,
+        "finding_categories": ["headers", "subresource_integrity"],
+        "errors": [],
+    }
+    assert validate_web_coverage_history([item]) == [item]
+
+    coverage["status"] = "incomplete"
+    coverage["passive"]["errors"] = [{"error_type": "RuntimeError"}]
+    coverage["stages"] = [{
+        "stage": "passive_analysis",
+        "status": "error",
+        "error_count": 1,
+    }]
+    assert validate_web_coverage_history([item]) == [item]
+
+
 @pytest.mark.parametrize("section", ["snapshots", "points", "errors", "stages"])
 def test_history_bounds_fail_closed(section):
     item = snapshot()

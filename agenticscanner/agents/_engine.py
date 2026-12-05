@@ -823,6 +823,7 @@ class AgenticPentestEngine(ExploitationMixin):
         d = getattr(self, "_supervisor_directive", None)
         if not d or not d.get("tool"):
             return action, action_input
+
         want_tool, want_url = d["tool"], d.get("url", "")
         got_url = str(action_input.get("url") or action_input.get("target") or "")
         base = lambda u: (u or "").split("?")[0].rstrip("/").lower()
@@ -881,6 +882,29 @@ class AgenticPentestEngine(ExploitationMixin):
             self._force_this_action = True          # bypass the duplicate guards for this forced run
             return want_tool, forced
         return action, action_input
+
+    def _seed_target_confirmation(self) -> tuple[str, dict] | None:
+        """Confirm the first meaningful parameter when the operator seeds an exact URL."""
+        if self.iteration != 1 or self._current_phase != ScanPhase.EXPLOITATION:
+            return None
+        target = str(getattr(self, "target", "") or "")
+        try:
+            import urllib.parse as _up
+            parsed = _up.urlsplit(target)
+            pairs = _up.parse_qsl(parsed.query, keep_blank_values=True)
+        except (ValueError, UnicodeError):
+            return None
+        if not pairs:
+            return None
+        ignored = {"submit", "button", "action", "formid", "csrf", "csrf_token", "token"}
+        params = [name for name, _value in pairs if name.lower() not in ignored]
+        if not params:
+            return None
+        param = params[0]
+        candidate = {"url": target, "param": param}
+        if not self._is_confirm_protected("sqlmap_url", candidate):
+            return None
+        return "sqlmap_url", candidate
 
     # ── P0 orchestration guards (ORCH-1/2/3) ──────────────────────────────────
     # The deterministic tools that CONFIRM an injection. They must be allowed to run once per
@@ -4274,6 +4298,14 @@ ITER: {self.iteration}/{self.max_iterations}
 
                 # #5: if the worker keeps ignoring an explicit supervisor tool+url directive,
                 # deterministically override with the supervisor's action (bypasses dup guards).
+                seed_confirmation = self._seed_target_confirmation()
+                if seed_confirmation:
+                    action, action_input = seed_confirmation
+                    self._force_this_action = True
+                    print(
+                        "\n[ORCH-SEED] Operator supplied a parameterized exploitation target — "
+                        f"confirming {action_input['param']} before broad model routing."
+                    )
                 action, action_input = self._enforce_supervisor(action, action_input)
                 action, action_input = self._break_loop(action, action_input)  # #1 anti-loop
 

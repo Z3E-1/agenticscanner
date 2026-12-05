@@ -285,6 +285,24 @@ def test_coverage_worklist_drops_out_of_scope_params():
     assert not any("youtube" in h or "irongeek" in h for h in hosts)
 
 
+def test_parameterized_seed_is_confirmed_on_first_exploitation_iteration():
+    e = _engine(iteration=1)
+    e.target = "http://t/vulnerabilities/sqli/?id=1&Submit=Submit"
+    e._current_phase = "exploitation"
+    tool, args = e._seed_target_confirmation()
+    assert tool == "sqlmap_url"
+    assert args == {"url": e.target, "param": "id"}
+    e._note_tool_outcome("sqlmap_url", True, "not injectable", args)
+    assert e._seed_target_confirmation() is None
+
+
+def test_root_seed_without_query_does_not_bypass_model_routing():
+    e = _engine(iteration=1)
+    e.target = "http://t/"
+    e._current_phase = "exploitation"
+    assert e._seed_target_confirmation() is None
+
+
 # ── ORCH-1 (parse-time belt-and-suspenders) ─────────────────────────────────
 # The dispatch-time guard (_stop_block_message) already protects unconfirmed
 # confirming tools. These tests pin the PARSE-time exemption added to
