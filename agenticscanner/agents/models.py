@@ -95,6 +95,10 @@ class Finding:
             "remediation": self.remediation,
             "pci_dss": self.pci_dss, "iso27001": self.iso27001, "nist": self.nist,
         }
+        for name in ("param", "technique"):
+            value = getattr(self, name, "")
+            if value:
+                d[name] = value
         if self.full_evidence:
             d["full_evidence"] = self.full_evidence.to_dict()
         return d

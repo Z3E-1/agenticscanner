@@ -58,6 +58,21 @@ matrix as one regression fixture and add coverage from a second application layo
 ---
 
 ## Progress log
+- **2026-12-05 — Live DVWA SQLi proof and report hardening.** A fresh, authorized BlackArch/DVWA
+  low-security scan over the exact seeded `id` parameter completed without an emergency report.
+  The model chose `finish`, but the phase-independent seed guard still forced one SQLmap confirmation;
+  the fresh run identified boolean-blind, error-based, time-based-blind and two-column UNION
+  injection in 86 requests. A deterministic two-column UNION then extracted
+  `10.1.26-MariaDB-0+deb9u1` and database `dvwa`, producing a verified, confirmed, exploitable SQLi
+  finding without relying on model-written exploit code. Generated code is withheld from LM logs,
+  session cookies are masked in console/report exports (including SARIF and bounty reports), and
+  valid URL query separators no longer invalidate recon target handling. The Windows Playwright
+  `EPERM/mkdtemp` path now falls back to a scanner-local temporary directory, and authenticated
+  browser crawl no longer waits on `networkidle`.
+  Result: `dvwa-live-sqli-v11` completed with 27 findings (1 critical SQLi, 0 failed actions).
+  Full repository suite: 1689 passed. This remains a DVWA regression result, not a broad product
+  completeness or cross-application claim.
+
 - **2026-12-02 — SAFE-1 shared SSH and registry boundaries (partial).** Engine constructor/run
   scopes now preserve task-local policy. Shared SSH command entry requires a one-use exact
   command/timeout/sudo ticket from an admitted native/BaseTool operation; connection/channel

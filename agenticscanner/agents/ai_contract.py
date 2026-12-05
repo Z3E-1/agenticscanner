@@ -155,6 +155,8 @@ def proof_looks_weak(outcome: str) -> bool:
     low = text.lower()
     if not low.strip():
         return True
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", text):
+        return True
     concrete = bool(
         re.search(r"\d+\.\d+\.\d+", low)
         or re.search(r"\b(?:mysql|mariadb|postgresql|microsoft sql server|oracle|sqlite)\b[^\n]{0,40}\d", low)

@@ -514,6 +514,8 @@ class AgenticPentestEngine(ExploitationMixin):
         text = (text or "").strip()
         if not text:
             return
+        if self._secret_mgr:
+            text = self._secret_mgr.mask_text(text)
         if os.getenv("LM_FULL_OUTPUT", "true").lower() in ("false", "0", "no"):
             preview = text if len(text) <= 400 else text[:400] + f" …[+{len(text) - 400} chars]"
             print(f"\n[{label}]\n{preview}")
@@ -885,7 +887,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
     def _seed_target_confirmation(self) -> tuple[str, dict] | None:
         """Confirm the first meaningful parameter when the operator seeds an exact URL."""
-        if self.iteration != 1 or self._current_phase != ScanPhase.EXPLOITATION:
+        if self.iteration != 1:
             return None
         target = str(getattr(self, "target", "") or "")
         try:
@@ -2010,9 +2012,22 @@ ITER: {self.iteration}/{self.max_iterations}
                     if parameter_line:
                         existing.verified = True
                 else:
-                    evidence = [l.strip() for l in output.split("\n")
-                                if any(kw in l.lower() for kw in ["payload:", "type:", "is vulnerable", "injection point"])
-                                and "might not be" not in l.lower() and "does not appear" not in l.lower()]
+                    evidence_lines = [l.strip() for l in output.split("\n")
+                                      if any(kw in l.lower() for kw in [
+                                          "payload:", "type:", "is vulnerable", "injection point",
+                                          "columns in query", "back-end dbms:", "banner:",
+                                          "current database:", "current user:",
+                                      ])
+                                      and "might not be" not in l.lower()
+                                      and "does not appear" not in l.lower()]
+                    proof_hints = [line for line in evidence_lines
+                                   if "columns in query" in line.lower()
+                                   or "back-end dbms:" in line.lower()
+                                   or "current database:" in line.lower()
+                                   or "current user:" in line.lower()]
+                    evidence = proof_hints + [
+                        line for line in evidence_lines if line not in proof_hints
+                    ]
                     types_str = ", ".join(set(injection_types[:4])) if injection_types else "confirmed"
                     f = Finding(
                         id=f"F{len(self.kb.findings)+1:03d}", severity="critical", category="sqli",
@@ -4650,6 +4665,13 @@ CRITICAL RULES — follow exactly:
             report["ai_executive_summary"] = f"Failed: {e}"
             logger.warning(f"[Report] AI executive summary failed: {e}")
 
+        if self._secret_mgr:
+            try:
+                report = self._secret_mgr.mask_dict(report)
+            except Exception:
+                logger.warning("[Report] Secret masking failed; refusing to export raw report data")
+                report = {}
+
         # M8: Send scan complete notification
         if self._notifier:
             try:
@@ -4707,6 +4729,8 @@ CRITICAL RULES — follow exactly:
                     "duration_seconds": elapsed,
                     "api_coverage": report.get("api_coverage"),
                 }
+                if self._secret_mgr:
+                    scan_result = self._secret_mgr.mask_dict(scan_result)
                 bounty_report = self._bounty_report.generate(scan_result)
                 total = bounty_report.get("total_findings", 0)
                 print(f"[*] Bounty report generated: {total} findings with CVSS scoring")

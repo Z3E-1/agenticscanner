@@ -296,6 +296,17 @@ def test_parameterized_seed_is_confirmed_on_first_exploitation_iteration():
     assert e._seed_target_confirmation() is None
 
 
+def test_parameterized_seed_survives_replanner_reporting_phase():
+    e = _engine(iteration=1)
+    e.target = "http://t/vulnerabilities/sqli/?id=1&Submit=Submit"
+    e._current_phase = "reporting"
+
+    assert e._seed_target_confirmation() == (
+        "sqlmap_url",
+        {"url": e.target, "param": "id"},
+    )
+
+
 def test_root_seed_without_query_does_not_bypass_model_routing():
     e = _engine(iteration=1)
     e.target = "http://t/"

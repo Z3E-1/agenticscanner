@@ -247,6 +247,8 @@ class ToolExecutor:
         """Validate a target string (hostname/IP/URL) for safe shell use."""
         if not target or not isinstance(target, str):
             return None
+        if "://" in target:
+            return self._validate_url(target)
         # Reject shell metacharacters
         if self._SHELL_METACHARS.search(target):
             logger.warning(f"[Security] Shell metachar detected in target: {target[:80]}...")
@@ -2044,11 +2046,17 @@ class ToolExecutor:
         target = self._validate_target(args.get("target") or args.get("url") or args.get("domain") or "")
         if not target:
             return False, "ERROR: Invalid target"
-        host = self._sanitize_shell_arg(target.replace("https://", "").replace("http://", "").split("/")[0])
+        parsed = urlparse(target if "://" in target else f"https://{target}")
+        hostname = parsed.hostname or ""
+        if not hostname:
+            return False, "ERROR: Invalid TLS target"
+        port = parsed.port or (443 if parsed.scheme == "https" else 443)
+        host = self._sanitize_shell_arg(hostname)
         # Use nmap ssl scripts + openssl
         out, err, code = self._ssh(
-            f"nmap --script ssl-enum-ciphers,ssl-cert -p 443 {host} 2>/dev/null || "
-            f"echo '---FALLBACK---' && openssl s_client -connect {host}:443 -brief </dev/null 2>&1 | head -30",
+            f"nmap --script ssl-enum-ciphers,ssl-cert -p {port} {host} 2>/dev/null || "
+            f"echo '---FALLBACK---' && openssl s_client -connect {self._sanitize_shell_arg(f'{hostname}:{port}')} "
+            f"-brief </dev/null 2>&1 | head -30",
             timeout=60)
         result = out or err or ""
         analysis = []

@@ -6,7 +6,10 @@ import asyncio
 from collections import deque
 import json
 import logging
+import os
+from pathlib import Path
 import re
+import tempfile
 from typing import Optional
 from urllib.parse import urlparse, urljoin, urlsplit, urlunsplit
 from agenticscanner.infra.execution_boundary import TransportPermit, await_policy_io
@@ -65,15 +68,38 @@ class ModernWebScanner:
             # HTTP routing does not contain WebRTC/WebTransport/background traffic.
             # A policy session must not launch an unrestricted browser process.
             raise PolicyBlockedError("isolated_browser_runner_required")
+        old_temp = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
         try:
             from playwright.async_api import async_playwright
             self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(
-                headless=self.headless,
-                args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
-            )
+            try:
+                self._browser = await self._playwright.chromium.launch(
+                    headless=self.headless,
+                    args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+                )
+            except Exception as launch_error:
+                if "EPERM" not in str(launch_error) and "mkdtemp" not in str(launch_error):
+                    raise
+                await self._playwright.stop()
+                self._playwright = None
+                self._runtime_tmp = tempfile.TemporaryDirectory(
+                    prefix="agenticscanner-playwright-", dir=Path.cwd()
+                )
+                for name in old_temp:
+                    os.environ[name] = self._runtime_tmp.name
+                self._playwright = await async_playwright().start()
+                self._browser = await self._playwright.chromium.launch(
+                    headless=self.headless,
+                    args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+                )
         except ImportError:
             raise RuntimeError("Playwright not installed. Run: pip install playwright && playwright install chromium")
+        finally:
+            for name, value in old_temp.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
     async def _new_context(self, url: str, **options):
         """Install request controls before any page can load or send credentials."""
@@ -141,7 +167,7 @@ class ModernWebScanner:
             console_logs = []
             page.on("console", lambda message: console_logs.append(message.text))
             try:
-                await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+                await page.goto(url, wait_until="domcontentloaded", timeout=self.timeout)
                 await page.wait_for_timeout(2000)
             except Exception:
                 return False
@@ -170,7 +196,7 @@ class ModernWebScanner:
         page.on("pageerror", lambda err: self.js_errors.append(str(err)))
 
         try:
-            await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+            await page.goto(url, wait_until="domcontentloaded", timeout=self.timeout)
             await page.wait_for_timeout(2000)  # Extra wait for lazy-loaded content
 
             # Extract everything
@@ -240,7 +266,7 @@ class ModernWebScanner:
         try:
             for label, test in tests:
                 try:
-                    await page.goto(test, wait_until="networkidle", timeout=self.timeout)
+                    await page.goto(test, wait_until="domcontentloaded", timeout=self.timeout)
                     await page.wait_for_timeout(400)
                 except Exception:
                     continue
@@ -305,7 +331,7 @@ class ModernWebScanner:
         ctx = await self._new_context(url)
         page = await ctx.new_page()
         try:
-            await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+            await page.goto(url, wait_until="domcontentloaded", timeout=self.timeout)
             await page.wait_for_timeout(500)
             res = await page.evaluate(_JS)
         except Exception:
@@ -340,7 +366,7 @@ class ModernWebScanner:
             visited.add(url)
 
             try:
-                await page.goto(url, wait_until="networkidle", timeout=self.timeout)
+                await page.goto(url, wait_until="domcontentloaded", timeout=self.timeout)
                 await page.wait_for_timeout(1500)
 
                 content = await page.content()
@@ -557,6 +583,10 @@ class ModernWebScanner:
         finally:
             if playwright:
                 await playwright.stop()
+            runtime_tmp = getattr(self, "_runtime_tmp", None)
+            if runtime_tmp is not None:
+                runtime_tmp.cleanup()
+                self._runtime_tmp = None
 
 
 class AuthTester:

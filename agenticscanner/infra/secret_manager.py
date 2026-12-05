@@ -83,6 +83,16 @@ class SecretManager:
             r'((?:mongodb|mysql|postgres|redis|amqp)://[^:]+:)[^@]+(@)',
             re.IGNORECASE
         ), r'\1[REDACTED]\2'),
+        # Session cookies are frequently embedded in generated Python dicts or raw headers.
+        (re.compile(
+            r'(["\']?(?:PHPSESSID|JSESSIONID|ASP\.NET_SessionId|'
+            r'connect\.sid|sessionid|session_id|laravel_session|ci_session)["\']?\s*[:=]\s*["\']?)([^"\'\s;,}]+)',
+            re.IGNORECASE
+        ), r'\1[SESSION_REDACTED]'),
+        (re.compile(
+            r'((?:Set-Cookie|Cookie)\s*:\s*[^;\r\n=]+\s*=\s*)[^;\r\n]+',
+            re.IGNORECASE
+        ), r'\1[SESSION_REDACTED]'),
     ]
 
     def __init__(self, passphrase: str = ""):
