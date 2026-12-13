@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "current": [
+    {
+      "schema_version": 3,
+      "spec_sha256": "310e7ce4597a14a2a736e87401d876c9c62911fb81c2cbef70a73109d914a2a2",
+      "request_applicability": {
+        "evidence_kind": "request_requirement_presence",
+        "assessments": [
+          {
+            "runtime_id": "9882e7dd66ecfba98b5b78662e945d9bdb26f777db61afb68726d6ddd18f5840",
+            "operation_id": null,
+            "method": "GET",
+            "matched": false,
+            "reason": "runtime_path_not_declared",
+            "status": "unmatched",
+            "checked": 0,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": [
+              "operation_unmatched"
+            ]
+          },
+          {
+            "runtime_id": "f8a125b87266b6b961ead29eff31e4c82abae12e20d538fe1ac31ae2e7b9ce3d",
+            "operation_id": null,
+            "method": "POST",
+            "matched": false,
+            "reason": "method_not_declared",
+            "status": "unmatched",
+            "checked": 0,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": [
+              "operation_unmatched"
+            ]
+          },
+          {
+            "runtime_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+            "operation_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+            "method": "GET",
+            "matched": true,
+            "reason": "declared_operation",
+            "status": "requirements_met",
+            "checked": 0,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": []
+          },
+          {
+            "runtime_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+            "operation_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+            "method": "GET",
+            "matched": true,
+            "reason": "declared_operation",
+            "status": "requirements_met",
+            "checked": 0,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": []
+          },
+          {
+            "runtime_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+            "operation_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+            "method": "GET",
+            "matched": true,
+            "reason": "declared_operation",
+            "status": "requirements_met",
+            "checked": 0,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": []
+          },
+          {
+            "runtime_id": "4049e2a5a4f8ee17c4d04d374ca7eccc607480a51824ac104a5706d33596ded3",
+            "operation_id": "de6b736df0386393aed2e4f45b921c7751a7bff56c545636bbd45add8c2cfe45",
+            "method": "GET",
+            "matched": true,
+            "reason": "declared_operation",
+            "status": "requirements_met",
+            "checked": 1,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": []
+          },
+          {
+            "runtime_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+            "operation_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+            "method": "PATCH",
+            "matched": true,
+            "reason": "declared_operation",
+            "status": "requirements_met",
+            "checked": 2,
+            "missing": 0,
+            "unknown": 0,
+            "reasons": []
+          }
+        ],
+        "status_counts": {
+          "requirements_met": 5,
+          "requirements_missing": 0,
+          "unknown": 0,
+          "unmatched": 2
+        }
+      },
+      "evidence_kind": "local_api_spec_fixture_execution",
+      "lab_verified": false,
+      "operations": [
+        {
+          "operation_id": "94223e8b014de434282e8e4b0aaa996249f5eab78eac2584eedd530c8d23b26d",
+          "method": "PATCH",
+          "discovered": false,
+          "attempted": false
+        },
+        {
+          "operation_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+          "method": "PATCH",
+          "discovered": true,
+          "attempted": true
+        },
+        {
+          "operation_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+          "method": "GET",
+          "discovered": true,
+          "attempted": true
+        },
+        {
+          "operation_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+          "method": "GET",
+          "discovered": true,
+          "attempted": true
+        },
+        {
+          "operation_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+          "method": "GET",
+          "discovered": true,
+          "attempted": true
+        },
+        {
+          "operation_id": "de6b736df0386393aed2e4f45b921c7751a7bff56c545636bbd45add8c2cfe45",
+          "method": "GET",
+          "discovered": true,
+          "attempted": true
+        }
+      ],
+      "observations": [
+        {
+          "runtime_id": "9882e7dd66ecfba98b5b78662e945d9bdb26f777db61afb68726d6ddd18f5840",
+          "operation_id": null,
+          "method": "GET",
+          "matched": false,
+          "reason": "runtime_path_not_declared",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 200,
+          "status": "allowed",
+          "observation_reason": "http_success"
+        },
+        {
+          "runtime_id": "f8a125b87266b6b961ead29eff31e4c82abae12e20d538fe1ac31ae2e7b9ce3d",
+          "operation_id": null,
+          "method": "POST",
+          "matched": false,
+          "reason": "method_not_declared",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 405,
+          "status": "method_not_allowed",
+          "observation_reason": "http_method_not_allowed"
+        },
+        {
+          "runtime_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+          "operation_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 403,
+          "status": "denied",
+          "observation_reason": "explicit_http_denial"
+        },
+        {
+          "runtime_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+          "operation_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 404,
+          "status": "not_found",
+          "observation_reason": "http_not_found"
+        },
+        {
+          "runtime_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+          "operation_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 200,
+          "status": "allowed",
+          "observation_reason": "http_success"
+        },
+        {
+          "runtime_id": "4049e2a5a4f8ee17c4d04d374ca7eccc607480a51824ac104a5706d33596ded3",
+          "operation_id": "de6b736df0386393aed2e4f45b921c7751a7bff56c545636bbd45add8c2cfe45",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 200,
+          "status": "allowed",
+          "observation_reason": "http_success"
+        },
+        {
+          "runtime_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+          "operation_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+          "method": "PATCH",
+          "matched": true,
+          "reason": "declared_operation",
+          "identity": "user",
+          "identity_verified": true,
+          "source": "caller",
+          "status_code": 200,
+          "status": "allowed",
+          "observation_reason": "http_success"
+        }
+      ],
+      "discoveries": [
+        {
+          "runtime_id": "4049e2a5a4f8ee17c4d04d374ca7eccc607480a51824ac104a5706d33596ded3",
+          "operation_id": "de6b736df0386393aed2e4f45b921c7751a7bff56c545636bbd45add8c2cfe45",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation"
+        },
+        {
+          "runtime_id": "9882e7dd66ecfba98b5b78662e945d9bdb26f777db61afb68726d6ddd18f5840",
+          "operation_id": null,
+          "method": "GET",
+          "matched": false,
+          "reason": "runtime_path_not_declared"
+        },
+        {
+          "runtime_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+          "operation_id": "af8834549df1acd7222e618a119f5542186812b643f0c2108c208cbb15c76787",
+          "method": "PATCH",
+          "matched": true,
+          "reason": "declared_operation"
+        },
+        {
+          "runtime_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+          "operation_id": "b8f20904be7826f2b8f49752b0d79a4f9d34fb1f7c53d6ac8652fee9ffdac66b",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation"
+        },
+        {
+          "runtime_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+          "operation_id": "c4c4198b9f4e1ec8feb14d5c0c6a935957a520daefa0b37a6db7bb1d05cbd6d8",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation"
+        },
+        {
+          "runtime_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+          "operation_id": "c833983355ffe2fde60528eb8f5f617a8b76c93c5788f8f1e86d4ff8f5cf1f2b",
+          "method": "GET",
+          "matched": true,
+          "reason": "declared_operation"
+        },
+        {
+          "runtime_id": "f8a125b87266b6b961ead29eff31e4c82abae12e20d538fe1ac31ae2e7b9ce3d",
+          "operation_id": null,
+          "method": "POST",
+          "matched": false,
+          "reason": "method_not_declared"
+        }
+      ],
+      "summary": {
+        "declared": 6,
+        "discovered": 5,
+        "attempted": 5,
+        "declared_not_discovered": 1,
+        "declared_untested": 1,
+        "observed": 7,
+        "errors": 0,
+        "unmatched_runtime": 2,
+        "status_counts": {
+          "allowed": 4,
+          "denied": 1,
+          "not_found": 1,
+          "method_not_allowed": 1,
+          "error": 0,
+          "unverified": 0
+        }
+      },
+      "profile": "in-memory-python",
+      "platform_execution_verified": false,
+      "native_json_login_verified": false,
+      "request_count": 9,
+      "regression_passed": true
+    }
+  ],
+  "historical": []
+}

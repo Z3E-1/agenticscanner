@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlsplit
 
 from agenticscanner.infra.auth_verification import validate_login_verification
-from agenticscanner.infra.execution_policy import target_matches
+from agenticscanner.infra.scope import target_matches
 from agenticscanner.infra.identity_planner import EngineIdentityPlanner
 
 
@@ -39,10 +39,7 @@ def identity_context(executor, target=None):
 
 
 def _allowed(engine, url):
-    policy = getattr(engine.executor, "execution_policy", None)
-    if policy is not None:
-        return (any(target_matches(url, target) for target in policy.targets)
-                and not any(target_matches(url, excluded) for excluded in policy.excludes))
+    # Policy system removed - use scope for in-scope check
     scope = getattr(engine, "_scope", None)
     if scope is not None:
         return bool(scope.is_in_scope(url))

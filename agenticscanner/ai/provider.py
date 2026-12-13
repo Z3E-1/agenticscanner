@@ -419,16 +419,10 @@ class AIProvider:
                         add_kw = getattr(response, "additional_kwargs", {})
                         reasoning = add_kw.get("reasoning_content", "")
                     if reasoning and reasoning.strip():
-                        # Try to find ACTION/ACTION_INPUT markers in reasoning first
-                        action_m = re.search(r'ACTION:\s*(\S+)', reasoning)
-                        if action_m:
-                            # Reasoning contains structured output — use it directly
-                            result = reasoning.strip()
-                            logger.info(f"[AI] {pname}: extracted structured response from reasoning_content ({len(result)} chars)")
-                        else:
-                            # Reasoning is just chain-of-thought — synthesize action from intent
-                            result = self._synthesize_action_from_reasoning(reasoning.strip())
-                            logger.info(f"[AI] {pname}: synthesized action from reasoning_content ({len(result)} chars)")
+                        # Reasoning channel may contain the actual code (reasoning models often emit code here).
+                        # Use it directly first; _extract_code will validate it as Python.
+                        result = reasoning.strip()
+                        logger.info(f"[AI] {pname}: used reasoning_content as response ({len(result)} chars)")
 
                 logger.info(f"[AI] {pname} OK ({len(result)} chars)")
 

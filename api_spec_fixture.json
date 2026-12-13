@@ -1,0 +1,245 @@
+{
+  "info": {
+    "title": "Independent JSON API acceptance fixture",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/profile": {
+      "get": {
+        "operationId": "getProfile",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchProfile",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileUpdate"
+              },
+              "example": {
+                "display_name": "fixture-sensitive-example"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin": {
+      "get": {
+        "operationId": "getAdmin",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Admin"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator role required"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchAdmin",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Admin"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator role required"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUpdate"
+              },
+              "example": {
+                "notice": "fixture-sensitive-example"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orders/{id}": {
+      "get": {
+        "operationId": "getOrder",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "example": 1
+          }
+        }
+      ]
+    },
+    "/api/missing": {
+      "get": {
+        "operationId": "getMissing",
+        "responses": {
+          "200": {
+            "description": "Fixture operation response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "FixtureBearer": []
+    }
+  ],
+  "openapi": "3.0.3",
+  "servers": [
+    {
+      "url": "https://api-auth-fixture.invalid"
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Profile": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "marker": {
+            "type": "string"
+          }
+        }
+      },
+      "ProfileUpdate": {
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "example": "fixture-sensitive-example"
+          }
+        }
+      },
+      "Admin": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminUpdate": {
+        "type": "object",
+        "required": [
+          "notice"
+        ],
+        "properties": {
+          "notice": {
+            "type": "string",
+            "example": "fixture-sensitive-example"
+          }
+        }
+      },
+      "Order": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "owner_role": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "FixtureBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

@@ -93,7 +93,7 @@ TOOLS:
 RECON: nmap_scan{"target":"host","args":"-sV -sC -T4","ipv6":false} | whatweb{"target":"URL"} | curl_get{"url":"URL"} | curl_post{"url":"URL","data":"a=1"} | wafw00f{"target":"URL"} | ssl_test{"target":"URL"} | dns_recon{"target":"domain"} | cloud_enum{"target":"URL"} | js_analyze{"url":"URL"} | shodan_search{"target":"IP"} | wayback_urls{"target":"domain"} | theharvester{"target":"domain"}
 DISCOVERY: gobuster_dir{"target":"URL","wordlist":"/usr/share/wordlists/dirb/common.txt","extensions":"php,html,txt,bak"} | dirsearch{"target":"URL","extensions":"php,html"} | nikto_scan{"target":"URL"} | nuclei_scan{"target":"URL","severity":"critical,high,medium"} | recon_async{"target":"URL"} (run nikto+nuclei in the BACKGROUND — non-blocking, results auto-collected) | subfinder{"target":"domain"} | fetch_page{"url":"URL"} | login{"url":"LOGIN_URL","username":"test","password":"test","verify_url":"PROTECTED_URL","success_marker":"KNOWN_IDENTITY_SIGNAL","role":"user"} | http_methods_test{"url":"URL"} | graphql_test{"url":"URL"} | api_spec{"url":"URL"} | grpc_test{"target":"host","port":"50051"} | http2_check{"url":"URL"} | subdomain_takeover_test{"target":"domain"} | clickjacking_test{"url":"URL"} | browser_scan{"url":"URL"} | browser_crawl{"url":"URL","max_pages":20}
 EXPLOIT: web_audit{"url":"URL"} (** BEST FIRST STEP: native Burp-class scan — crawls + CONFIRMS SQLi/XSS/LFI/SSTI/cmdi with real proof in one call, no payload crafting needed **) | sqli_probe{"url":"URL?param=val"} (FAST ~2s SQLi triage — run BEFORE sqlmap) | sqlmap_url{"url":"URL?param=val"} | sqlmap_forms{"target":"URL"} | sqlmap_post{"url":"URL","data":"a=1"} | sqlmap_dump{"url":"URL?p=v"} | xss_test{"url":"URL","param":"p","payload":"<script>alert(1)</script>"} | lfi_test{"url":"URL","param":"p"} | ssrf_test{"url":"URL","param":"url"} | ssti_test{"url":"URL","param":"p"} | commix_test{"url":"URL"} | dalfox_xss{"url":"URL"} | csrf_test{"url":"URL"} | cors_test{"url":"URL"} | open_redirect_test{"url":"URL","param":"url"} | idor_test{"url":"URL","param":"id"} | jwt_test{"url":"URL","token":"eyJ..."} | xxe_test{"url":"URL"} | file_upload_test{"url":"URL","field":"file"} | crlf_test{"url":"URL","param":"p"} | host_header_test{"url":"URL"} | smuggling_test{"url":"URL"} | deserialization_test{"url":"URL"} | websocket_test{"url":"URL"} | race_condition_test{"url":"URL","count":10} | cache_poison_test{"url":"URL"} | rate_limit_test{"url":"URL"} | hydra_brute{"target":"host","service":"http-post-form"}
-API: api_discover{"url":"URL"} (find OpenAPI/Swagger spec) | api_bola{"url":"URL","param":"id","valid_id":"1"} (BOLA/IDOR) | api_bfla{"url":"URL"} (broken function level auth) | api_ratelimit{"url":"URL","method":"POST"} (rate limit bypass) | api_mass_assign{"url":"URL","method":"PUT"} (mass assignment) | api_full_scan{"url":"URL"} (full API security scan)
+API: api_discover{"url":"URL"} (find OpenAPI/Swagger spec) | api_bola{"url":"URL","param":"id","valid_id":"1"} (BOLA/IDOR) | api_bfla{"url":"URL"} (broken function level auth) | api_ratelimit{"url":"URL","method":"POST"} (rate limit bypass) | api_mass_assign{"url":"URL","method":"PUT"} (mass assignment) | api_full_scan{"url":"URL"} (full API security scan) | api_audit{"url":"URL","max_endpoints":100,"max_requests_per_endpoint":20,"timeout":10} (comprehensive API audit: discover spec, enumerate endpoints, test BOLA/BFLA/mass assignment/rate limits/HPP/injection)
 AUTH: auth_jwt_none{"token":"eyJ..."} (JWT none alg bypass) | auth_jwt_alg{"token":"eyJ...","url":"URL"} (HS256→RS256 confusion) | auth_oauth_state{"url":"URL","client_id":"id","redirect_uri":"URI"} (OAuth CSRF) | auth_pwd_reset{"url":"URL","email":"test@test.com"} (host header poisoning) | auth_2fa_bypass{"url":"URL","session_cookie":"val"} | auth_session_fix{"url":"URL"}
 POST: sqlmap_dump{"url":"URL?p=v"} | ssh_command{"command":"cmd"} | login_and_scan{"url":"URL","username":"u","password":"p"} | set_auth{"cookies":"k=v","headers":"Auth: Bearer x"} | solve_captcha{"url":"URL"} (detect+solve reCAPTCHA/hCaptcha/Turnstile/Cloudflare to reach a gated app) | privesc_enum{"host":"IP","user":"u","password":"p"} (post-foothold Linux privesc sweep: sudo/SUID/caps/cron/kernel RED flags) | execute_exploit_chain{"url":"URL","category":"sqli"} (deepen a CONFIRMED vuln: sqli->dump->extract creds->login — call it yourself after you confirm sqli/lfi/ssrf/idor)
 META: add_finding{"severity":"critical|high|medium|low|info","category":"sqli|xss|lfi|csrf|cors|ssl|rce|idor|jwt|xxe|headers|info","title":"..","description":"..","url":"URL"} | add_note{"note":".."} | finish{"summary":".."}
@@ -101,7 +101,7 @@ PARALLEL: multi_tool (run up to 5 tools in parallel)
   ACTION: multi_tool
   ACTION_INPUT: {"tools":[{"tool":"curl_get","args":{"url":"URL1"}},{"tool":"curl_get","args":{"url":"URL2"}}]}
 RESEARCH: searchsploit{"query":"tech version"} | security_headers{"url":"URL"}
-NETWORK: net_discover{"target":"192.168.1.0/24"} (ping/ARP host discovery over a CIDR — Nessus-style internal sweep, RFC1918 only by default) | smb_enum{"target":"IP","mode":"full|shares|users"} | snmp_enum{"target":"IP","community":"public"} | ldap_enum{"target":"IP","base_dn":"DC=domain,DC=com"} | ad_enum{"target":"IP","domain":"domain.com"}
+NETWORK: net_discover{"target":"192.168.1.0/24"} (ping/ARP host discovery over a CIDR — Nessus-style internal sweep, RFC1918 only by default) | smb_enum{"target":"IP","mode":"full|shares|users"} | snmp_enum{"target":"IP","community":"public"} | ldap_enum{"target":"IP","base_dn":"DC=domain,DC=com"} | ad_enum{"target":"IP","domain":"domain.com"} | crackmapexec{"target":"IP","mode":"smb_enum|smb_spray|smb_pth|ldap_enum|winrm_exec|mssql_enum","username":"u","password":"p","hash":"ntlm_hash","domain":"dom","command":"whoami","exec_method":"smbexec"} | kerberoast{"domain":"corp.local","mode":"get_spns|asrep_roast","username":"user","password":"p","hash":"hash","dc_ip":"1.2.3.4","users_file":"/path/to/users.txt"} | dcsync{"domain":"corp.local","username":"user","password":"p","hash":"hash","dc_ip":"1.2.3.4","mode":"dcsync|dump_local","target":"192.168.1.10"} | bloodhound{"mode":"collect|ingest","domain":"corp.local","username":"u","password":"p","dc_ip":"1.2.3.4","collection_method":"All","data_dir":"/tmp/bh","neo4j_uri":"bolt://localhost:7687"} | pivot{"mode":"chisel_server|chisel_client|ligolo_agent|sshuttle|ssh_dynamic_forward","port":8000,"server":"attacker.com","remote_port":8000,"local_port":1080,"connect_url":"https://attacker:8443","target_network":"10.0.0.0/8","ssh_user":"user","ssh_host":"pivot","ssh_port":22,"ssh_key":"/path/key"} | ntlm_relay{"mode":"responder|ntlmrelayx","interface":"eth0","target":"192.168.1.10","relay_type":"smb","username":"u","password":"p","domain":"dom","command":"whoami"} | certipy{"mode":"find|req|auth|shadow_auto","target":"192.168.1.10","ca":"CA","template":"User","username":"u","password":"p","hash":"hash","domain":"dom","dc_ip":"1.2.3.4","upn":"user@dom","dns":"host.dom","pfx":"cert.pfx","account":"computer$"}
 PROXY: zap_scan{"target":"URL"} | zap_spider{"target":"URL"} | zap_alerts{"target":"URL"} | burp_scan{"target":"URL"}
 BROWSER: browser_scan{"url":"URL"} (full SPA scan with JS render, API interception, JWT detection) | browser_crawl{"url":"URL","max_pages":20} (crawl SPA to find all routes) | browser_xss{"url":"URL","param":"q"} (DOM XSS test with canary in browser console)
 """
@@ -278,6 +278,13 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("api_ratelimit", "Test API rate limit bypass", {"url": _url, "method": _s}),
         ("api_mass_assign", "Test mass assignment", {"url": _url, "method": _s}),
         ("api_full_scan", "Full API security scan", {"url": _url}),
+        ("api_audit", "Comprehensive API audit: discover spec, enumerate endpoints, test BOLA/BFLA/mass assignment/rate limits/HPP/injection", {
+            "url": _url,
+            "max_endpoints": {**_si, "description": "Maximum endpoints to test (default 100)"},
+            "max_requests_per_endpoint": {**_si, "description": "Maximum requests per endpoint (default 20)"},
+            "timeout": {**_si, "description": "Request timeout in seconds (default 10)"},
+            "include_injection_tests": {**_s, "description": "Include SQLi/NoSQLi/command injection tests (default true)"},
+        }),
         # AUTH ATTACKS
         ("auth_jwt_none", "JWT none algorithm bypass", {"token": _s}),
         ("auth_jwt_alg", "JWT algorithm confusion attack", {"token": _s, "url": _url}),
@@ -301,6 +308,96 @@ def _build_fc_tool_schemas() -> list[dict]:
         ("privesc_enum", "Post-foothold Linux privesc enumeration on a host via creds",
          {"host": {**_s, "description": "target host/IP"}, "user": _s,
           "password": {**_s, "description": "password (or omit if Kali has a key)"}}),
+        # NETWORK POST-EXPLOITATION TOOLS
+        ("crackmapexec", "CrackMapExec for SMB/WinRM/LDAP/MSSQL enumeration, credential validation, pass-the-hash, and command execution", {
+            "target": {**_s, "description": "Target IP/hostname"},
+            "mode": {**_s, "description": "smb_enum|smb_spray|smb_pth|ldap_enum|winrm_exec|mssql_enum"},
+            "username": {**_s, "description": "Username for auth"},
+            "password": {**_s, "description": "Password for auth"},
+            "hash": {**_s, "description": "NTLM hash for pass-the-hash"},
+            "domain": {**_s, "description": "Domain name"},
+            "command": {**_s, "description": "Command to execute (for winrm_exec, smb_pth)"},
+            "exec_method": {**_s, "description": "Execution method for smb_pth (smbexec, wmiexec, etc.)"},
+        }),
+        ("kerberoast", "Kerberoasting (SPN scanning) and AS-REP roasting for AD credential access", {
+            "domain": {**_s, "description": "Target domain (e.g., corp.local)"},
+            "mode": {**_s, "description": "get_spns|asrep_roast"},
+            "username": {**_s, "description": "Username for get_spns"},
+            "password": {**_s, "description": "Password for auth"},
+            "hash": {**_s, "description": "NTLM hash for auth"},
+            "dc_ip": {**_s, "description": "Domain controller IP"},
+            "users_file": {**_s, "description": "Path to users file for asrep_roast"},
+            "output_file": {**_s, "description": "Output file for hashes"},
+        }),
+        ("dcsync", "DCSync and secretsdump.py for AD credential dumping", {
+            "domain": {**_s, "description": "Target domain"},
+            "username": {**_s, "description": "Username with DCSync rights"},
+            "password": {**_s, "description": "Password for auth"},
+            "hash": {**_s, "description": "NTLM hash for auth"},
+            "dc_ip": {**_s, "description": "Domain controller IP"},
+            "mode": {**_s, "description": "dcsync|dump_local"},
+            "target": {**_s, "description": "Target host for dump_local"},
+            "just_dc": {**_s, "description": "Only dump DC (default true)"},
+            "output_file": {**_s, "description": "Output file for credentials"},
+        }),
+        ("bloodhound", "BloodHound / SharpHound data collection and ingestion for AD attack path analysis", {
+            "mode": {**_s, "description": "collect|ingest"},
+            "domain": {**_s, "description": "Target domain"},
+            "username": {**_s, "description": "Username for auth"},
+            "password": {**_s, "description": "Password for auth"},
+            "dc_ip": {**_s, "description": "Domain controller IP"},
+            "collection_method": {**_s, "description": "Collection method (All, Default, etc.)"},
+            "data_dir": {**_s, "description": "Data directory for ingest"},
+            "neo4j_uri": {**_s, "description": "Neo4j URI for ingest"},
+            "neo4j_user": {**_s, "description": "Neo4j username"},
+            "neo4j_pass": {**_s, "description": "Neo4j password"},
+        }),
+        ("pivot", "Network pivot/proxy: Chisel, Ligolo-ng, SSHuttle, SSH dynamic forwarding", {
+            "mode": {**_s, "description": "chisel_server|chisel_client|ligolo_agent|sshuttle|ssh_dynamic_forward"},
+            "port": {**_si, "description": "Port for chisel_server"},
+            "server": {**_s, "description": "Chisel server address"},
+            "remote_port": {**_si, "description": "Remote port for chisel_client"},
+            "local_port": {**_si, "description": "Local SOCKS port"},
+            "reverse": {**_s, "description": "Use reverse connection"},
+            "key": {**_s, "description": "Chisel encryption key"},
+            "connect_url": {**_s, "description": "Ligolo-ng connect URL"},
+            "tun_name": {**_s, "description": "TUN interface name"},
+            "target_network": {**_s, "description": "Target network for sshuttle (CIDR)"},
+            "ssh_user": {**_s, "description": "SSH username"},
+            "ssh_host": {**_s, "description": "SSH host"},
+            "ssh_port": {**_si, "description": "SSH port"},
+            "ssh_key": {**_s, "description": "SSH private key path"},
+        }),
+        ("ntlm_relay", "NTLM Relay via Responder + ntlmrelayx for credential relay and code execution", {
+            "mode": {**_s, "description": "responder|ntlmrelayx"},
+            "interface": {**_s, "description": "Network interface for Responder"},
+            "analyze_mode": {**_s, "description": "Responder analyze mode (no poisoning)"},
+            "target": {**_s, "description": "Target for ntlmrelayx"},
+            "relay_type": {**_s, "description": "Relay type (smb, http, etc.)"},
+            "username": {**_s, "description": "Username for relay auth"},
+            "password": {**_s, "description": "Password for relay auth"},
+            "domain": {**_s, "description": "Domain for relay auth"},
+            "command": {**_s, "description": "Command to execute on relayed session"},
+            "dump_laps": {**_s, "description": "Dump LAPS passwords"},
+            "dump_gmsa": {**_s, "description": "Dump gMSA passwords"},
+        }),
+        ("certipy", "Certipy for ADCS vulnerability scanning and exploitation (ESC1-8, shadow credentials)", {
+            "mode": {**_s, "description": "find|req|auth|shadow_auto"},
+            "target": {**_s, "description": "Target ADCS server"},
+            "ca": {**_s, "description": "CA name for req"},
+            "template": {**_s, "description": "Certificate template for req"},
+            "username": {**_s, "description": "Username for auth"},
+            "password": {**_s, "description": "Password for auth"},
+            "hash": {**_s, "description": "NTLM hash for auth"},
+            "domain": {**_s, "description": "Domain name"},
+            "dc_ip": {**_si, "description": "Domain controller IP"},
+            "vulnerable_only": {**_s, "description": "Only show vulnerable (find mode)"},
+            "json_output": {**_s, "description": "Output JSON (find mode)"},
+            "upn": {**_s, "description": "UPN for req (ESC1)"},
+            "dns": {**_s, "description": "DNS name for req (ESC1)"},
+            "pfx": {**_s, "description": "PFX file for auth (ESC8)"},
+            "account": {**_s, "description": "Account for shadow_auto (ESC8)"},
+        }),
     ]
     result = []
     for name, desc, props in tools:

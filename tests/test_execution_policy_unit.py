@@ -84,16 +84,17 @@ def test_time_budget_and_denied_calls_do_not_consume_call_budget():
 
 
 def test_test_window_blocks_admission_and_existing_operations_at_boundaries():
-    wall = [99.0]
+    # Effective window with 1s buffer: [window_start - 1, window_end - 1) = [99, 109)
+    wall = [98.0]
     gate = policy(window_start=100, window_end=110, wall_clock=lambda: wall[0])
-    assert gate.admit("curl_get", ARGS).reason == "outside_test_window"
+    assert gate.admit("curl_get", ARGS).reason.startswith("outside_test_window")
     assert gate.admit_request(ARGS["url"], "GET").admitted_requests == 0
-    wall[0] = 100
+    wall[0] = 100.0
     assert gate.admit("curl_get", ARGS).admitted_calls == 1
     assert gate.admit_request(ARGS["url"], "GET").admitted_requests == 1
-    wall[0] = 110
-    assert gate.continuation_error() == "outside_test_window"
-    assert gate.admit("curl_get", ARGS).reason == "outside_test_window"
+    wall[0] = 110.0
+    assert gate.continuation_error().startswith("outside_test_window")
+    assert gate.admit("curl_get", ARGS).reason.startswith("outside_test_window")
     wall[0] = float("nan")
     assert gate.continuation_error() == "invalid_wall_clock"
 
@@ -108,15 +109,16 @@ def test_invalid_test_window_is_rejected(start, end):
 
 
 def test_test_window_survives_checkpoint_and_downtime():
+    # Effective window with 1s buffer: [99, 109)
     wall = [105.0]
     gate = policy(window_start=100, window_end=110, wall_clock=lambda: wall[0])
     state = gate.export_state(wall_clock=lambda: wall[0])
     assert state["schema_version"] == 2
-    wall[0] = 109.0
+    wall[0] = 108.0
     restored = ExecutionPolicy.from_state(state, wall_clock=lambda: wall[0])
     assert restored.admit("curl_get", ARGS).allowed
     wall[0] = 110.0
-    assert restored.admit("curl_get", ARGS).reason == "outside_test_window"
+    assert restored.admit("curl_get", ARGS).reason.startswith("outside_test_window")
     state["window_start"] = None
     state["window_end"] = None
     with pytest.raises(ValueError):

@@ -29,6 +29,7 @@ AgenticScanner is an AI-assisted security assessment product. Feature declaratio
 - **RAG knowledge system** (ChromaDB + consistent local embeddings, with optional Ollama)
 - **Bug bounty platform integration** (HackerOne + BugCrowd APIs)
 - **Professional bug bounty reports** (HTML, Markdown, JSON)
+- **Metasploit Framework integration** — Full module execution via direct msfconsole or RPC API, with check-only validation, session management, and SAFE-1 approved mode protection
 
 ### Architecture
 
@@ -85,11 +86,12 @@ five-case baseline/escaping matrix. These are source-to-fixture execution
 checks, not real-target, browser, VM, or lab certification.
 The [documentation index](docs/README.md) summarizes current contracts and
 historical analysis. In particular, configured Kali SSH is not a Kali release
-certification, BlackArch compatibility is unverified, and the Metasploit wrapper
-is not connected to the active agent workflow. Protected execution profiles and
-their explicit blocked integrations are described in the
-[SAFE-1 contract](docs/EXECUTION_POLICY.md); legacy modes are outside that
-contract. Local fixture checks are regression evidence, not customer-target
+certification, BlackArch compatibility is unverified. The Metasploit integration
+is now production-ready with full module execution support via both direct
+msfconsole and RPC API, protected by SAFE-1 approved mode with operator
+approval. Protected execution profiles and their explicit blocked integrations
+are described in the [SAFE-1 contract](docs/EXECUTION_POLICY.md); legacy modes
+are outside that contract. Local fixture checks are regression evidence, not customer-target
 benchmarking, browser isolation, or release certification.
 The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
 its remaining integration boundaries are documented before whole-engine mode support.

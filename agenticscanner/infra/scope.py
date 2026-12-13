@@ -12,16 +12,84 @@ import asyncio
 import ipaddress
 import json
 import logging
+import posixpath
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
-
-from agenticscanner.infra.execution_policy import target_matches
+from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger(__name__)
+
+
+def _scope_path(path: str) -> str:
+    for _ in range(5):
+        decoded = unquote(path)
+        if decoded == path:
+            return posixpath.normpath(path.replace("\\", "/"))
+        path = decoded
+    raise ValueError("Ambiguous encoded scope path")
+
+
+def _address(value: str) -> tuple[str, str, int | None, str]:
+    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+        raise ValueError("Invalid target")
+    try:
+        return "", str(ipaddress.ip_address(value)), None, ""
+    except ValueError:
+        pass
+    parsed = urlsplit(value if "://" in value else "//" + value)
+    if parsed.scheme and parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError("Unsupported target scheme")
+    if parsed.username is not None or parsed.password is not None or not parsed.hostname:
+        raise ValueError("Invalid target authority")
+    host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    if not host or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789.-:" for char in host):
+        raise ValueError("Invalid target hostname")
+    port = parsed.port
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Invalid target port")
+    return parsed.scheme.lower(), host, port, parsed.path
+
+
+def target_matches(target: str, rule: str) -> bool:
+    """Match exact hosts, label-boundary wildcards, CIDRs or URL path boundaries."""
+    if not isinstance(target, str) or not isinstance(rule, str):
+        return False
+    try:
+        if "/" in rule and "://" not in rule:
+            try:
+                network = ipaddress.ip_network(rule, strict=False)
+            except ValueError:
+                network = None
+            if network is not None:
+                if "/" in target and "://" not in target:
+                    return ipaddress.ip_network(target, strict=False).subnet_of(network)
+                return ipaddress.ip_address(_address(target)[1]) in network
+        scheme, host, port, path = _address(target)
+        if rule.startswith("*."):
+            if any(char in rule[2:] for char in "/:*?@#"):
+                return False
+            _, base, base_port, base_path = _address(rule[2:])
+            return not base_path and base_port is None and (host == base or host.endswith("." + base))
+        expected_scheme, expected_host, expected_port, expected_path = _address(rule)
+        if host != expected_host:
+            return False
+        if expected_scheme:
+            defaults = {"http": 80, "https": 443}
+            if scheme != expected_scheme or (port or defaults.get(scheme)) != (expected_port or defaults.get(expected_scheme)):
+                return False
+        elif expected_port is not None and port != expected_port:
+            return False
+        if not expected_path or expected_path == "/":
+            return True
+        prefix = _scope_path(expected_path).rstrip("/")
+        actual_path = _scope_path(path)
+        return actual_path == prefix or actual_path.startswith(prefix + "/")
+    except (ValueError, UnicodeError, TypeError):
+        return False
 
 
 def _get_ssh():

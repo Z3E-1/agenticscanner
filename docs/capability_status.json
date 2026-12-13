@@ -66,6 +66,19 @@
       }
     },
     {
+      "id": "tool:api_audit",
+      "name": "api_audit",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "policy_profile": "reviewed_http",
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
       "id": "tool:api_bfla",
       "name": "api_bfla",
       "executor_handler": true,
@@ -407,7 +420,7 @@
       "name": "cmdi_test",
       "executor_handler": true,
       "prompt_catalog": false,
-      "function_call_schema": false,
+      "function_call_schema": true,
       "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
@@ -894,6 +907,32 @@
       }
     },
     {
+      "id": "tool:metasploit_execute",
+      "name": "metasploit_execute",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "policy_profile": "blocked_external_runner",
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:metasploit_search",
+      "name": "metasploit_search",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "policy_profile": "blocked_external_runner",
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
       "id": "tool:multi_tool",
       "name": "multi_tool",
       "executor_handler": false,
@@ -961,7 +1000,7 @@
       "name": "nosqli_test",
       "executor_handler": true,
       "prompt_catalog": false,
-      "function_call_schema": false,
+      "function_call_schema": true,
       "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
@@ -1364,7 +1403,7 @@
       "name": "stored_xss_test",
       "executor_handler": true,
       "prompt_catalog": false,
-      "function_call_schema": false,
+      "function_call_schema": true,
       "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [

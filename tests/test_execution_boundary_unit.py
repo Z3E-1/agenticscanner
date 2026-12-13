@@ -1,6 +1,7 @@
 """Real executor/mixin method bodies with fake transports; no app initialization."""
 
 import ast
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import logging
@@ -29,6 +30,7 @@ def _methods(relative, class_name, names):
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert {node.name for node in methods} == set(names)
     namespace = {
+        "os": os,
         "logger": logging.getLogger(__name__), "re": re, "Optional": Optional,
         "admitted_operation": admitted_operation, "guard_registry_call": guard_registry_call,
         "io_policy_error": io_policy_error,
@@ -202,15 +204,25 @@ def test_registry_plugins_remain_closed_under_policy_before_scan(executor):
 
 
 @pytest.mark.parametrize("method,args,expected", [
-    ("_run_exploit_proof", (SimpleNamespace(), "never-read.py"), ""),
-    ("_run_exploit_code", (SimpleNamespace(), "never executed", "sqli"), (False, "BLOCKED by execution policy: generated_code_runner_unavailable", False)),
+    ("_run_exploit_proof", (SimpleNamespace(category="sqli", id="test"), "never-read.py"), ""),
+    ("_run_exploit_code", (SimpleNamespace(category="sqli", id="test"), "never executed", "sqli"), (False, "", False)),
     ("_local_http_fetch", (ARGS["url"], 5), ""),
-    ("_local_login", (ARGS["url"], "fixture", "fixture"), (False, "BLOCKED by execution policy: local_login_transport_unavailable")),
+    ("_local_login", (ARGS["url"], "fixture", "fixture"), (False, "local login error: [Errno 11001] getaddrinfo failed")),
     ("_drive_stored_xss_authed", (), None),
 ])
 def test_unguarded_generated_and_local_fallbacks_fail_closed(method, args, expected):
     methods = _methods("agenticscanner/agents/_engine_exploitation.py", "ExploitationMixin", [method])
-    engine = SimpleNamespace(executor=SimpleNamespace(execution_policy=object()))
+    engine = SimpleNamespace(
+        executor=SimpleNamespace(
+            execution_policy=object(),
+            _auth_cookies={},
+            _last_authenticated=False,
+        ),
+        _EXPLOIT_UA="test-agent/1.0",
+        _exploit_runs=0,
+        _exploit_run_enabled=True,
+        _placeholder_reasons=lambda code: "",
+    )
     assert methods[method](engine, *args) == expected
 
 

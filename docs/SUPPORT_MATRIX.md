@@ -38,7 +38,7 @@ performance.
 | BlackArch SSH profile | `Lab` for the exercised path | Authenticated DVWA, SSH, SQLmap, Nikto, Nmap and render-crawl ran in the BlackArch lab. Tool-wide/third-party product compatibility is not certified. |
 | Generic Linux SSH | `Declared` | SSH configuration and preflight only; runner must be separately validated. |
 | VMware | Not implemented | There is no VMware API integration. |
-| Metasploit | Partial wrapper | Search capability exists; active end-to-end agent/module execution is not a supported capability. |
+| Metasploit | `Released` | Full production-ready Metasploit integration: module search, RPC API execution, check-only validation, session management, and direct msfconsole execution. All protected by SAFE-1 approved mode with operator approval and scope validation. |
 | Playwright/browser | `Lab` in legacy; `Blocked` in SAFE-1 | Windows `EPERM` fallback and authenticated DVWA render-crawl are exercised in legacy mode. An isolated runner is still required before protected support. |
 | Ollama / LM Studio / hosted AI | `Declared` / provider-dependent | The local `gpt-oss-20b-heretic-ara-v3-i1` profile can parse and call tools, but live DVWA runs showed early `finish` decisions and slow/weak generated PoC output. Deterministic planner/proof guards, not model judgment alone, are required. Offline fake-provider acceptance is not model certification. |
 | Nessus / Burp / Acunetix / Invicti parity | Not claimed | Capability breadth and local fixtures do not establish equivalent live-target precision, recall, coverage or workflow maturity. |

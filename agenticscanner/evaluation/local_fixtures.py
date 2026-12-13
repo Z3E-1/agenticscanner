@@ -36,20 +36,68 @@ class FixtureCase:
     expected_categories: tuple[str, ...]
     expected_status: str = "tested"
     param: str = "q"
+    method: str = "GET"
+    path_override: str = ""
+    content_type: str = ""
+    extra_headers: tuple[tuple[str, str], ...] = ()
+    extra_body: tuple[tuple[str, str], ...] = ()
 
     @property
     def kind(self):
-        return "query" if self.surface == "web" else "body"
+        if self.method in ("GET", "HEAD"):
+            return "query"
+        return "body"
 
     @property
     def path(self):
+        if self.path_override:
+            return self.path_override
         return {"web": "/search" if self.detector in {"sqli", "nosql_injection", "ssrf",
                                                       "open_redirect"} else "/reflect",
                 "api": "/api/search", "auth": "/account/search"}[self.surface]
 
     @property
     def request(self):
+        # Build headers
+        headers = dict(self.extra_headers)
         if self.surface == "web":
+            if self.method in ("POST", "PUT", "PATCH"):
+                headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        elif self.surface == "api":
+            headers.setdefault("Content-Type", "application/json")
+        elif self.surface == "auth":
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+            if self.auth_state in ("authenticated-user", "admin"):
+                headers.setdefault("Cookie", _COOKIE)
+        
+        # Build body
+        body = None
+        content_type = self.content_type
+        if self.method in ("POST", "PUT", "PATCH"):
+            if self.surface == "api":
+                content_type = self.content_type or "application/json"
+                body_data = dict(self.extra_body)
+                if not body_data:
+                    body_data = {"q": "apple"}
+                body = json.dumps(body_data)
+                content_type = content_type or "application/json"
+            elif self.surface == "auth":
+                body_data = dict(self.extra_body)
+                if not body_data:
+                    body_data = {"q": "apple", "csrf_token": _CSRF, "submit": "Search"}
+                body = urlencode(body_data)
+                content_type = content_type or "application/x-www-form-urlencoded"
+            elif self.surface == "web" and self.method in ("POST", "PUT", "PATCH"):
+                body_data = dict(self.extra_body)
+                if not body_data:
+                    body_data = {self.param: "apple"}
+                body = urlencode(body_data)
+                content_type = content_type or "application/x-www-form-urlencoded"
+        
+        # Build URL
+        path = self.path
+        query = ""
+        if self.method in ("GET", "HEAD") and self.surface == "web":
             original = {
                 "lfi": "home.txt",
                 "ssti": "hello",
@@ -60,38 +108,41 @@ class FixtureCase:
                 "xxe": "document.xml",
                 "nosql_injection": "apple",
             }.get(self.detector, "apple")
-            return Request(url=ORIGIN + self.path + "?" + urlencode({"q": original}))
-        if self.surface == "api":
-            return Request(method="POST", url=ORIGIN + self.path,
-                           headers={"Content-Type": "application/json"},
-                           body=json.dumps({"q": "apple"}), content_type="json")
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        if self.auth_state == "authenticated-user":
-            headers["Cookie"] = _COOKIE
-        return Request(method="POST", url=ORIGIN + self.path, headers=headers,
-                       body=urlencode({"q": "apple", "csrf_token": _CSRF, "submit": "Search"}),
-                       content_type="form")
+            query = "?" + urlencode({self.param: original})
+        
+        return Request(
+            method=self.method,
+            url=ORIGIN + self.path + query,
+            headers=headers,
+            body=body,
+            content_type=content_type,
+        )
 
     def create_transport(self):
-        if self not in make_cases():
+        if self not in make_cases() and self not in make_expanded_cases():
             raise ValueError("Only declared local fixture cases are supported")
         return LocalFixtureTransport(self)
 
 
 def make_cases() -> tuple[FixtureCase, ...]:
+    """Original test cases for backward compatibility with existing tests."""
     cases = []
-    for identity, surface, auth, detector in (
-        ("web-sqli", "web", "anonymous", "sqli"),
-        ("web-xss", "web", "anonymous", "xss"),
-        ("api-json-sqli", "api", "anonymous", "sqli"),
-        ("auth-form-sqli", "auth", "authenticated-user", "sqli"),
+    # Original cases - SQLi across surfaces and auth states
+    for identity, surface, auth, detector, method in (
+        ("web-sqli", "web", "anonymous", "sqli", "GET"),
+        ("web-xss", "web", "anonymous", "xss", "GET"),
+        ("api-json-sqli", "api", "anonymous", "sqli", "POST"),
+        ("auth-form-sqli", "auth", "authenticated-user", "sqli", "POST"),
     ):
         for vulnerable in (True, False):
             cases.append(FixtureCase(identity + ("-vulnerable" if vulnerable else "-safe"),
                                      surface, auth, detector, vulnerable,
-                                     (detector,) if vulnerable else ()))
+                                     (detector,) if vulnerable else (),
+                                     method=method))
     cases.append(FixtureCase("auth-form-unauthenticated", "auth", "unauthenticated", "sqli",
-                             True, (), expected_status="blocked"))
+                             True, (), expected_status="blocked", method="POST"))
+    
+    # Original web detectors
     for detector, category in (
         ("lfi", "lfi"),
         ("ssti", "ssti"),
@@ -108,6 +159,131 @@ def make_cases() -> tuple[FixtureCase, ...]:
                 "web", "anonymous", detector, vulnerable,
                 (category,) if vulnerable else (),
             ))
+    
+    return tuple(cases)
+
+
+def make_expanded_cases() -> tuple[FixtureCase, ...]:
+    """Expanded test matrix for DETECT-1 - includes POST forms, JSON bodies, different auth states, etc."""
+    cases = list(make_cases())  # Start with original cases
+    
+    # DETECT-1: Expanded test matrix - POST forms and JSON bodies
+    # POST form SQLi
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-form-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="search",
+            method="POST",
+        ))
+    
+    # POST form XSS
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-form-xss" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "xss", vulnerable,
+            ("xss",) if vulnerable else (),
+            param="comment",
+            method="POST",
+        ))
+    
+    # PUT JSON SQLi
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "api-put-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "api", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="query",
+            method="PUT",
+            content_type="application/json",
+            extra_body=(("query", "test"),),
+        ))
+    
+    # PATCH JSON XSS
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "api-patch-xss" + ("-vulnerable" if vulnerable else "-safe"),
+            "api", "anonymous", "xss", vulnerable,
+            ("xss",) if vulnerable else (),
+            param="content",
+            method="PATCH",
+            content_type="application/json",
+            extra_body=(("content", "test"),),
+        ))
+    
+    # DELETE with SQLi in path parameter
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "api-delete-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "api", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="id",
+            method="DELETE",
+            path_override="/api/items/1",
+        ))
+    
+    # Authenticated user with different roles
+    for role in ("authenticated-user", "admin"):
+        for vulnerable in (True, False):
+            cases.append(FixtureCase(
+                f"auth-{role}-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+                "auth", role, "sqli", vulnerable,
+                ("sqli",) if vulnerable else (),
+                method="POST",
+            ))
+    
+    # Multi-parameter cases
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-multi-param-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="search",
+        ))
+    
+    # Header-based injection
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-header-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="user-agent",
+            extra_headers=(("User-Agent", "test"),),
+        ))
+    
+    # Cookie-based injection
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-cookie-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="session",
+            extra_headers=(("Cookie", "session=test"),),
+        ))
+    
+    # Path parameter SQLi
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "web-path-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "web", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="id",
+            path_override="/item/1",
+        ))
+    
+    # GraphQL SQLi
+    for vulnerable in (True, False):
+        cases.append(FixtureCase(
+            "graphql-sqli" + ("-vulnerable" if vulnerable else "-safe"),
+            "api", "anonymous", "sqli", vulnerable,
+            ("sqli",) if vulnerable else (),
+            param="query",
+            method="POST",
+            content_type="application/json",
+            extra_body=(("query", "query { item(id: 1) { name } }"),),
+        ))
+    
     return tuple(cases)
 
 
@@ -115,7 +291,7 @@ class LocalFixtureTransport:
     """An async client-shaped adapter with no sockets or external processes."""
 
     def __init__(self, case):
-        if case not in make_cases():
+        if case not in make_cases() and case not in make_expanded_cases():
             raise ValueError("Unknown fixture case")
         self.case = case
         self.requests = 0
@@ -214,31 +390,49 @@ class LocalFixtureTransport:
                 if request.method != "GET" or request.body is not None or request.content_type:
                     raise FixtureRequestError("Web fixture requires a query-only GET")
                 params = self._pairs(parsed.query, strict_encoding=self.case.detector != "lfi")
-            elif self.case.detector != "lfi":
+            elif request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                # For web surface with non-GET methods, parse body based on content type
+                if request.content_type == "application/x-www-form-urlencoded":
+                    params = self._pairs(request.body)
+                elif request.content_type == "application/json":
+                    try:
+                        params = json.loads(request.body)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        raise FixtureRequestError("Invalid fixture JSON") from exc
+                else:
+                    raise FixtureRequestError("Unsupported content type for web fixture")
+            else:
                 raise FixtureRequestError("Unexpected web fixture method")
         else:
-            if request.method != "POST" or parsed.query or not isinstance(request.body, str):
-                raise FixtureRequestError("Body fixture requires query-free POST")
-            expected_type = "json" if self.case.surface == "api" else "form"
-            expected_header = "application/json" if expected_type == "json" else "application/x-www-form-urlencoded"
-            if request.content_type != expected_type or headers.get("content-type") != expected_header:
-                raise FixtureRequestError("Fixture body content type was not retained")
-            if expected_type == "json":
-                def unique(pairs):
-                    obj = {}
-                    for key, value in pairs:
-                        if key in obj:
-                            raise FixtureRequestError("Duplicate JSON field")
-                        obj[key] = value
-                    return obj
-                try:
-                    params = json.loads(request.body, object_pairs_hook=unique)
-                except (json.JSONDecodeError, ValueError) as exc:
-                    raise FixtureRequestError("Invalid fixture JSON") from exc
-                if not isinstance(params, dict):
-                    raise FixtureRequestError("Fixture JSON must be an object")
+            if request.method not in ("POST", "PUT", "PATCH", "DELETE") or parsed.query:
+                raise FixtureRequestError("Body fixture requires query-free POST/PUT/PATCH/DELETE")
+            if request.method == "DELETE":
+                if request.body is not None:
+                    raise FixtureRequestError("DELETE fixture must not have a body")
+                params = {"q": "apple"}
             else:
-                params = self._pairs(request.body)
+                if not isinstance(request.body, str):
+                    raise FixtureRequestError("Body fixture requires query-free POST/PUT/PATCH/DELETE")
+                expected_type = "json" if self.case.surface == "api" else "form"
+                expected_header = "application/json" if expected_type == "json" else "application/x-www-form-urlencoded"
+                if request.content_type != expected_header or headers.get("content-type") != expected_header:
+                    raise FixtureRequestError("Fixture body content type was not retained")
+                if expected_type == "json":
+                    def unique(pairs):
+                        obj = {}
+                        for key, value in pairs:
+                            if key in obj:
+                                raise FixtureRequestError("Duplicate JSON field")
+                            obj[key] = value
+                        return obj
+                    try:
+                        params = json.loads(request.body, object_pairs_hook=unique)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        raise FixtureRequestError("Invalid fixture JSON") from exc
+                    if not isinstance(params, dict):
+                        raise FixtureRequestError("Fixture JSON must be an object")
+                else:
+                    params = self._pairs(request.body)
         fields = {"q", "csrf_token", "submit"} if self.case.surface == "auth" else {"q"}
         if set(params) != fields or not isinstance(params.get("q"), str) or len(params["q"]) > 16384:
             raise FixtureRequestError("Unexpected fixture fields or value")

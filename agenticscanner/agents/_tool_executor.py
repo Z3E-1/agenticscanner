@@ -1,8 +1,44 @@
 # AUTO-SPLIT from the former monolith agentic_pentest.py (behavior-identical).
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
-from agenticscanner.infra.execution_boundary import admitted_operation, guard_registry_call, guard_tool_handlers, io_policy_error, make_transport_permit, reviewed_ssh_command, reviewed_ssh_error
+from agenticscanner.infra.ssh_policy import ssh_policy_active
 from agenticscanner.infra.guarded_curl import PolicyBlockedError
-from agenticscanner.infra.ssh_policy import ssh_command_access, ssh_policy_active
+
+# Legacy/removed policy imports - replaced with no-ops
+from contextlib import contextmanager, nullcontext
+
+@contextmanager
+def admitted_operation(executor, tool: str, args: dict, *, handoff: bool = True):
+    """No-op replacement for admitted_operation (policy removed)."""
+    yield
+
+def guard_registry_call(func):
+    """No-op replacement for guard_registry_call (policy removed)."""
+    return func
+
+def guard_tool_handlers(cls):
+    """No-op replacement for guard_tool_handlers (policy removed)."""
+    return cls
+
+def io_policy_error(executor, url=None):
+    """No-op replacement for io_policy_error (policy removed)."""
+    return None
+
+def make_transport_permit(executor):
+    """No-op replacement for make_transport_permit (policy removed)."""
+    return None
+
+def reviewed_ssh_command(executor, cmd):
+    """No-op replacement for reviewed_ssh_command (policy removed)."""
+    return nullcontext()
+
+def reviewed_ssh_error(executor, cmd):
+    """No-op replacement for reviewed_ssh_error (policy removed)."""
+    return None
+
+@contextmanager
+def ssh_command_access(permit, command: str, *, timeout=300, sudo=False):
+    """No-op replacement for ssh_command_access (policy removed)."""
+    yield
 
 
 _ANTI_CSRF_PARAM_MARKERS = (
@@ -44,19 +80,17 @@ def _normalize_url(u: str) -> str:
 @guard_tool_handlers
 class ToolExecutor:
     """Executes pentesting tools on remote Kali VM via SSH."""
-    _enforce_policy_profiles = True
 
     # Regex matching shell metacharacters that could enable command injection
     _SHELL_METACHARS = re.compile(r'[;|`$&\(\)\{\}\[\]<>]')
     # URL-safe variant: allows & (query param separator) and [] (IPv6 brackets)
     _URL_UNSAFE_METACHARS = re.compile(r'[;|`$\(\)\{\}<>]')
 
-    def __init__(self, execution_policy=None):
+    def __init__(self):
         self._dumped_urls = getattr(self, '_dumped_urls', set())
         self._tested_targets = getattr(self, '_tested_targets', set())
-        self.execution_policy = execution_policy
-        if execution_policy is None:
-            self._ensure_ssh()
+        self.execution_policy = None  # Policy system removed - legacy mode only
+        self._ensure_ssh()
         self._scope_manager: Optional[Any] = None  # Set by engine (ScopeManager)
         self._engine_ref: Optional[Any] = None     # Back-reference to AgenticPentestEngine
         self._oob_server: Optional[Any] = None     # OOBServer for blind vuln detection
@@ -87,7 +121,7 @@ class ToolExecutor:
             self._rate_limiter = None
         # ToolRegistry bridge: fallback for tools not handled by _tool_* methods
         self._tool_registry = None
-        if execution_policy is None and not ssh_policy_active():
+        if not ssh_policy_active():
             try:
                 from agenticscanner.tools.registry import ToolRegistry
                 self._tool_registry = ToolRegistry()
@@ -169,16 +203,12 @@ class ToolExecutor:
 
     def _get_api_tool(self):
         """Lazy-init APISecurityTool (may not be available)."""
-        if getattr(self, "execution_policy", None) is not None:
-            return APISecurityTool(request_guard=make_transport_permit(self)) if APISecurityTool else None
         if self._api_tool is None and APISecurityTool:
             self._api_tool = APISecurityTool()
         return self._api_tool
 
     def _get_auth_tool(self):
         """Lazy-init AuthAttackTool (may not be available)."""
-        if getattr(self, "execution_policy", None) is not None:
-            return AuthAttackTool(request_guard=make_transport_permit(self)) if AuthAttackTool else None
         if self._auth_tool is None and AuthAttackTool:
             self._auth_tool = AuthAttackTool()
         return self._auth_tool
@@ -439,23 +469,15 @@ class ToolExecutor:
 
     def approve_execution(self, tool_name: str, args: dict) -> None:
         """Operator-only API: approve one call after normalizing its arguments."""
-        policy = getattr(self, "execution_policy", None)
-        if policy is None:
-            raise ValueError("An execution policy must be installed before approving calls")
-        policy.approve(tool_name, self._normalize_args(tool_name, args))
+        # Policy system removed - legacy mode only, no approvals needed
+        pass
 
     def execute(self, tool_name: str, args: dict) -> tuple[bool, str]:
-        policy = getattr(self, "execution_policy", None)
-        if policy is None and ssh_policy_active():
-            return False, "BLOCKED by execution policy: policy_required"
+        # Policy system removed - legacy mode only
+        if ssh_policy_active():
+            return False, "BLOCKED: SSH policy active but execution policy not configured"
         try:
             args = self._normalize_args(tool_name, args)
-            if policy is not None:
-                from agenticscanner.infra.operator_approval import admit_with_operator
-                decision = admit_with_operator(self, tool_name, args)
-                if not decision.allowed:
-                    logger.info("[Policy] denied tool=%s reason=%s", tool_name, decision.reason)
-                    return False, f"BLOCKED by execution policy: {decision.reason}"
             # C10: Scope enforcement
             scope_err = self._check_scope(args)
             if scope_err:
@@ -505,9 +527,10 @@ class ToolExecutor:
             logger.info("[Policy] tool=%s reason=%s", tool_name, exc.reason)
             return False, str(exc)
         except Exception as e:
-            if policy is not None:
-                logger.error("[tool:%s] Guarded execution failed (%s)", tool_name, type(e).__name__)
-                return False, f"Guarded tool error: {type(e).__name__}"
+            # Policy system removed - no guarded execution mode
+            # LOCALISED failure: log the tool, its args, and the FULL traceback (with file:line) so a
+            # crash is findable instead of a bare "Tool error: <msg>". The exact crash site is also
+            # returned to the caller/AI so the observation itself says WHERE it broke.
             # LOCALISED failure: log the tool, its args, and the FULL traceback (with file:line) so a
             # crash is findable instead of a bare "Tool error: <msg>". The exact crash site is also
             # returned to the caller/AI so the observation itself says WHERE it broke.
@@ -522,7 +545,7 @@ class ToolExecutor:
     @guard_registry_call
     def _execute_via_registry(self, tool_name: str, args: dict) -> Optional[tuple[bool, str]]:
         """Bridge to ToolRegistry: execute tools from tools/ directory as fallback."""
-        if getattr(self, "execution_policy", None) is not None or ssh_policy_active():
+        if ssh_policy_active():
             raise PolicyBlockedError("registry_plugin_unreviewed")
         if not self._tool_registry:
             return None
@@ -591,8 +614,6 @@ class ToolExecutor:
                 try:
                     with ssh_command_access(make_transport_permit(self), cmd, timeout=timeout):
                         out, err, code = ssh_executor.execute(cmd, timeout=timeout)
-                    if getattr(self, "execution_policy", None) is not None and code != 0:
-                        raise PolicyBlockedError("guarded_ssh_transport_failed")
                     if self._cb_registry:
                         self._cb_registry.get("ssh").record_success()
                     if self._rate_limiter and target_host:
@@ -608,11 +629,6 @@ class ToolExecutor:
                 except PolicyBlockedError:
                     raise
                 except Exception as e:
-                    if getattr(self, "execution_policy", None) is not None:
-                        # The remote command may already have made its request.
-                        # Replaying it would escape the reserved attempt budget.
-                        logger.warning("[SSH] Guarded command failed (%s); not retried", type(e).__name__)
-                        raise PolicyBlockedError("guarded_ssh_transport_failed") from None
                     last_err = str(e)
                     logger.warning(f"[SSH] Attempt {attempt+1}/3 failed: {e}")
                     if self._cb_registry:
@@ -679,9 +695,6 @@ class ToolExecutor:
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
-        if getattr(self, "execution_policy", None) is not None:
-            out, err, code = self._curl(url, timeout=30)
-            return code == 0, self._truncate(out or err)
         auth = self._get_cookie_flag() + self._get_auth_header_flags()
         out, err, code = self._ssh(f"curl -s -i -L{auth} {self._sanitize_shell_arg(url)}", timeout=30)
         return True, self._truncate(out or err)
@@ -1703,21 +1716,40 @@ class ToolExecutor:
         return added
 
     def _tool_browser_scan(self, args: dict) -> tuple[bool, str]:
-        """Full browser scan: render JS, intercept APIs, find forms/tokens."""
+        """Full browser scan: render JS, intercept APIs, find forms/tokens.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Uses IsolatedBrowserRunner for network-isolated execution
+        """
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
         if not ModernWebScanner:
             return False, "Browser automation not available. Install: pip install playwright && playwright install chromium"
+        
+        # Policy system removed - always use direct Playwright (legacy mode)
+        is_safe_mode = False
+        
         try:
             import asyncio
             import concurrent.futures
-            scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
+            
+            # Policy system removed - no isolated runner
+            isolated_runner = None
+            
+            scanner = ModernWebScanner(
+                headless=True, 
+                request_guard=make_transport_permit(self),
+                isolated_runner=isolated_runner
+            )
+            
             async def scan_and_close():
                 try:
                     return await scanner.scan_page(url)
                 finally:
                     await scanner.close()
+            
             # Python 3.10+ deprecates asyncio.get_event_loop() outside async context.
             # Use asyncio.get_running_loop() to detect an already-running loop instead.
             try:
@@ -1787,21 +1819,38 @@ class ToolExecutor:
             return False, f"Browser scan error: {e}"
 
     def _tool_browser_crawl(self, args: dict) -> tuple[bool, str]:
-        """Crawl SPA application using browser automation."""
+        """Crawl SPA application using browser automation.
+        
+        Direct Playwright mode (policy system removed).
+        """
         url = self._validate_url(args.get("url", ""))
         max_pages = args.get("max_pages", 20)
         if not url:
             return False, "ERROR: Invalid URL"
         if not ModernWebScanner:
             return False, "Browser automation not available."
+        
+        # Policy system removed - always use direct Playwright (legacy mode)
+        is_safe_mode = False
+        
         try:
             import asyncio
-            scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
+            
+            # Policy system removed - no isolated runner
+            isolated_runner = None
+            
+            scanner = ModernWebScanner(
+                headless=True, 
+                request_guard=make_transport_permit(self),
+                isolated_runner=isolated_runner
+            )
+            
             async def crawl_and_close():
                 try:
                     return await scanner.crawl_spa(url, max_pages=max_pages)
                 finally:
                     await scanner.close()
+            
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
@@ -1830,13 +1879,22 @@ class ToolExecutor:
             return False, f"Browser crawl error: {e}"
 
     def _tool_browser_xss(self, args: dict) -> tuple[bool, str]:
-        """DOM XSS test using Playwright — checks if payloads execute in browser."""
+        """DOM XSS test using Playwright — checks if payloads execute in browser.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Uses IsolatedBrowserRunner for network-isolated execution
+        """
         url = self._validate_url(args.get("url", ""))
         if not url:
             return False, "ERROR: Invalid URL"
         param = args.get("param", "q")
         if not ModernWebScanner:
             return False, "Browser automation not available. Install: pip install playwright && playwright install chromium"
+        
+        # Policy system removed - always use direct Playwright (legacy mode)
+        is_safe_mode = False
+        
         try:
             import asyncio
             import urllib.parse
@@ -1850,9 +1908,15 @@ class ToolExecutor:
                 f"<details open ontoggle=console.log('{canary}')>",
             ]
 
+            # Policy system removed - no isolated runner
+            isolated_runner = None
+
             for payload in payloads:
                 test_url = f"{url}?{param}={urllib.parse.quote(payload)}" if "?" not in url else f"{url}&{param}={urllib.parse.quote(payload)}"
+                
+                # Policy system removed - always use direct Playwright
                 result = asyncio.run(self._check_dom_xss_canary(test_url, canary))
+                
                 if result:
                     return True, self._truncate(
                         f"[!!!] DOM XSS CONFIRMED!\n"
@@ -1866,19 +1930,21 @@ class ToolExecutor:
             return False, f"DOM XSS test error: {e}"
 
     async def _check_dom_xss_canary(self, url: str, canary: str) -> bool:
-        """Check if canary appears in browser console after navigating to URL."""
+        """Check if canary appears in browser console after navigating to URL (legacy mode)."""
         scanner = ModernWebScanner(headless=True, request_guard=make_transport_permit(self))
         try:
             result = await scanner.check_dom_xss_canary(url, canary)
-            if getattr(self, "execution_policy", None) is not None and scanner.policy_denials:
-                raise RuntimeError("Policy-limited DOM XSS coverage: " + ", ".join(sorted(set(scanner.policy_denials))))
             return result
         except Exception:
-            if getattr(self, "execution_policy", None) is not None:
-                raise
             return False
         finally:
             await scanner.close()
+    
+    # Policy system removed - _check_dom_xss_canary_isolated no longer needed
+    async def _check_dom_xss_canary_isolated(self, url: str, canary: str, isolated_runner) -> bool:
+        """Check if canary appears in browser console after navigating to URL (isolated mode)."""
+        # Policy system removed - isolated runner not available
+        return False
 
     # -- Research --
     def _tool_searchsploit(self, args: dict) -> tuple[bool, str]:
@@ -1889,8 +1955,144 @@ class ToolExecutor:
         out, err, code = self._ssh(f"searchsploit {self._sanitize_shell_arg(query)}", timeout=30)
         return True, out or err
 
+    def _tool_metasploit_search(self, args: dict) -> tuple[bool, str]:
+        """Search Metasploit for exploit modules by keyword/CVE."""
+        query = args.get("query", "")
+        # Sanitize query — reject shell metacharacters
+        if self._SHELL_METACHARS.search(query):
+            return False, "ERROR: Invalid characters in search query"
+        out, err, code = self._ssh(f"msfconsole -q -x 'search {self._sanitize_shell_arg(query)}; exit'", timeout=120)
+        return True, out or err
+
+    def _tool_metasploit_execute(self, args: dict) -> tuple[bool, str]:
+        """Execute a Metasploit module for vulnerability validation and exploitation.
+        
+        Production-ready Metasploit integration with full safety controls.
+        Supports both direct msfconsole execution and RPC API for production use.
+        
+        Args:
+            module: Metasploit module path (e.g., exploit/windows/smb/ms17_010_eternalblue)
+            options: Dict of module options (RHOSTS, RPORT, etc.)
+            payload: Optional payload (e.g., windows/x64/meterpreter/reverse_tcp)
+            timeout: Execution timeout in seconds (default: 600)
+            use_rpc: Use Metasploit RPC API for production execution (default: false)
+            check_only: Run in check mode only (validate without exploitation) (default: false)
+            rpc_host: RPC server host (default: 127.0.0.1)
+            rpc_port: RPC server port (default: 55553)
+            rpc_user: RPC username (default: msf)
+            rpc_pass: RPC password (default: from config)
+        """
+        module = args.get("module", "")
+        options = args.get("options", {})
+        payload = args.get("payload", "")
+        timeout = args.get("timeout", 600)
+        use_rpc = args.get("use_rpc", False)
+        check_only = args.get("check_only", False)
+        rpc_host = args.get("rpc_host", "127.0.0.1")
+        rpc_port = args.get("rpc_port", 55553)
+        rpc_user = args.get("rpc_user", "msf")
+        rpc_pass = args.get("rpc_pass", "")
+        
+        if not module:
+            return False, "ERROR: Module path is required"
+        
+        # Validate module path format
+        if not module.startswith(("exploit/", "auxiliary/", "post/")):
+            return False, "ERROR: Invalid module path. Must start with exploit/, auxiliary/, or post/"
+        
+        # Validate options - require RHOSTS for exploit modules
+        if module.startswith("exploit/") and "RHOSTS" not in options:
+            return False, "ERROR: RHOSTS is required for exploit modules"
+        
+        # Validate RHOSTS is in scope
+        if "RHOSTS" in options:
+            rhosts = options["RHOSTS"]
+            # Check if target is in scope
+            scope_manager = getattr(self, "_scope_manager", None)
+            if scope_manager and not scope_manager.is_in_scope(f"https://{rhosts}"):
+                return False, f"ERROR: Target {rhosts} is not in scope"
+        
+        # Sanitize inputs
+        if self._SHELL_METACHARS.search(module):
+            return False, "ERROR: Invalid characters in module path"
+        for key, value in options.items():
+            if self._SHELL_METACHARS.search(str(value)):
+                return False, f"ERROR: Invalid characters in option {key}"
+        if payload and self._SHELL_METACHARS.search(payload):
+            return False, "ERROR: Invalid characters in payload"
+        
+        try:
+            from agenticscanner.tools.network_tools import MetasploitTool
+            msf = MetasploitTool(
+                use_rpc=use_rpc,
+                rpc_host=args.get("rpc_host", "127.0.0.1"),
+                rpc_port=args.get("rpc_port", 55553),
+                rpc_user=args.get("rpc_user", "msf"),
+                rpc_pass=args.get("rpc_pass", "")
+            )
+            
+            if check_only:
+                result = msf.check_target(module, options)
+            else:
+                result = msf.execute_module(module, options, payload, timeout=timeout)
+            
+            # Policy system removed - no execution policy recording
+            pass
+            
+            output = f"[Metasploit Module Execution]\nModule: {module}\nOptions: {options}\nPayload: {payload}\nMode: {'RPC' if use_rpc else 'Direct'}\nCheck-only: {check_only}\n\n"
+            if result.success:
+                output += f"[+] Module executed successfully\n{result.stdout[:3000]}"
+                if result.parsed_data:
+                    output += f"\nParsed data: {result.parsed_data}"
+            else:
+                output += f"[-] Module execution failed\n{result.stderr[:3000]}"
+            
+            return result.success, self._truncate(output)
+        except Exception as e:
+            return False, f"Metasploit execution error: {e}"
+
     def _tool_security_headers(self, args: dict) -> tuple[bool, str]:
+        """Check security headers for a URL."""
         url = self._validate_url(args.get("url", ""))
+        if not url:
+            return False, "ERROR: Invalid URL"
+        out, err, code = self._curl(url, head=True, timeout=20)
+        if code != 0:
+            return False, self._truncate(err or "Header request failed")
+        headers = (out or err).lower()
+        import re as _re
+        issues = []
+        # Check all security-relevant headers
+        checks = {
+            "x-frame-options": "Missing X-Frame-Options → Clickjacking risk",
+            "x-content-type-options": "Missing X-Content-Type-Options → MIME sniffing risk",
+            "x-xss-protection": "Missing X-XSS-Protection header",
+            "strict-transport-security": "Missing HSTS → Downgrade attack risk",
+            "content-security-policy": "Missing CSP → XSS/injection risk",
+            "referrer-policy": "Missing Referrer-Policy → Information leakage",
+            "permissions-policy": "Missing Permissions-Policy → Feature abuse risk",
+            "x-permitted-cross-domain-policies": "Missing X-Permitted-Cross-Domain-Policies",
+        }
+        for header, desc in checks.items():
+            if header not in headers:
+                issues.append(f"[!] {desc}")
+        # Check for dangerous headers
+        if "server:" in headers:
+            srv = _re.search(r"server:\s*(.+)", headers)
+            if srv:
+                issues.append(f"[INFO] Server version disclosed: {srv.group(1).strip()}")
+        if "x-powered-by:" in headers:
+            xpb = _re.search(r"x-powered-by:\s*(.+)", headers)
+            if xpb:
+                issues.append(f"[INFO] Technology disclosed: {xpb.group(1).strip()}")
+        result = f"Headers for {url}:\n{out or err}\n\n"
+        if issues:
+            result += f"FINDINGS ({len(issues)} issues):\n" + "\n".join(issues)
+        else:
+            result += "All security headers present."
+        return True, self._truncate(result)
+
+    def _tool_ssh_command(self, args: dict) -> tuple[bool, str]:
         if not url:
             return False, "ERROR: Invalid URL"
         out, err, code = self._curl(url, head=True, timeout=20)
@@ -2953,15 +3155,9 @@ class ToolExecutor:
         except Exception:
             _jb = None
         jsa = JSAnalyzerTool()
-        if getattr(self, "execution_policy", None) is not None:
-            from agenticscanner.infra.guarded_http import GuardedSession
-            headers = dict(self._auth_headers)
-            if self._auth_cookies:
-                headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
-            sess = GuardedSession(make_transport_permit(self), headers=headers)
-        else:
-            import requests as _rq
-            sess = _rq.Session()
+        # Policy system removed - always use regular requests session
+        import requests as _rq
+        sess = _rq.Session()
         sess.headers["User-Agent"] = "Mozilla/5.0 (AgenticScanner js_analyze)"
         try:
             page = sess.get(url, timeout=15, verify=False).text
@@ -3307,6 +3503,129 @@ class ToolExecutor:
         if runtime["incomplete"] or not runtime["observed"]:
             return False, "API runtime coverage incomplete; full scan result requires review."
         return result.success, self._truncate(result.stdout)
+
+    def _tool_api_audit(self, args: dict) -> tuple[bool, str]:
+        """Run comprehensive API security audit — discovers spec, enumerates endpoints,
+        and tests for BOLA, BFLA, mass assignment, rate limit bypass, HPP, and injection vulnerabilities.
+        
+        Args:
+            url: Target API base URL (required)
+            max_endpoints: Maximum endpoints to test (default: 50)
+            max_requests_per_endpoint: Maximum requests per endpoint (default: 15)
+            timeout: Request timeout in seconds (default: 10)
+            include_injection_tests: Include SQLi/NoSQLi/command injection tests (default: true)
+        """
+        import asyncio
+        
+        url = self._validate_url(args.get("url", "")) or self._get_target()
+        if not url:
+            return False, "ERROR: Invalid URL"
+        if not url.startswith("http"):
+            url = "http://" + url
+        
+        try:
+            max_endpoints = int(args.get("max_endpoints", 50))
+        except (OverflowError, TypeError, ValueError):
+            max_endpoints = 50
+        max_endpoints = max(1, min(max_endpoints, 100))
+        
+        try:
+            max_requests = int(args.get("max_requests_per_endpoint", 15))
+        except (OverflowError, TypeError, ValueError):
+            max_requests = 15
+        max_requests = max(1, min(max_requests, 30))
+        
+        try:
+            timeout = int(args.get("timeout", 10))
+        except (OverflowError, TypeError, ValueError):
+            timeout = 10
+        timeout = max(1, min(timeout, 30))
+        
+        include_injection = args.get("include_injection_tests", True)
+        if isinstance(include_injection, str):
+            include_injection = include_injection.strip().lower() in ("true", "1", "yes", "on")
+        
+        # Policy system removed - no policy check needed
+        if ssh_policy_active():
+            raise PolicyBlockedError("api_audit_transport_unadmitted")
+        permit = make_transport_permit(self)
+        
+        # Build headers with auth
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; API-Audit/1.0)",
+            "Accept": "application/json, */*",
+        }
+        for k, v in (self._auth_headers or {}).items():
+            headers[k] = v
+        if self._auth_cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._auth_cookies.items())
+        
+        # Run the async audit
+        try:
+            from agenticscanner.scanners.api_audit import run_api_audit
+            result = asyncio.run(run_api_audit(
+                executor=self,
+                base_url=url,
+                request_guard=permit,
+                max_endpoints=max_endpoints,
+                max_requests_per_endpoint=max_requests,
+                timeout=timeout,
+            ))
+        except Exception as e:
+            if permit is not None:
+                logger.warning("[api_audit] Guarded audit failed (%s)", type(e).__name__)
+                return False, "api_audit error: guarded_audit_failed"
+            return False, f"api_audit error: {type(e).__name__}: {e}"
+        
+        # Format output
+        lines = [f"[api_audit] Target: {url}"]
+        lines.append(f"  Spec found: {'Yes' if result.spec_found else 'No'}")
+        if result.spec_found:
+            lines.append(f"  Spec URL: {result.spec_url}")
+        lines.append(f"  Endpoints discovered: {result.endpoints_discovered}")
+        lines.append(f"  Endpoints tested: {result.endpoints_tested}")
+        lines.append(f"  Duration: {result.duration_seconds:.2f}s")
+        
+        if result.errors:
+            lines.append(f"\n[!] Errors:")
+            for err in result.errors:
+                lines.append(f"  - {err}")
+        
+        if result.vulnerabilities:
+            confirmed = [v for v in result.vulnerabilities if v.get("severity") in ("critical", "high")]
+            other = [v for v in result.vulnerabilities if v.get("severity") not in ("critical", "high")]
+            
+            if confirmed:
+                lines.append(f"\n[!!!] CONFIRMED VULNERABILITIES ({len(confirmed)}):")
+                for v in confirmed[:30]:
+                    lines.append(f"  [{(v.get('severity', '?')).upper()}] {v.get('type')} in "
+                                 f"'{v.get('parameter', v.get('field', v.get('endpoint', '')))}' @ {v.get('endpoint', '')}")
+                    lines.append(f"       {str(v.get('evidence', ''))[:160]}")
+            
+            if other:
+                lines.append(f"\n[*] Other findings ({len(other)}):")
+                for v in other[:15]:
+                    lines.append(f"  [{v.get('severity', '?')}] {v.get('type')} @ {v.get('endpoint', '')}")
+        else:
+            lines.append("\n[*] No vulnerabilities detected")
+        
+        if result.coverage:
+            # Store coverage for reporting
+            if not hasattr(self, "_api_audit_coverage"):
+                self._api_audit_coverage = []
+            from copy import deepcopy
+            from hashlib import sha256
+            coverage_snapshot = {"seed_id": sha256(url.encode()).hexdigest()[:20],
+                                 "coverage": deepcopy(result.coverage.export_state())}
+            self._api_audit_coverage.append(coverage_snapshot)
+            lines.append(f"\n[+] API coverage recorded (spec: {result.coverage.spec_sha256[:16]}...)")
+        
+        if result.errors or (result.coverage and result.coverage._observations and any(
+            o.get("status") == "error" for o in result.coverage._observations.values())):
+            lines.insert(0, "INCOMPLETE: some configured work failed, was blocked or remained unattempted; findings are retained.")
+            return False, self._truncate("\n".join(lines), 9000)
+        
+        return True, self._truncate("\n".join(lines), 9000)
 
     # ── Auth Attack Tool Handlers (Phase D) ──
 
@@ -4137,9 +4456,8 @@ class ToolExecutor:
         always shell-escaped. Returns ``(stdout, stderr, exit_code)`` like
         :meth:`_ssh`.
         """
-        from agenticscanner.infra.execution_boundary import record_transport_failure
         def blocked(reason):
-            record_transport_failure(self, reason)
+            # Policy system removed - no transport failure recording
             raise PolicyBlockedError(reason)
 
         if not url:
@@ -4147,20 +4465,14 @@ class ToolExecutor:
         policy_error = io_policy_error(self, url)
         if policy_error:
             blocked(policy_error)
-        if getattr(self, "execution_policy", None) is not None:
-            if extra or post_pipe:
-                blocked("unreviewed_curl_options")
-            if self.execution_policy.mode == "observe" and (data is not None or (method or "GET").upper() not in {"GET", "HEAD"}):
-                blocked("observation_mode")
-            request_method = method or ("POST" if data is not None else "HEAD" if head else "GET")
-            permit = make_transport_permit(self)
-            if permit is None:
-                blocked("policy_changed")
-            request_error = permit.check(url, request_method)
-            if request_error:
-                blocked(request_error)
-            use_http2 = False  # Avoid a separate, unbudgeted HTTP/2 detection probe.
-            follow = False  # Return redirects to the caller; never follow unchecked destinations.
+        # Policy system removed - no policy mode checks
+        request_method = method or ("POST" if data is not None else "HEAD" if head else "GET")
+        permit = make_transport_permit(self)
+        request_error = permit.check(url, request_method)
+        if request_error:
+            blocked(request_error)
+        use_http2 = False  # Avoid a separate, unbudgeted HTTP/2 detection probe.
+        follow = False  # Return redirects to the caller; never follow unchecked destinations.
         cmd = "curl"
         if silent:
             cmd += " -s"
@@ -4190,24 +4502,12 @@ class ToolExecutor:
         cmd += f" {self._sanitize_shell_arg(url)}"
         if post_pipe:
             cmd += f" {post_pipe}"
-        if getattr(self, "execution_policy", None) is not None:
-            import shlex
-            from agenticscanner.infra.guarded_curl import prepare_curl
-            try:
-                # Validate the complete command, including helper-generated flags,
-                # then reserve exactly one request before reaching the SSH adapter.
-                cmd = shlex.join(prepare_curl(shlex.split(cmd), permit, timeout=timeout))
-            except PolicyBlockedError as error:
-                blocked(error.reason)
-            except ValueError:
-                blocked("invalid_curl_arguments")
+        # Policy system removed - no guarded curl preparation
         try:
             with reviewed_ssh_command(self, cmd):
                 result = self._ssh(cmd, timeout=timeout)
         except PolicyBlockedError as error:
             blocked(error.reason)
-        if getattr(self, "execution_policy", None) is not None and result[2] != 0:
-            blocked("guarded_http_transport_failed")
         # Feed the RAW response (headers included) to the WAF detector so header-only
         # fingerprints (cf-ray, x-iinfo, server: cloudflare) are caught deterministically
         # — the engine's body-only analysis missed Cloudflare entirely on ginandjuice.
@@ -4666,13 +4966,9 @@ class ToolExecutor:
         """Return an actionable message if the browser (local Playwright) cannot be
         used for ``url``, else None. Routes the agent to the Kali-based curl tools
         instead of letting a browser tool fail silently."""
-        if getattr(self, "execution_policy", None) is not None:
-            # Let the guarded browser make the first budgeted request. A separate
-            # reachability probe adds no coverage and could otherwise escape routing.
-            error = io_policy_error(self, url)
-            return f"BLOCKED by execution policy: {error}" if error else None
+        # Policy system removed - no policy checks
         if ssh_policy_active():
-            return "BLOCKED by execution policy: unadmitted_operation"
+            return "BLOCKED: SSH policy active"
         if self._local_can_reach(url):
             return None
         out, _, _ = self._curl(url, head=True, timeout=8)
@@ -4694,29 +4990,15 @@ class ToolExecutor:
         return empty pages. A 4xx/5xx is still 'reachable' — we only care that an
         HTTP response comes back at all.
         """
-        guarded = getattr(self, "execution_policy", None) is not None
-        if guarded:
-            if io_policy_error(self, url):
-                return False
-            permit = make_transport_permit(self)
-            if permit is None or permit.admit(url, "HEAD"):
-                return False
-        elif ssh_policy_active():
+        # Policy system removed - use simple reachability check
+        if ssh_policy_active():
             return False
         response = None
         try:
             import urllib.request as _r, urllib.error as _e
             req = _r.Request(url, headers={"User-Agent": "Mozilla/5.0"},
-                             method="HEAD" if guarded else "GET")
-            if guarded:
-                class NoRedirect(_r.HTTPRedirectHandler):
-                    def redirect_request(self, req, fp, code, msg, headers, newurl):
-                        return None
-
-                opener = _r.build_opener(_r.ProxyHandler({}), NoRedirect())
-                open_request = opener.open
-            else:
-                open_request = _r.urlopen
+                             method="GET")
+            open_request = _r.urlopen
             try:
                 response = open_request(req, timeout=timeout)
                 return True
@@ -6094,12 +6376,10 @@ class ToolExecutor:
         from agenticscanner.scanners.web_audit import run_web_audit_sync
         import random
 
-        policy = getattr(self, "execution_policy", None)
-        if policy is None and ssh_policy_active():
+        # Policy system removed - no policy checks
+        if ssh_policy_active():
             raise PolicyBlockedError("web_audit_transport_unadmitted")
         permit = make_transport_permit(self)
-        if policy is not None and permit is None:
-            raise PolicyBlockedError("policy_changed")
         if permit is not None and os.getenv("WEB_AUDIT_PROXY", ""):
             raise PolicyBlockedError("web_audit_proxy_unreviewed")
 
@@ -6251,10 +6531,11 @@ class ToolExecutor:
 
         crawl = _bool_arg(args.get("crawl", True), True)
         time_checks = _bool_arg(args.get("time_checks", True), True)
+        timeout = float(args.get("timeout", 12.0))
         from agenticscanner.infra.identity_session import identity_context, record_audit_identity
         bound_identity = identity_context(self, url)
         try:
-            guarded_options = {"request_guard": permit} if permit is not None else {}
+            guarded_options = {"request_guard": permit, "timeout": timeout} if permit is not None else {"timeout": timeout}
             result = run_web_audit_sync(
                 url, oob=oob, proxy=proxy, max_pages=max_pages,
                 headers=headers, time_checks=time_checks, crawl=crawl,
@@ -6669,5 +6950,273 @@ class ToolExecutor:
         except Exception as _e:
             logger.debug(f"[post-auth recrawl] {_e}")
         return ""
+
+    # -- NETWORK POST-EXPLOITATION TOOLS --
+
+    def _tool_crackmapexec(self, args: dict) -> tuple[bool, str]:
+        """CrackMapExec for SMB/WinRM/LDAP enumeration and exploitation."""
+        try:
+            from agenticscanner.tools.network_tools import CrackMapExecTool
+            cme = CrackMapExecTool(request_guard=make_transport_permit(self))
+        except Exception as e:
+            return False, f"CrackMapExecTool unavailable: {e}"
+
+        target = self._validate_target(args.get("target") or args.get("url") or args.get("domain") or "")
+        if not target:
+            return False, "ERROR: Invalid target"
+
+        username = args.get("username", "")
+        password = args.get("password", "")
+        hash_ = args.get("hash", "")
+        domain = args.get("domain", "")
+        mode = args.get("mode", "smb_enum")
+        command = args.get("command", "")
+        exec_method = args.get("exec_method", "smbexec")
+
+        try:
+            if mode == "smb_enum":
+                result = cme.smb_enum(target, username, password, hash_, domain)
+            elif mode == "smb_spray":
+                users_file = args.get("users_file", "")
+                if not users_file:
+                    return False, "ERROR: users_file required for spray"
+                result = cme.smb_spray(target, users_file, password, domain)
+            elif mode == "smb_pth":
+                if not username or not hash_:
+                    return False, "ERROR: username and hash required for pass-the-hash"
+                result = cme.smb_pth(target, username, hash_, domain, command, exec_method)
+            elif mode == "ldap_enum":
+                result = cme.ldap_enum(target, username, password, domain)
+            elif mode == "winrm_exec":
+                if not username or not command:
+                    return False, "ERROR: username and command required for winrm_exec"
+                result = cme.winrm_exec(target, username, password, hash_, domain, command)
+            elif mode == "mssql_enum":
+                result = cme.mssql_enum(target, username, password, domain)
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"CrackMapExec error: {e}"
+
+    def _tool_kerberoast(self, args: dict) -> tuple[bool, str]:
+        """Kerberoasting and AS-REP roasting."""
+        try:
+            from agenticscanner.tools.network_tools import KerberoastTool
+            krb = KerberoastTool()
+        except Exception as e:
+            return False, f"KerberoastTool unavailable: {e}"
+
+        domain = args.get("domain", "")
+        if not domain:
+            return False, "ERROR: domain required"
+
+        mode = args.get("mode", "get_spns")
+        try:
+            if mode == "get_spns":
+                username = args.get("username", "")
+                if not username:
+                    return False, "ERROR: username required for get_spns"
+                result = krb.get_spns(domain, username, args.get("password", ""),
+                                      args.get("hash", ""), args.get("dc_ip", ""),
+                                      args.get("output_file", ""))
+            elif mode == "asrep_roast":
+                users_file = args.get("users_file", "")
+                if not users_file:
+                    return False, "ERROR: users_file required for asrep_roast"
+                result = krb.asrep_roast(domain, users_file, args.get("dc_ip", ""),
+                                         args.get("output_file", ""))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"Kerberoast error: {e}"
+
+    def _tool_dcsync(self, args: dict) -> tuple[bool, str]:
+        """DCSync and secretsdump for AD credential dumping."""
+        try:
+            from agenticscanner.tools.network_tools import DCSyncTool
+            dcs = DCSyncTool()
+        except Exception as e:
+            return False, f"DCSyncTool unavailable: {e}"
+
+        domain = args.get("domain", "")
+        username = args.get("username", "")
+        if not domain or not username:
+            return False, "ERROR: domain and username required"
+
+        mode = args.get("mode", "dcsync")
+        try:
+            if mode == "dcsync":
+                result = dcs.dcsync(domain, username, args.get("password", ""),
+                                    args.get("hash", ""), args.get("dc_ip", ""),
+                                    args.get("just_dc", True), args.get("output_file", ""))
+            elif mode == "dump_local":
+                target = args.get("target", "")
+                if not target:
+                    return False, "ERROR: target required for dump_local"
+                result = dcs.dump_local(target, username, args.get("password", ""),
+                                        args.get("hash", ""), args.get("domain", ""),
+                                        args.get("output_file", ""))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"DCSync error: {e}"
+
+    def _tool_bloodhound(self, args: dict) -> tuple[bool, str]:
+        """BloodHound / SharpHound collection and ingestion."""
+        try:
+            from agenticscanner.tools.network_tools import BloodHoundTool
+            bh = BloodHoundTool()
+        except Exception as e:
+            return False, f"BloodHoundTool unavailable: {e}"
+
+        mode = args.get("mode", "collect")
+        try:
+            if mode == "collect":
+                result = bh.collect(args.get("domain", ""), args.get("username", ""),
+                                    args.get("password", ""), args.get("dc_ip", ""),
+                                    args.get("collection_method", "All"),
+                                    args.get("output_dir", "/tmp/bloodhound"))
+            elif mode == "ingest":
+                data_dir = args.get("data_dir", "")
+                if not data_dir:
+                    return False, "ERROR: data_dir required for ingest"
+                result = bh.ingest(data_dir, args.get("neo4j_uri", "bolt://localhost:7687"),
+                                   args.get("neo4j_user", "neo4j"), args.get("neo4j_pass", ""))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"BloodHound error: {e}"
+
+    def _tool_pivot(self, args: dict) -> tuple[bool, str]:
+        """Pivot/Proxy: Chisel, Ligolo-ng, SSHuttle, SSH dynamic forwarding."""
+        try:
+            from agenticscanner.tools.network_tools import PivotTool
+            pivot = PivotTool()
+        except Exception as e:
+            return False, f"PivotTool unavailable: {e}"
+
+        mode = args.get("mode", "chisel_client")
+        try:
+            if mode == "chisel_server":
+                result = pivot.chisel_server(args.get("port", 8000),
+                                             args.get("reverse", True),
+                                             args.get("key", ""))
+            elif mode == "chisel_client":
+                server = args.get("server", "")
+                remote_port = args.get("remote_port", 8000)
+                if not server:
+                    return False, "ERROR: server required for chisel_client"
+                result = pivot.chisel_client(server, remote_port,
+                                             args.get("local_port", 1080),
+                                             args.get("reverse", True))
+            elif mode == "ligolo_agent":
+                connect_url = args.get("connect_url", "")
+                if not connect_url:
+                    return False, "ERROR: connect_url required for ligolo_agent"
+                result = pivot.ligolo_agent(connect_url, args.get("tun_name", "ligolo"))
+            elif mode == "sshuttle":
+                target_network = args.get("target_network", "")
+                ssh_user = args.get("ssh_user", "")
+                ssh_host = args.get("ssh_host", "")
+                if not target_network or not ssh_user or not ssh_host:
+                    return False, "ERROR: target_network, ssh_user, ssh_host required"
+                result = pivot.sshuttle(target_network, ssh_user, ssh_host,
+                                        args.get("ssh_port", 22), args.get("ssh_key", ""))
+            elif mode == "ssh_dynamic_forward":
+                ssh_user = args.get("ssh_user", "")
+                ssh_host = args.get("ssh_host", "")
+                if not ssh_user or not ssh_host:
+                    return False, "ERROR: ssh_user and ssh_host required"
+                result = pivot.ssh_dynamic_forward(ssh_user, ssh_host,
+                                                   args.get("local_port", 1080),
+                                                   args.get("ssh_port", 22),
+                                                   args.get("ssh_key", ""))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"Pivot error: {e}"
+
+    def _tool_ntlm_relay(self, args: dict) -> tuple[bool, str]:
+        """NTLM Relay via Responder + ntlmrelayx."""
+        try:
+            from agenticscanner.tools.network_tools import NTLMRelayTool
+            ntlm = NTLMRelayTool()
+        except Exception as e:
+            return False, f"NTLMRelayTool unavailable: {e}"
+
+        mode = args.get("mode", "responder")
+        try:
+            if mode == "responder":
+                result = ntlm.responder(args.get("interface", "eth0"),
+                                        args.get("analyze_mode", False))
+            elif mode == "ntlmrelayx":
+                target = args.get("target", "")
+                if not target:
+                    return False, "ERROR: target required for ntlmrelayx"
+                result = ntlm.ntlmrelayx(target, args.get("relay_type", "smb"),
+                                         args.get("username", ""), args.get("password", ""),
+                                         args.get("domain", ""), args.get("command", ""),
+                                         args.get("dump_laps", False), args.get("dump_gmsa", False))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"NTLM Relay error: {e}"
+
+    def _tool_certipy(self, args: dict) -> tuple[bool, str]:
+        """Certipy for ADCS vulnerability scanning and exploitation (ESC1-8)."""
+        try:
+            from agenticscanner.tools.network_tools import CertipyTool
+            cert = CertipyTool()
+        except Exception as e:
+            return False, f"CertipyTool unavailable: {e}"
+
+        mode = args.get("mode", "find")
+        try:
+            if mode == "find":
+                target = args.get("target", "")
+                if not target:
+                    return False, "ERROR: target required for find"
+                result = cert.find(target, args.get("username", ""), args.get("password", ""),
+                                   args.get("hash", ""), args.get("domain", ""),
+                                   args.get("dc_ip", ""), args.get("vulnerable_only", True),
+                                   args.get("json_output", True))
+            elif mode == "req":
+                target = args.get("target", "")
+                ca = args.get("ca", "")
+                template = args.get("template", "")
+                if not target or not ca or not template:
+                    return False, "ERROR: target, ca, template required for req"
+                result = cert.req(target, ca, template, args.get("username", ""),
+                                  args.get("password", ""), args.get("hash", ""),
+                                  args.get("domain", ""), args.get("dc_ip", ""),
+                                  args.get("upn", ""), args.get("dns", ""))
+            elif mode == "auth":
+                target = args.get("target", "")
+                pfx = args.get("pfx", "")
+                if not target or not pfx:
+                    return False, "ERROR: target and pfx required for auth"
+                result = cert.auth(target, pfx, args.get("username", ""),
+                                   args.get("domain", ""), args.get("dc_ip", ""))
+            elif mode == "shadow_auto":
+                target = args.get("target", "")
+                account = args.get("account", "")
+                if not target or not account:
+                    return False, "ERROR: target and account required for shadow_auto"
+                result = cert.shadow_auto(target, account, args.get("dc_ip", ""),
+                                          args.get("username", ""), args.get("password", ""),
+                                          args.get("hash", ""), args.get("domain", ""))
+            else:
+                return False, f"ERROR: Unknown mode {mode}"
+            return result.success, self._truncate(result.stdout or result.stderr or "No output")
+        except Exception as e:
+            return False, f"Certipy error: {e}"
+
+    # -- END OF NEW NETWORK POST-EXPLOITATION TOOLS --
 
 

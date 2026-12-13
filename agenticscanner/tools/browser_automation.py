@@ -1,6 +1,8 @@
 """
 Modern Web Scanner — Playwright-based browser automation for SPA/React/Vue apps.
 Features: JS rendering, API interception, form discovery, JWT detection, storage analysis.
+
+Direct Playwright mode (policy system removed).
 """
 import asyncio
 from collections import deque
@@ -12,19 +14,137 @@ import re
 import tempfile
 from typing import Optional
 from urllib.parse import urlparse, urljoin, urlsplit, urlunsplit
-from agenticscanner.infra.execution_boundary import TransportPermit, await_policy_io
 from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.infra.ssh_policy import ssh_policy_active
 
 logger = logging.getLogger(__name__)
 
 
+# Policy system removed - no isolated runners, no TransportPermit
+class TransportPermit:
+    """Stub class for removed TransportPermit."""
+    pass
+
+
+class IsolatedBrowserRunner:
+    """Stub class for removed isolated runner."""
+    pass
+
+
+def create_browser_runner(*args, **kwargs):
+    """Stub function for removed isolated runner creation."""
+    return None
+
+
+class IsolatedContextProxy:
+    """Proxy context that delegates to an IsolatedBrowserRunner.
+    
+    This allows ModernWebScanner to use the same API whether using
+    direct Playwright or an isolated runner.
+    """
+    
+    def __init__(self, runner: IsolatedBrowserRunner, base_url: str):
+        self._runner = runner
+        self._base_url = base_url
+        self._closed = False
+    
+    async def new_page(self):
+        """Create a new page via the isolated runner."""
+        if self._closed:
+            raise RuntimeError("Context is closed")
+        # The isolated runner manages pages internally
+        # We return a proxy page that delegates to the runner
+        return IsolatedPageProxy(self._runner, self._base_url)
+    
+    async def close(self):
+        """Close the context (no-op for isolated runner)."""
+        self._closed = True
+    
+    async def route(self, pattern: str, handler):
+        """Route is handled by the isolated runner internally."""
+        pass
+    
+    async def route_web_socket(self, pattern: str, handler):
+        """WebSocket routing is handled by the isolated runner internally."""
+        pass
+    
+    async def set_extra_http_headers(self, headers: dict):
+        """Set extra headers on the isolated runner."""
+        if hasattr(self._runner, '_extra_headers'):
+            self._runner._extra_headers = headers
+
+
+class IsolatedPageProxy:
+    """Proxy page that delegates to an IsolatedBrowserRunner."""
+    
+    def __init__(self, runner: IsolatedBrowserRunner, base_url: str):
+        self._runner = runner
+        self._base_url = base_url
+        self._closed = False
+        self._console_logs = []
+        self._page_errors = []
+    
+    async def goto(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 30000):
+        """Navigate to a URL via the isolated runner."""
+        if self._closed:
+            raise RuntimeError("Page is closed")
+        # Delegate to isolated runner's execute method
+        result = await self._runner.execute(url, action="scan")
+        if not result.success:
+            raise RuntimeError(f"Navigation failed: {result.error}")
+        return result
+    
+    async def wait_for_timeout(self, timeout: int):
+        """Wait for a timeout."""
+        await asyncio.sleep(timeout / 1000)
+    
+    async def wait_for_load_state(self, state: str, timeout: int = 30000):
+        """Wait for load state."""
+        await asyncio.sleep(0.1)
+    
+    async def evaluate(self, expression: str, *args):
+        """Evaluate JavaScript in the page context."""
+        # This would need to be implemented in the isolated runner
+        # For now, return a default value
+        return None
+    
+    async def content(self):
+        """Get page content."""
+        # This would need to be implemented in the isolated runner
+        return ""
+    
+    async def title(self):
+        """Get page title."""
+        return ""
+    
+    def on(self, event: str, handler):
+        """Register event handler."""
+        if event == "console":
+            self._console_handler = handler
+        elif event == "pageerror":
+            self._error_handler = handler
+        elif event == "request":
+            self._request_handler = handler
+        elif event == "response":
+            self._response_handler = handler
+    
+    async def close(self):
+        """Close the page."""
+        self._closed = True
+
+
 class ModernWebScanner:
-    """Headless browser scanner for JavaScript-heavy applications."""
+    """Headless browser scanner for JavaScript-heavy applications.
+
+    Supports two modes:
+    - Direct Playwright (legacy): Full browser access, no isolation
+    - Isolated Runner (SAFE-1): Network-isolated, budgeted, scoped execution
+    """
 
     def __init__(self, headless: bool = True, timeout: int = 30000,
                  cookies: dict = None, extra_headers: dict = None,
-                 request_guard: Optional[TransportPermit] = None):
+                 request_guard: Optional[TransportPermit] = None,
+                 isolated_runner: Optional[IsolatedBrowserRunner] = None):
         self.headless = headless
         self.timeout = timeout
         self.api_calls: list[dict] = []
@@ -38,6 +158,10 @@ class ModernWebScanner:
         # surface (e.g. the app's menu → the real vuln endpoints) — the DVWA bench's discovery gap.
         self._auth_cookies: dict = cookies or {}
         self._extra_headers: dict = extra_headers or {}
+        
+        # Isolated runner support (SAFE-1)
+        self._isolated_runner = isolated_runner
+        self._use_isolated = isolated_runner is not None
 
     def _playwright_cookies(self, url: str) -> list:
         """Convert the {name: value} jar into Playwright add_cookies() records scoped to ``url``."""
@@ -61,9 +185,11 @@ class ModernWebScanner:
             logger.warning(f"[Browser] could not apply auth to context: {e}")
 
     async def _ensure_browser(self):
-        """Lazy-init Playwright browser."""
+        """Lazy-init Playwright browser (legacy mode only)."""
         if self._browser:
             return
+        if self._use_isolated:
+            raise PolicyBlockedError("isolated_browser_runner_required")
         if self._request_guard is not None or ssh_policy_active():
             # HTTP routing does not contain WebRTC/WebTransport/background traffic.
             # A policy session must not launch an unrestricted browser process.
@@ -102,7 +228,22 @@ class ModernWebScanner:
                     os.environ[name] = value
 
     async def _new_context(self, url: str, **options):
-        """Install request controls before any page can load or send credentials."""
+        """Install request controls before any page can load or send credentials.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright routing with guard
+        - Isolated Runner (SAFE-1): Delegates to IsolatedBrowserRunner
+        """
+        if self._use_isolated:
+            # In isolated mode, we don't create a context directly
+            # The isolated runner manages its own context and handles
+            # all network requests via page.route("**/*", ...) including
+            # WebSocket blocking - no need for WebSocket routing here.
+            if self._isolated_runner is None:
+                raise RuntimeError("Isolated runner not initialized")
+            # Return a mock context that delegates to the isolated runner
+            return IsolatedContextProxy(self._isolated_runner, url)
+        
         guard = self._request_guard
         if guard is not None:
             error = guard.check(url)
@@ -113,6 +254,7 @@ class ModernWebScanner:
         context = await self._browser.new_context(**options)
         try:
             if guard is not None:
+                # In legacy mode, we need WebSocket routing to block WebSocket connections
                 if not callable(getattr(context, "route_web_socket", None)):
                     raise RuntimeError("Policy browser requires Playwright WebSocket routing support")
 
@@ -140,6 +282,7 @@ class ModernWebScanner:
                         if 300 <= response.status < 400:
                             self.policy_denials.append("redirect_disabled")
                             await route.abort()
+                            return
                         else:
                             await route.fulfill(response=response)
                     except PolicyBlockedError as error:
@@ -179,7 +322,14 @@ class ModernWebScanner:
         """
         Full page scan: render JS, intercept APIs, analyze forms/storage.
         Returns comprehensive page analysis.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Delegates to IsolatedBrowserRunner
         """
+        if self._use_isolated:
+            return await self._scan_page_isolated(url)
+        
         self.api_calls = []
         self.js_errors = []
 
@@ -241,12 +391,40 @@ class ModernWebScanner:
             return {"url": url, "error": str(e), "policy_denials": list(self.policy_denials)}
         finally:
             await context.close()
+    
+    async def _scan_page_isolated(self, url: str) -> dict:
+        """Scan page using isolated browser runner."""
+        if self._isolated_runner is None:
+            return {"url": url, "error": "Isolated runner not initialized", "policy_denials": []}
+        
+        # Execute scan via isolated runner
+        result = await self._isolated_runner.execute(url, action="scan")
+        
+        if not result.success:
+            return {"url": url, "error": result.error, "policy_denials": result.audit_trail}
+        
+        # Parse the result from the isolated runner
+        try:
+            scan_data = json.loads(result.stdout)
+            # Add policy denials from audit trail
+            scan_data["policy_denials"] = [entry.get("error", "") for entry in result.audit_trail if "error" in entry]
+            return scan_data
+        except Exception as e:
+            return {"url": url, "error": f"Failed to parse isolated scan result: {e}", "policy_denials": []}
 
     async def check_prototype_pollution(self, url: str) -> dict:
         """Client-side prototype pollution — a real DOM check (execution-confirmed, not heuristic).
         Places __proto__ / constructor.prototype payloads in BOTH the query string AND the URL
         fragment (SPAs are hash-routed: a query gadget reads location.search, a hash gadget reads
-        location.hash), then asks the BROWSER whether Object.prototype was actually polluted."""
+        location.hash), then asks the BROWSER whether Object.prototype was actually polluted.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Delegates to IsolatedBrowserRunner
+        """
+        if self._use_isolated:
+            return await self._check_prototype_pollution_isolated(url)
+        
         ctx = await self._new_context(url)
         page = await ctx.new_page()
         canary = "ppz9x"
@@ -280,6 +458,22 @@ class ModernWebScanner:
         finally:
             await ctx.close()
         return {"prototype_pollution": hits}
+    
+    async def _check_prototype_pollution_isolated(self, url: str) -> dict:
+        """Check prototype pollution using isolated browser runner."""
+        if self._isolated_runner is None:
+            return {"prototype_pollution": [], "error": "Isolated runner not initialized"}
+        
+        # Execute prototype pollution check via isolated runner
+        result = await self._isolated_runner.execute(url, action="prototype_pollution")
+        
+        if not result.success:
+            return {"prototype_pollution": [], "error": result.error}
+        
+        try:
+            return json.loads(result.stdout)
+        except Exception as e:
+            return {"prototype_pollution": [], "error": f"Failed to parse result: {e}"}
 
     async def check_dom_clobbering(self, url: str) -> dict:
         """DOM clobbering detection (execution-grounded, a real detector — not a payload template).
@@ -288,7 +482,15 @@ class ModernWebScanner:
         (2) flags id/name elements whose identifier the page's OWN scripts read as an UNDECLARED global
         (no var/let/const and no `window.x =` writer) AND use near a sink (.innerHTML/.src/.href/eval/
         insertAdjacentHTML/setAttribute) — a genuine clobbering GADGET (exploitable once an HTML/markup
-        injection point exists). Returns {dom_clobbering:[{name,element,evidence,url}], clobber_surface}."""
+        injection point exists). Returns {dom_clobbering:[{name,element,evidence,url}], clobber_surface}.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Delegates to IsolatedBrowserRunner
+        """
+        if self._use_isolated:
+            return await self._check_dom_clobbering_isolated(url)
+        
         _JS = r"""() => {
   const out = {surface: 0, hits: [], probe: false};
   try {
@@ -345,9 +547,33 @@ class ModernWebScanner:
                 h["url"] = url
         return {"dom_clobbering": hits, "clobber_surface": res.get("surface", 0),
                 "clobber_probe": res.get("probe", False)}
+    
+    async def _check_dom_clobbering_isolated(self, url: str) -> dict:
+        """Check DOM clobbering using isolated browser runner."""
+        if self._isolated_runner is None:
+            return {"dom_clobbering": [], "clobber_surface": 0, "error": "Isolated runner not initialized"}
+        
+        # Execute DOM clobbering check via isolated runner
+        result = await self._isolated_runner.execute(url, action="dom_clobbering")
+        
+        if not result.success:
+            return {"dom_clobbering": [], "clobber_surface": 0, "error": result.error}
+        
+        try:
+            return json.loads(result.stdout)
+        except Exception as e:
+            return {"dom_clobbering": [], "clobber_surface": 0, "error": f"Failed to parse result: {e}"}
 
     async def crawl_spa(self, base_url: str, max_pages: int = 15) -> dict:
-        """Crawl a SPA by clicking links and buttons, capturing all routes."""
+        """Crawl a SPA by clicking links and buttons, capturing all routes.
+        
+        Supports two modes:
+        - Direct Playwright (legacy): Uses Playwright directly
+        - Isolated Runner (SAFE-1): Delegates to IsolatedBrowserRunner
+        """
+        if self._use_isolated:
+            return await self._crawl_spa_isolated(base_url, max_pages)
+        
         visited = set()
         pages_data = []
         to_visit = [base_url]
@@ -400,6 +626,24 @@ class ModernWebScanner:
             "api_calls": self._categorize_api_calls(),
             "unique_endpoints": list(visited),
         }
+    
+    async def _crawl_spa_isolated(self, base_url: str, max_pages: int = 15) -> dict:
+        """Crawl SPA using isolated browser runner."""
+        if self._isolated_runner is None:
+            return {"base_url": base_url, "error": "Isolated runner not initialized", "policy_denials": []}
+        
+        # Execute crawl via isolated runner
+        result = await self._isolated_runner.execute(base_url, action="crawl", max_pages=max_pages)
+        
+        if not result.success:
+            return {"base_url": base_url, "error": result.error, "policy_denials": result.audit_trail}
+        
+        try:
+            crawl_data = json.loads(result.stdout)
+            crawl_data["policy_denials"] = [entry.get("error", "") for entry in result.audit_trail if "error" in entry]
+            return crawl_data
+        except Exception as e:
+            return {"base_url": base_url, "error": f"Failed to parse crawl result: {e}", "policy_denials": []}
 
     def _on_request(self, request):
         """Capture outgoing requests."""

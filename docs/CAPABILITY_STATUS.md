@@ -15,6 +15,7 @@
 | `ad_enum` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `add_finding` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `add_note` | Yes | Yes | Yes | local | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `api_audit` | Yes | Yes | Yes | reviewed_http | Advertised | Not recorded | Not recorded | Not recorded |
 | `api_bfla` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_bola` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `api_discover` | Yes | Yes | Yes | reviewed_wrapper | Advertised | [api-auth-command-policy](#api-auth-command-policy), [api-contract-runtime-coverage](#api-contract-runtime-coverage), [api-readable-operation-coverage](#api-readable-operation-coverage), [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -35,7 +36,7 @@
 | `cache_poison_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `clickjacking_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `cloud_enum` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `cmdi_test` | Yes | No | No | reviewed_http | Executor only; not advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `cmdi_test` | Yes | No | Yes | reviewed_http | Advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `commix_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `cors_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `crawl_and_extract_params` | Yes | No | No | reviewed_http | Executor only; not advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -65,11 +66,13 @@
 | `lfi_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `login` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [dispatcher-admission](#dispatcher-admission), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `login_and_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [protected-login-identity-proof](#protected-login-identity-proof), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `metasploit_execute` | Yes | Yes | Yes | blocked_external_runner | Advertised | Not recorded | Not recorded | Not recorded |
+| `metasploit_search` | Yes | Yes | Yes | blocked_external_runner | Advertised | Not recorded | Not recorded | Not recorded |
 | `multi_tool` | No | No | Yes | engine_dispatch | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `net_discover` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `nikto_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `nmap_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `nosqli_test` | Yes | No | No | reviewed_http | Executor only; not advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `nosqli_test` | Yes | No | Yes | reviewed_http | Advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `nuclei_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `open_redirect_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `privesc_enum` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -94,7 +97,7 @@
 | `ssl_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `ssrf_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `ssti_test` | Yes | Yes | Yes | reviewed_http | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
-| `stored_xss_test` | Yes | No | No | reviewed_http | Executor only; not advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
+| `stored_xss_test` | Yes | No | Yes | reviewed_http | Advertised | [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `subdomain_takeover_test` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `subfinder` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `theharvester` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
@@ -109,7 +112,7 @@
 | `zap_scan` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 | `zap_spider` | Yes | Yes | Yes | blocked_external_runner | Advertised | [catalog-contract](#catalog-contract), [safe-profile-acceptance](#safe-profile-acceptance) | Not recorded | Not recorded |
 
-Source counts: 96 executor handlers, 90 prompt-catalog entries, 91 function-call schemas.
+Source counts: 99 executor handlers, 93 prompt-catalog entries, 97 function-call schemas.
 
 Executor-only entries are not automatically exposed by this inventory. Their absence from the AI catalogs does not establish why they were omitted or whether they are ready for public use. `multi_tool` is routed by the engine rather than a `_tool_*` executor handler.
 
@@ -204,10 +207,10 @@ Kind: `regression`. Scope: `handler_logic`. Source references only.
 
 Native engine identity/method binding, actual baseline access observations, identity-scoped fallback attempts, both checkpoints and JSON history. Resume preserves opaque historical evidence without restoring live authentication; mid-call account changes stay incomplete. Tests use real method bodies, fake transports and temporary local sessions. Single-origin advisory access planning is not semantic authorization, whole-AI enforcement, detector completeness or lab/VM certification.
 
-- [tests/test_engine_identity_integration.py::test_native_planner_attempts_are_scoped_to_identity_and_method](../tests/test_engine_identity_integration.py#L64)
-- [tests/test_engine_identity_integration.py::test_real_checkpoint_and_resume_preserve_history_without_restoring_login](../tests/test_engine_identity_integration.py#L139)
-- [tests/test_engine_identity_integration.py::test_real_native_audit_binds_identity_and_persists_safe_snapshot](../tests/test_engine_identity_integration.py#L193)
-- [tests/test_engine_identity_integration.py::test_real_report_prefix_sanitizes_private_path_parameter](../tests/test_engine_identity_integration.py#L179)
+- [tests/test_engine_identity_integration.py::test_native_planner_attempts_are_scoped_to_identity_and_method](../tests/test_engine_identity_integration.py#L71)
+- [tests/test_engine_identity_integration.py::test_real_checkpoint_and_resume_preserve_history_without_restoring_login](../tests/test_engine_identity_integration.py#L146)
+- [tests/test_engine_identity_integration.py::test_real_native_audit_binds_identity_and_persists_safe_snapshot](../tests/test_engine_identity_integration.py#L200)
+- [tests/test_engine_identity_integration.py::test_real_report_prefix_sanitizes_private_path_parameter](../tests/test_engine_identity_integration.py#L186)
 
 ### protected-login-identity-proof
 
@@ -218,7 +221,7 @@ Shared protected-page login proof: anonymous denial plus post-login identity mar
 - [tests/test_login_verification_integration.py::test_real_async_login_requires_protected_identity_signal](../tests/test_login_verification_integration.py#L22)
 - [tests/test_login_verification_integration.py::test_native_login_commits_only_verified_new_identity](../tests/test_login_verification_integration.py#L91)
 - [tests/test_login_verification_integration.py::test_roles_do_not_share_sessions_or_administrator_access](../tests/test_login_verification_integration.py#L30)
-- [tests/test_login_verification_integration.py::test_session_liveness_rechecks_marker_and_anonymous_access](../tests/test_login_verification_integration.py#L124)
+- [tests/test_login_verification_integration.py::test_session_liveness_rechecks_marker_and_anonymous_access](../tests/test_login_verification_integration.py#L154)
 
 ### web-audit-incomplete-coverage
 
@@ -273,7 +276,7 @@ A deterministic offline AI-loop benchmark exercises the production action parser
 - [tests/test_ai_acceptance_unit.py::test_ai_acceptance_report_is_offline_and_machine_readable](../tests/test_ai_acceptance_unit.py#L9)
 - [tests/test_ai_acceptance_unit.py::test_ai_acceptance_reuses_advertised_tool_schema_for_validation](../tests/test_ai_acceptance_unit.py#L34)
 - [tests/test_ai_acceptance_unit.py::test_evaluate_ai_cli_emits_the_same_offline_contract](../tests/test_ai_acceptance_unit.py#L51)
-- [tests/test_exploit_guards.py::test_proof_looks_weak](../tests/test_exploit_guards.py#L55)
+- [tests/test_exploit_guards.py::test_proof_looks_weak](../tests/test_exploit_guards.py#L59)
 
 ### finding-lifecycle-journal
 

@@ -30,7 +30,7 @@ def engine(tmp_path=None):
     source = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AgenticPentestEngine")
     names = {"_coverage_worklist", "_planner_next_action", "_mark_cov_attempted", "_norm_base",
              "_companion_value", "_form_fields_for_base", "_build_param_url", "_coverage_surfaces",
-             "_cell_in_scope", "_try_resume", "_save_session"}
+             "_cell_in_scope", "_try_resume", "_save_session", "_safe_validate_web_coverage"}
     methods = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name in names]
     cls = ast.ClassDef(name="NativeMethods", bases=[], keywords=[], body=methods, decorator_list=[])
     namespace = {"datetime": datetime, "time": time, "logger": logging.getLogger(__name__)}

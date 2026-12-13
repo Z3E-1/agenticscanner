@@ -45,7 +45,7 @@ def test_real_form_probe_mutations_retain_session_csrf_and_submit(monkeypatch):
     assert transport.requests > 2
     from urllib.parse import parse_qs
     for request in transport.request_log:
-        assert request.method == "POST" and request.content_type == "form"
+        assert request.method == "POST" and request.content_type == "application/x-www-form-urlencoded"
         assert request.headers["Cookie"] == case.request.headers["Cookie"]
         params = parse_qs(request.body)
         assert params["csrf_token"] == ["fixture-csrf-token"]

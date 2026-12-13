@@ -145,77 +145,34 @@ def _operator_terminal_available():
 
 
 def _require_legacy_cli(legacy, command):
-    if not legacy:
-        console.print(f"[red]{command} has no protected execution profile. Use policy-enabled scan or explicitly select --legacy.[/red]")
-        raise typer.Exit(1)
+    # Policy system removed - all commands run in legacy mode
+    pass
 
 
 def _require_scan_policy(legacy, mode):
-    if legacy and mode:
-        raise ValueError("--legacy cannot be combined with --policy-mode")
-    if not legacy and not mode:
-        raise ValueError("Scans require --policy-mode and explicit budgets; --legacy selects unprotected compatibility behavior")
+    # Policy system removed - no policy validation needed
+    pass
 
 
 def _require_resume_policy(legacy, loaded):
-    if legacy and loaded.execution_policy is not None:
-        raise ValueError("--legacy cannot discard a saved execution policy")
-    if not legacy and loaded.execution_policy is None:
-        raise ValueError("A legacy session requires explicit --legacy; start a policy-enabled scan for protected execution")
+    # Policy system removed - no policy validation needed
+    pass
 
 
 def _check_policy_result(result):
-    if result.get("execution_policy", {}).get("status") == "incomplete":
-        console.print("[yellow]Scan incomplete: one or more profile actions were blocked or failed. See execution_policy in the report.[/yellow]")
-        raise typer.Exit(2)
+    # Policy system removed - no policy result checking
+    pass
 
 
 def _attach_cli_approval(engine):
-    executor = getattr(engine, "executor", None)
-    policy = getattr(executor, "execution_policy", None)
-    if policy is None or policy.mode != "approved":
-        return
-    if not _operator_terminal_available():
-        engine.close_session()
-        raise ValueError("Approved mode requires an interactive terminal")
-    from rich.text import Text
-    from agenticscanner.infra.operator_approval import ApprovalPrompt
-    executor._operator_approval = ApprovalPrompt(
-        render=lambda text: console.print(Panel(Text(text), title="Approve one action")),
-        ask=lambda: Prompt.ask("Allow this action? (y / n / stop)", choices=["y", "n", "stop"], default="n"),
-        stop=engine._control.stop,
-    )
+    # Policy system removed - no approval needed
+    pass
 
 
 def _scan_execution_policy(target, scope, mode, tools, max_calls, max_requests,
                            duration, window_start, window_end):
-    from agenticscanner.infra.execution_policy import ExecutionPolicy, PolicyMode
-
-    values = (tools, max_calls, max_requests, duration, window_start, window_end)
-    if not mode:
-        if any(value not in ("", None) for value in values):
-            raise ValueError("Policy options require --policy-mode")
-        return None
-    if mode not in ("observe", "bounded", "approved"):
-        raise ValueError("CLI policy mode must be observe, bounded or approved")
-    if not tools or any(value is None for value in (max_calls, max_requests, duration, window_start, window_end)):
-        raise ValueError("Policy requires tools, both budgets, duration and both test-window timestamps")
-    tool_names = [name.strip() for name in tools.split(",")]
-    if not all(tool_names):
-        raise ValueError("Policy tool list contains an empty name")
-    extra = [item.strip() for item in scope.split(",") if item.strip()]
-    targets = [target, *(item for item in extra if not item.startswith("!"))]
-    excludes = [item[1:] for item in extra if item.startswith("!")]
-    policy = ExecutionPolicy(targets=tuple(targets), excludes=tuple(excludes),
-                             allowed_tools=frozenset(tool_names), mode=PolicyMode(mode),
-                             max_calls=max_calls, max_requests=max_requests,
-                             duration_seconds=duration, window_start=window_start, window_end=window_end)
-    error = policy.continuation_error(target)
-    if error:
-        raise ValueError(f"Policy cannot start: {error}")
-    if mode == "approved" and not _operator_terminal_available():
-        raise ValueError("Approved mode requires an interactive terminal")
-    return policy
+    # Policy system removed - always return None (legacy mode)
+    return None
 
 
 def _startup_health_check(verbose: bool = False):
@@ -393,17 +350,10 @@ def scan(
     login_success_marker: str = typer.Option("", "--login-success-marker", help="Literal identity signal present only after login"),
     login_role: str = typer.Option("user", "--login-role", help="Declared identity label for verified login"),
     scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
-    policy_mode: str = typer.Option("", "--policy-mode", help="Experimental policy: observe, bounded or approved (not a sandbox)"),
-    policy_tools: str = typer.Option("", "--policy-tools", help="Explicit comma-separated policy tool allowlist"),
-    policy_max_calls: Optional[int] = typer.Option(None, "--policy-max-calls", help="Maximum admitted tool calls"),
-    policy_max_requests: Optional[int] = typer.Option(None, "--policy-max-requests", help="Maximum integrated HTTP attempts"),
-    policy_duration: Optional[float] = typer.Option(None, "--policy-duration", help="Maximum duration in seconds"),
-    policy_start: Optional[float] = typer.Option(None, "--policy-start", help="Test window start (UTC Unix timestamp)"),
-    policy_end: Optional[float] = typer.Option(None, "--policy-end", help="Test window end, exclusive (UTC Unix timestamp)"),
     language: str = typer.Option("", "--language", "--lang", help="Report language: tr, en, de, fr, es, ja, zh"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip initial authorization confirmation, not action approvals"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
-    legacy: bool = typer.Option(False, "--legacy", help="Explicit unprotected compatibility mode"),
+    legacy: bool = typer.Option(True, "--legacy", help="Legacy mode (policy system removed)"),
 ):
     """
     Single target agentic pentest v7. AI decides everything autonomously.
@@ -439,7 +389,7 @@ def scan(
         f"[bold]AI Provider:[/bold] {ai_label}\n"
         f"[bold]Profile:[/bold] {profile or 'default'}\n"
         f"[bold]Iterations:[/bold] {iterations}\n"
-        f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag and not policy_mode else 'Disabled'}\n"
+        f"[bold]RAG Knowledge:[/bold] {'Enabled' if rag else 'Disabled'}\n"
         f"[bold]Auth Cookies:[/bold] {'Set' if cookies else 'None'}\n"
         f"[bold]Auth Header:[/bold] {'Set' if auth_header else 'None'}\n"
         f"[bold]Extra Scope:[/bold] {scope or 'Auto'}\n"
@@ -456,19 +406,12 @@ def scan(
     if not target.startswith("http"):
         target = f"http://{target}"
 
-    try:
-        _require_scan_policy(legacy, policy_mode)
-        if login_url:
-            from agenticscanner.infra.auth_verification import validate_login_verification
-            validate_login_verification(login_url, login_verify_url, login_success_marker, login_role)
-        execution_policy = _scan_execution_policy(
-            target, scope, policy_mode, policy_tools, policy_max_calls, policy_max_requests,
-            policy_duration, policy_start, policy_end)
-    except ValueError as error:
-        console.print(f"[red]Invalid execution policy: {escape(str(error))}[/red]")
-        raise typer.Exit(1)
-    if execution_policy is not None:
-        console.print("[yellow]Experimental policy: not all network paths are contained; this is not a sandbox.[/yellow]")
+    if login_url:
+        from agenticscanner.infra.auth_verification import validate_login_verification
+        validate_login_verification(login_url, login_verify_url, login_success_marker, login_role)
+
+    # Policy system removed - always run in legacy mode
+    execution_policy = None
 
     # Keep a persistent OS lock inode until every startup/run/cleanup path exits.
     from urllib.parse import urlparse
@@ -483,7 +426,7 @@ def scan(
         raise typer.Exit(1)
     track_cli_resource(target_lock.close)
 
-    _ensure_ssh(connect=execution_policy is None)
+    _ensure_ssh(connect=True)
 
     # ── Scan Profiles ──
     SCAN_PROFILES = {
@@ -529,7 +472,6 @@ def scan(
         ai=ai_instance,
         enable_rag=rag,
         session_id=session_id if session_id else None,
-        execution_policy=execution_policy,
     )
     track_cli_resource(getattr(engine, "close_session", None))
     _attach_cli_approval(engine)
@@ -2095,11 +2037,43 @@ def evaluate_offline(
 
 
 @app.command(name="evaluate-local")
-def evaluate_local():
+def evaluate_local(
+    expanded: bool = typer.Option(False, "--expanded", help="Use expanded test matrix for cross-application benchmarks"),
+):
     """Run native web detectors against built-in in-memory application fixtures."""
     from agenticscanner.evaluation.local_runner import run_local_evaluation
-    result = asyncio.run(run_local_evaluation())
+    from agenticscanner.evaluation.local_fixtures import make_expanded_cases
+    cases = make_expanded_cases() if expanded else None
+    result = asyncio.run(run_local_evaluation(cases))
     typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+
+    # Print human-readable precision/recall/scope metrics summary
+    totals = result.get("totals", {})
+    status_counts = result.get("status_counts", {})
+    precision = totals.get("precision")
+    recall = totals.get("recall_tested_cells")
+    scope_cov = totals.get("scope_coverage")
+    tp = totals.get("true_positives", 0)
+    fp = totals.get("false_positives", 0)
+    missed = totals.get("missed", 0)
+    covered = totals.get("covered_units", 0)
+    declared = totals.get("declared_scope_units", 0)
+
+    typer.echo("\n" + "=" * 60)
+    typer.echo("DETECT-1 Metrics Summary")
+    typer.echo("=" * 60)
+    typer.echo(f"  Status:        tested={status_counts.get('tested', 0)} "
+               f"blocked={status_counts.get('blocked', 0)} "
+               f"error={status_counts.get('error', 0)}")
+    typer.echo(f"  True Positives: {tp}")
+    typer.echo(f"  False Positives: {fp}")
+    typer.echo(f"  Missed:         {missed}")
+    typer.echo(f"  Precision:      {precision:.3f}" if precision is not None else "  Precision:      N/A")
+    typer.echo(f"  Recall:         {recall:.3f}" if recall is not None else "  Recall:         N/A")
+    typer.echo(f"  Scope Coverage: {scope_cov:.3f} ({covered}/{declared})"
+               if scope_cov is not None else "  Scope Coverage: N/A")
+    typer.echo("=" * 60)
+
     if not result["regression_passed"]:
         raise typer.Exit(2)
 
@@ -2150,6 +2124,80 @@ def evaluate_template(kind: str = typer.Option("xss", "--kind", help="xss fixtur
     typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
     if not result["regression_passed"]:
         raise typer.Exit(2)
+
+
+# ═══════════════════════════════════════════════════════════════
+# FINDING LIFECYCLE - Triage / owner workflow (FIND-1)
+# ═══════════════════════════════════════════════════════════════
+
+@app.command(name="finding-lifecycle")
+def finding_lifecycle(
+    action: str = typer.Argument(..., help="snapshot | history | retest"),
+    target: str = typer.Option("", "--target", "-t", help="Target URL for snapshot/retest"),
+    signature: str = typer.Option("", "--signature", "-s", help="Finding signature for history"),
+    store: str = typer.Option("finding_lifecycle.sqlite3", "--store", help="Lifecycle store path"),
+    finding_json: str = typer.Option("", "--finding-json", help="Finding JSON for retest"),
+    outcome: str = typer.Option("", "--outcome", help="Retest outcome: resolved|still_vulnerable|inconclusive|blocked|error"),
+    scan_id: str = typer.Option("", "--scan-id", help="Scan ID for retest"),
+):
+    """Manage the finding lifecycle store: snapshot, history, and retest."""
+    import json as _json
+    from datetime import datetime as _dt
+    from pathlib import Path
+    from agenticscanner.reporting.finding_lifecycle import (
+        FindingLifecycleStore, update_finding_lifecycle, finding_signature,
+    )
+
+    store_path = Path(store)
+
+    if action == "snapshot":
+        if not target:
+            typer.echo("ERROR: --target is required for snapshot", err=True)
+            raise typer.Exit(1)
+        with FindingLifecycleStore(store_path) as st:
+            states = st.snapshot(target)
+        typer.echo(_json.dumps({"target": target, "findings": states}, indent=2, ensure_ascii=True))
+
+    elif action == "history":
+        if not signature:
+            typer.echo("ERROR: --signature is required for history", err=True)
+            raise typer.Exit(1)
+        with FindingLifecycleStore(store_path) as st:
+            events = st.history(signature, target if target else None)
+        typer.echo(_json.dumps({"signature": signature, "events": events}, indent=2, ensure_ascii=True))
+
+    elif action == "retest":
+        if not target:
+            typer.echo("ERROR: --target is required for retest", err=True)
+            raise typer.Exit(1)
+        if not finding_json:
+            typer.echo("ERROR: --finding-json is required for retest", err=True)
+            raise typer.Exit(1)
+        if outcome not in {"resolved", "still_vulnerable", "inconclusive", "blocked", "error"}:
+            typer.echo("ERROR: --outcome must be one of: resolved, still_vulnerable, inconclusive, blocked, error", err=True)
+            raise typer.Exit(1)
+        try:
+            finding = _json.loads(finding_json)
+        except _json.JSONDecodeError as e:
+            typer.echo(f"ERROR: Invalid --finding-json: {e}", err=True)
+            raise typer.Exit(1)
+        report = {
+            "target": target,
+            "scan_time": _dt.now().isoformat(),
+            "status": "completed",
+            "findings": [finding],
+        }
+        result = update_finding_lifecycle(
+            report,
+            store_path,
+            scan_id=scan_id or None,
+            retests=[{"finding": finding, "outcome": outcome}],
+        )
+        typer.echo(_json.dumps(result, indent=2, ensure_ascii=True))
+
+    else:
+        typer.echo(f"ERROR: Unknown action '{action}'. Use: snapshot, history, retest", err=True)
+        raise typer.Exit(1)
 
 
 @app.command(name="api-coverage-view")

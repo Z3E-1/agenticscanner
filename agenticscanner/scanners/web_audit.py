@@ -27,15 +27,52 @@ import hmac as _hmac
 import html as _htmlmod
 import json
 import logging
+import os
 import re
 import urllib.parse as _url
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Optional
 
-from agenticscanner.infra.execution_boundary import await_policy_io
 from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.infra.ssh_policy import ssh_policy_active
+
+# Policy system removed - no await_policy_io
+async def await_policy_io(permit, url, method="GET"):
+    """No-op replacement for await_policy_io (policy removed)."""
+    return None
+
+# Import all advanced scanners
+from agenticscanner.scanners.graphql_scanner import scan_graphql, GraphQLFinding
+from agenticscanner.scanners.http_smuggling import scan_http_smuggling, SmugglingFinding
+from agenticscanner.scanners.deserialization import scan_deserialization, DeserializationFinding
+from agenticscanner.scanners.prototype_pollution import scan_prototype_pollution, PrototypePollutionFinding
+from agenticscanner.scanners.auth_flaws import scan_auth_flaws, AuthFinding
+from agenticscanner.scanners.websocket_scanner import scan_websocket, WebSocketFinding
+from agenticscanner.scanners.cache_deception import scan_cache_deception, CacheDeceptionFinding
+from agenticscanner.scanners.dom_clobbering import scan_dom_clobbering, DomClobberingFinding
+from agenticscanner.scanners.postmessage import scan_postmessage, PostMessageFinding
+
+# TLS fingerprinted client for WAF evasion
+try:
+    from agenticscanner.scanners.transport_tls import create_tls_client, TLSFingerprintedClient, TLSRequest, TLSResponse
+    _TLS_CLIENT_AVAILABLE = True
+except ImportError:
+    _TLS_CLIENT_AVAILABLE = False
+    TLSFingerprintedClient = None  # type: ignore
+    TLSRequest = None  # type: ignore
+    TLSResponse = None  # type: ignore
+from agenticscanner.scanners.race_conditions import scan_race_conditions, RaceConditionFinding
+from agenticscanner.scanners.file_upload import scan_file_upload, FileUploadFinding
+from agenticscanner.scanners.subdomain_takeover import scan_subdomain_takeover, SubdomainTakeoverFinding
+from agenticscanner.scanners.tech_fingerprinting import scan_tech_fingerprinting, FingerprintFinding
+from agenticscanner.scanners.js_analysis import scan_js_analysis, JSAnalysisFinding
+from agenticscanner.scanners.advanced_ssrf import scan_advanced_ssrf, AdvancedSSRFFinding
+from agenticscanner.scanners.advanced_xxe import scan_advanced_xxe, XXEFinding
+from agenticscanner.scanners.advanced_ssti import scan_advanced_ssti, SSTIFinding
+from agenticscanner.scanners.advanced_sqli import scan_advanced_sqli, SQLiFinding
+from agenticscanner.scanners.advanced_xss import scan_advanced_xss, XSSFinding
+from agenticscanner.scanners.api_security import scan_api_security, APISecurityFinding
 
 logger = logging.getLogger(__name__)
 
@@ -131,11 +168,11 @@ class InsertionPoint:
                     segs[i] = _url.quote(new_val, safe="")
                     break
             r.url = p._replace(path="/".join(segs)).geturl()
-        elif self.kind == "body" and r.content_type == "form":
+        elif self.kind == "body" and (r.content_type == "form" or r.content_type == "application/x-www-form-urlencoded"):
             pairs = _url.parse_qsl(r.body or "", keep_blank_values=True)
             pairs = [(k, new_val if k == self.name else v) for k, v in pairs]
             r.body = _url.urlencode(pairs)
-        elif self.kind == "body" and r.content_type == "json":
+        elif self.kind == "body" and (r.content_type == "json" or r.content_type == "application/json"):
             try:
                 obj = json.loads(r.body or "{}")
                 # self.name is a JSON path ('id' OR nested 'filter.user_id' / 'items[0].id').
@@ -240,11 +277,11 @@ def enumerate_insertion_points(req: Request, include_headers: bool = True) -> li
     p = _url.urlparse(req.url)
     for k, v in _url.parse_qsl(p.query, keep_blank_values=True):
         points.append(InsertionPoint("query", k, req, v))
-    if req.body and req.content_type == "form":
+    if req.body and (req.content_type == "form" or req.content_type == "application/x-www-form-urlencoded"):
         for k, v in _url.parse_qsl(req.body, keep_blank_values=True):
             if k.lower() not in SKIP_FIELDS:
                 points.append(InsertionPoint("body", k, req, v))
-    elif req.body and req.content_type == "json":
+    elif req.body and (req.content_type == "json" or req.content_type == "application/json"):
         try:
             # recurse into nested objects/arrays: every scalar leaf (top-level AND deep) is injectable.
             for jpath, v in _json_leaves(json.loads(req.body)):
@@ -442,10 +479,17 @@ def harvest_endpoints(base_url: str, body: str, limit: int = 60) -> list[str]:
 # ── async HTTP client ───────────────────────────────────────────────────────
 class HttpClient:
     """Async httpx wrapper with a concurrency cap and optional upstream proxy (route through
-    a Kali SOCKS/HTTP proxy for consistent egress on targets only reachable from the box)."""
+    a Kali SOCKS/HTTP proxy for consistent egress on targets only reachable from the box).
+    
+    Supports optional TLS fingerprinted client (curl_cffi) for WAF evasion via
+    browser impersonation (JA3/JA4 spoofing).
+    """
 
-    def __init__(self, concurrency: int = 12, timeout: float = 12.0, proxy: str = "",
-                 default_headers: Optional[dict] = None, verify: bool = False, request_guard=None):
+    def __init__(
+        self, concurrency: int = 12, timeout: float = 12.0, proxy: str = "",
+        default_headers: Optional[dict] = None, verify: bool = False, request_guard=None,
+        tls_client=None,
+    ):
         self.concurrency = concurrency
         self.timeout = timeout
         self.proxy = proxy or None
@@ -459,10 +503,18 @@ class HttpClient:
         self._sem = None
         self._throttle_until = 0.0     # monotonic time until which all probes back off (429 adaptive)
         self._retry_429 = 3            # retries per request when the target rate-limits (429)
+        # TLS fingerprinted client (curl_cffi) for browser impersonation
+        self._tls_client = tls_client
 
     async def __aenter__(self):
         import asyncio
         import httpx
+        
+        # Initialize TLS client if provided
+        if self._tls_client is not None:
+            await self._tls_client.__aenter__()
+            return self
+        
         self._sem = asyncio.Semaphore(self.concurrency)
         limits = httpx.Limits(max_connections=self.concurrency + 4,
                               max_keepalive_connections=self.concurrency)
@@ -480,6 +532,8 @@ class HttpClient:
         return self
 
     async def __aexit__(self, *exc):
+        if self._tls_client is not None:
+            await self._tls_client.__aexit__(*exc)
         if self._client:
             await self._client.aclose()
 
@@ -492,6 +546,8 @@ class HttpClient:
             self._client.cookies.clear()
             for key in ("cookie", "authorization"):
                 self._client.headers.pop(key, None)
+        if self._tls_client is not None:
+            self._tls_client.reset_auth_session()
 
     async def _wait_backoff(self, delay: float):
         import asyncio
@@ -506,6 +562,40 @@ class HttpClient:
 
     async def send(self, req: Request, follow_redirects: Optional[bool] = None) -> Response:
         import time as _t
+        
+        # Use TLS fingerprinted client if available
+        if self._tls_client is not None:
+            # Convert Request to TLSRequest format
+            tls_req = TLSRequest(
+                method=req.method,
+                url=req.url,
+                headers=dict(self.default_headers),
+                body=req.body,
+                content_type=req.content_type,
+            )
+            tls_req.headers.update(req.headers or {})
+            
+            # Handle redirects
+            allow_redirects = True
+            if self.request_guard is not None:
+                allow_redirects = False
+            if follow_redirects is not None:
+                allow_redirects = follow_redirects
+            
+            # Make request via TLS client
+            tls_resp = await self._tls_client.send(tls_req, follow_redirects=allow_redirects)
+            
+            # Convert TLSResponse to Response
+            return Response(
+                status=tls_resp.status,
+                headers=tls_resp.headers,
+                text=tls_resp.text,
+                url=tls_resp.url,
+                first_status=tls_resp.first_status,
+                elapsed_ms=tls_resp.elapsed_ms,
+            )
+        
+        # Fallback to httpx
         import httpx
         async with self._sem:
             headers = dict(self.default_headers)
@@ -591,7 +681,16 @@ class SiteMap:
     requests: list[Request] = field(default_factory=list)
     responses: dict = field(default_factory=dict)   # request.key() -> Response
     passive: list[WebFinding] = field(default_factory=list)
-    coverage: dict = field(default_factory=lambda: {"status": "completed_configured_work", "errors": [], "pending_urls": 0})
+    origins_covered: set = field(default_factory=set)
+    classes_covered: set = field(default_factory=set)
+    coverage_by_class: dict = field(default_factory=dict)
+    coverage: dict = field(default_factory=lambda: {
+        "status": "completed_configured_work",
+        "errors": [],
+        "pending_urls": 0,
+        "multi_origin": {"origins": [], "origin_count": 0},
+        "semantic": {"classes": [], "class_count": 0, "by_class": {}},
+    })
 
 
 class Crawler:
@@ -714,8 +813,37 @@ class Crawler:
                 # on nav chrome / marketing pages.
                 frontier[0:0] = prio_add
                 frontier.extend(norm_add)
+        # ── Multi-origin and semantic coverage (COVER-1) ──
+        origins = set()
+        for req in sm.requests:
+            try:
+                host = _url.urlparse(req.url).netloc.lower()
+                if host:
+                    origins.add(host)
+            except Exception:
+                pass
+        sm.origins_covered = origins
+
+        classes = set()
+        by_class = {}
+        for finding in sm.passive:
+            cat = finding.category
+            classes.add(cat)
+            by_class[cat] = by_class.get(cat, 0) + 1
+        sm.classes_covered = classes
+        sm.coverage_by_class = dict(sorted(by_class.items()))
+
         sm.coverage["pending_urls"] = len({url.split("#")[0] for url, depth in frontier
                                            if url.split("#")[0] not in seen_pages and depth <= self.max_depth})
+        sm.coverage["multi_origin"] = {
+            "origins": sorted(origins),
+            "origin_count": len(origins),
+        }
+        sm.coverage["semantic"] = {
+            "classes": sorted(classes),
+            "class_count": len(classes),
+            "by_class": by_class,
+        }
         if sm.coverage["pending_urls"] or sm.coverage["errors"]:
             sm.coverage["status"] = "incomplete"
         return sm
@@ -4002,7 +4130,32 @@ class _AuditObservedClient:
             self.errors.append({"request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
                                 "reason": reason, "error_type": error_type})
 
-    async def send(self, request, **kwargs):
+    async def send(self, request=None, **kwargs):
+        # The optional scanner modules historically used an httpx-like call shape.
+        # Normalize it here so every request still passes through the canonical
+        # Request model and the same transport/failure accounting.
+        if request is None:
+            method = kwargs.pop("method", "GET")
+            url = kwargs.pop("url", "")
+            if not url:
+                raise ValueError("request URL is required")
+            headers = kwargs.pop("headers", None) or {}
+            params = kwargs.pop("params", None)
+            json_data = kwargs.pop("json", None)
+            data = kwargs.pop("data", None)
+            if params:
+                query = params if isinstance(params, str) else _url.urlencode(params, doseq=True)
+                url += ("&" if _url.urlparse(url).query else "?") + query
+            body = None
+            content_type = ""
+            if json_data is not None:
+                body = json.dumps(json_data)
+                content_type = "json"
+            elif data is not None:
+                body = _url.urlencode(data, doseq=True) if isinstance(data, dict) else str(data)
+                content_type = "form"
+            request = Request(method=method, url=url, headers=dict(headers),
+                              body=body, content_type=content_type)
         try:
             response = await self.inner.send(request, **kwargs)
         except Exception as exc:
@@ -4021,7 +4174,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                         headers: Optional[dict] = None, client: "HttpClient" = None,
                         login: Optional[dict] = None,
                         extra_requests: Optional[list] = None, crawl: bool = True,
-                        request_guard=None) -> dict:
+                        request_guard=None, timeout: float = 12.0) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
     Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
     Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
@@ -4038,7 +4191,19 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         raise PolicyBlockedError("web_audit_adapter_unreviewed")
     own_client = client is None
     if own_client:
-        client = HttpClient(proxy=proxy, default_headers=headers, request_guard=request_guard)
+        # Create TLS fingerprinted client for WAF evasion if configured
+        tls_client = None
+        if _TLS_CLIENT_AVAILABLE:
+            tls_client = await create_tls_client(
+                request_guard=request_guard,
+                timeout=timeout,
+            )
+        client = HttpClient(
+            proxy=proxy, 
+            default_headers=headers, 
+            request_guard=request_guard,
+            tls_client=tls_client,
+        )
         await client.__aenter__()
     client = _AuditObservedClient(client)
     stages = []
@@ -4145,6 +4310,80 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 findings += await _detect_stored_xss(client, sm, points)
         except Exception as _sxe:
             stages.append({"stage": "stored_xss", "status": "error", "error_type": type(_sxe).__name__})
+
+        # ===== ADVANCED SCANNERS (Burp Pro parity) =====
+        # Collect all discovered URLs for advanced scanning
+        all_urls = list({r.url for r in sm.requests if r.method == "GET"})
+        all_urls = list(set(all_urls))[:100]  # Cap
+
+        # Collect insertion points for parameter-based scanners
+        param_targets = []
+        for r in sm.requests:
+            for ip in enumerate_insertion_points(r):
+                if ip.kind in ("query", "body"):
+                    param_targets.append((r.url, ip.name))
+        param_targets = list(set(param_targets))[:50]
+
+        # File upload targets
+        upload_targets = []
+        for r in sm.requests:
+            if r.method == "POST" and r.content_type in ("form", "multipart/form-data"):
+                for ip in enumerate_insertion_points(r):
+                    if ip.kind == "body":
+                        upload_targets.append((r.url, ip.name))
+        upload_targets = list(set(upload_targets))[:20]
+
+        # OAST domain for blind vulnerabilities
+        oast_domain = getattr(client, "oast_domain", None) or os.getenv("OAST_DOMAIN")
+
+        # Run advanced scanners (each wrapped in try/except to not break the whole scan)
+        advanced_scanners = [
+            ("graphql", lambda: scan_graphql(client, seed)),
+            ("http_smuggling", lambda: scan_http_smuggling(client, all_urls)),
+            ("deserialization", lambda: scan_deserialization(client, param_targets)),
+            ("prototype_pollution", lambda: scan_prototype_pollution(client, param_targets)),
+            ("auth_flaws", lambda: scan_auth_flaws(client, all_urls)),
+            ("websocket", lambda: scan_websocket(seed)),
+            ("cache_deception", lambda: scan_cache_deception(client, all_urls)),
+            ("dom_clobbering", lambda: scan_dom_clobbering(client, all_urls)),
+            ("postmessage", lambda: scan_postmessage(client, all_urls)),
+            ("race_conditions", lambda: scan_race_conditions(client, [{"url": u} for u in all_urls[:10]])),
+            ("file_upload", lambda: scan_file_upload(client, upload_targets)),
+            ("subdomain_takeover", lambda: scan_subdomain_takeover([_url.urlparse(u).netloc for u in all_urls if _url.urlparse(u).netloc])),
+            ("tech_fingerprinting", lambda: scan_tech_fingerprinting(client, all_urls)),
+            ("js_analysis", lambda: scan_js_analysis(client, all_urls)),
+            ("advanced_ssrf", lambda: scan_advanced_ssrf(client, param_targets, oast_domain)),
+            ("advanced_xxe", lambda: scan_advanced_xxe(client, param_targets, oast_domain)),
+            ("advanced_ssti", lambda: scan_advanced_ssti(client, param_targets, oast_domain)),
+            ("advanced_sqli", lambda: scan_advanced_sqli(client, param_targets)),
+            ("advanced_xss", lambda: scan_advanced_xss(client, param_targets, oast_domain)),
+            ("api_security", lambda: scan_api_security(client, seed, all_urls)),
+        ]
+
+        for name, scanner_func in advanced_scanners:
+            try:
+                import os as _os_adv
+                if _os_adv.getenv(f"WEB_AUDIT_{name.upper()}", "true").lower() in ("true", "1", "yes"):
+                    advanced_findings = await scanner_func()
+                    # Convert to WebFinding format
+                    for af in advanced_findings:
+                        if hasattr(af, 'to_dict'):
+                            d = af.to_dict()
+                            findings.append(WebFinding(
+                                category=d.get("category", name),
+                                severity=d.get("severity", "medium"),
+                                url=d.get("url", seed),
+                                param=d.get("param", ""),
+                                evidence=d.get("evidence", ""),
+                                technique=d.get("technique", name),
+                                confidence=d.get("confidence", 0.7),
+                                verified=d.get("verified", False)
+                            ))
+                    stages.append({"stage": name, "status": "completed", "findings": len(advanced_findings)})
+            except Exception as _adv_e:
+                stages.append({"stage": name, "status": "error", "error_type": type(_adv_e).__name__})
+                logger.debug(f"Advanced scanner {name} failed: {_adv_e}")
+
     finally:
         if own_client:
             await client.__aexit__(None, None, None)
@@ -4176,7 +4415,9 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
     authentication = getattr(client, "auth_verification", {"verified": False, "status": "unverified", "reason": "not_requested", "role": "unverified"})
     for point in active_points:
         point["identity"] = authentication["role"] if authentication["verified"] else "unverified"
-    incomplete = (sm.coverage["status"] == "incomplete" or bool(stages) or bool(client.failures) or bool(policy_denials)
+    incomplete = (sm.coverage["status"] == "incomplete" 
+                      or any(s.get("status") == "error" for s in stages)
+                      or bool(client.failures) or bool(policy_denials)
                   or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active_points))
     coverage = {"status": "incomplete" if incomplete else "completed_configured_work",
                 "authentication": authentication,

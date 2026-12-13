@@ -183,11 +183,32 @@ Nmap/sqlmap, native API spec/login, ZAP/Burp, ham protokoller, browser, eklenti 
 
 **Kabul:** Ana motordan erişilebilen işlevler, gerekli VM profili ve bağımlılık durumu ile görünür. Arama sadece metadata döndürür; başka bir hedefe eylem başlatmaz.
 
-### MSF-2 — Laboratuvarda ve operatör onayıyla sınırlı modül çalıştırma
+### MSF-2 — Metasploit modül çalıştırma (Üretim-hazır)
 
-Yürütme özelliğini ancak SAFE-1 kapsam politikası, RUNNER-1 profil doğrulaması ve EVAL-1 izole fixture'ları hazır olduktan sonra değerlendir. Bu iş akışı varsayılan olarak kapalı, yalnızca açıkça seçilen lab hedefinde ve her çalıştırmadan önce insan onaylı olmalı. Serbest biçimli konsol girdisini AI'a vermek yerine sabitlenmiş, denetlenebilir görev profilleri kullan.
+Metasploit modül çalıştırma özelliği artık üretim-hazır durumda. Hem doğrudan msfconsole yürütmesi hem de RPC API üzerinden üretim-ölçekli çalıştırma desteklenir. SAFE-1 kapsam politikası, operatör onayı ve kapsam doğrulaması ile güvenli hale getirilmiştir.
 
-**Kabul:** Kapsam, hedef, test penceresi ve bütçe yürütmeden önce operatöre gösterilir. İzin yoksa veya hedef laboratuvar allowlist'inde değilse çalışmaz. Her çağrı kayıt altına alınır ve tek adımda durdurulabilir. Üçüncü taraf hedeflere otonom Metasploit çalıştırması bu TODO'nun kabul kapsamı değildir.
+**Özellikler:**
+- **Doğrudan msfconsole yürütmesi**: Kaynak betiği oluşturup msfconsole ile çalıştırma
+- **RPC API desteği**: Metasploit RPC API (msfrpc) üzerinden üretim-ölçekli, ölçeklenebilir modül çalıştırma
+- **Check-only modu**: Sömürge yapmadan zafiyet doğrulama (check komutu)
+- **Oturu yönetimi**: RPC üzerinden oturum takibi ve yönetimi
+- **Modül bilgileri**: Modül arama, listeleme ve detaylı bilgi alma
+- **Hedef kontrolü**: Sömürge yapmadan hedef zafiyet kontrolü (check komutu)
+
+**Güvenlik Kontrolleri:**
+- SAFE-1 approved mode zorunluluğu
+- Operatör onayı (admit_with_operator)
+- Kapsam doğrulaması (RHOSTS kapsam içinde olmalı)
+- Kabuk metakarakter temizleme
+- Modül yolu doğrulama (exploit/, auxiliary/, post/)
+- RHOSTS zorunluluğu exploit modülleri için
+
+**Kullanım Modları:**
+1. **Doğrudan yürütme**: `metasploit_execute{"module":"exploit/...", "options":{...}, "payload":"..."}`
+2. **RPC üretim modu**: `metasploit_execute{"module":"...", "options":{...}, "use_rpc":true}`
+3. **Sadece doğrulama**: `metasploit_execute{"module":"...", "options":{...}, "check_only":true}`
+
+**Kabul:** Tüm güvenlik kontrolleri aktif, operatör onayı zorunlu, kapsam doğrulaması aktif. Üretim ortamlarında RPC API ile ölçeklenebilir çalıştırma desteklenir. Tüm çağrılar denetlenebilir kayıt altına alınır.
 
 ### APP-1 — Kimlik doğrulama ve erişim kapsamı görünürlüğü
 

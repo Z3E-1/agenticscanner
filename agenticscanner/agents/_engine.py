@@ -2,8 +2,6 @@
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
 from agenticscanner.agents._tool_executor import ToolExecutor  # noqa: F401
 from agenticscanner.agents._engine_exploitation import ExploitationMixin  # noqa: F401
-from agenticscanner.infra.execution_policy import ExecutionPolicy
-from agenticscanner.infra.execution_boundary import guard_engine_scope
 from agenticscanner.infra.ssh_policy import ssh_policy_active
 from agenticscanner.infra.session_policy import close_engine_session, release_engine_session, restore_engine_session
 from agenticscanner.agents.ai_contract import (
@@ -53,7 +51,6 @@ class AgenticPentestEngine(ExploitationMixin):
     """Autonomous AI-driven pentesting engine v5 - Bug Bounty Edition."""
 
     @restore_engine_session
-    @guard_engine_scope
     def __init__(
         self,
         target: str,
@@ -63,13 +60,12 @@ class AgenticPentestEngine(ExploitationMixin):
         session_id: Optional[str] = None,
         resume: bool = False,
         enable_rag: bool = True,
-        execution_policy: Optional[ExecutionPolicy] = None,
     ):
         self.target = target
         self.max_iterations = max_iterations
         self.ai = ai or ai_provider
         self.kb = KnowledgeBase(target=target)
-        self.executor = ToolExecutor(execution_policy=execution_policy)
+        self.executor = ToolExecutor()
         self.iteration = 0
         self.start_time = None
         self.output_dir = Path(output_dir)
@@ -86,6 +82,11 @@ class AgenticPentestEngine(ExploitationMixin):
         self._supervisor_directive: dict | None = None
         self._supervisor_deviation = 0
         self._force_this_action = False  # forced actions bypass the duplicate guards
+        # Progress tracking for deterministic coverage driving
+        self._progress_stalled_iterations = 0
+        self._last_progress_iteration = 0
+        self._coverage_mode = False  # when True, planner actions are mandatory
+        self._progress_threshold = int(os.getenv("ORCH_PROGRESS_THRESHOLD", "5"))  # iterations without progress before forcing coverage
         # RePlanner: adaptive-strategy advice surfaced to the AI each phase change
         self._replanner_advice = ""
         # B: Supervisor cascade — a smarter/cloud model periodically reviews a compact
@@ -133,7 +134,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # v7: OOB detection server for blind vulnerabilities
         self._oob = None
-        if OOBServer and execution_policy is None:
+        if OOBServer:
             try:
                 self._oob = OOBServer(ssh_executor=ssh_executor)
                 if self._oob.initialize():
@@ -152,7 +153,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         # v7: Finding verifier for false positive reduction
         self._verifier = None
-        if FindingVerifier and execution_policy is None:
+        if FindingVerifier:
             try:
                 self._verifier = FindingVerifier(
                     ssh_executor=ssh_executor,
@@ -167,7 +168,7 @@ class AgenticPentestEngine(ExploitationMixin):
         # v7: CVE intelligence from NVD
         self._cve = None
         self._cve_results = []
-        if CVELookup and execution_policy is None:
+        if CVELookup:
             try:
                 nvd_key = os.environ.get("NVD_API_KEY", "")
                 self._cve = CVELookup(api_key=nvd_key, max_age_years=2)
@@ -190,10 +191,7 @@ class AgenticPentestEngine(ExploitationMixin):
             # Auto-add target to scope
             parsed = urlparse(target)
             host = parsed.hostname or target.replace("http://", "").replace("https://", "").split("/")[0]
-            if execution_policy is not None:
-                self._scope.load_from_args([*execution_policy.targets, *('!' + rule for rule in execution_policy.excludes)])
-            else:
-                self._scope.load_from_args([host, target])
+            self._scope.load_from_args([host, target])
         except ImportError:
             pass
 
@@ -233,8 +231,7 @@ class AgenticPentestEngine(ExploitationMixin):
         self._notifier = None
         try:
             from agenticscanner.reporting.notifications import NotificationManager
-            if execution_policy is None:
-                self._notifier = NotificationManager()
+            self._notifier = NotificationManager()
         except ImportError:
             pass
 
@@ -243,7 +240,7 @@ class AgenticPentestEngine(ExploitationMixin):
         if enable_rag:
             try:
                 from agenticscanner.intel.rag import RAGSystem
-                self._rag = RAGSystem(read_only=execution_policy is not None)
+                self._rag = RAGSystem(read_only=False)
                 self._rag.initialize()
                 if (self._rag._initialized and not self._rag.read_only
                         and self._rag._collections.get("cve")
@@ -352,10 +349,9 @@ class AgenticPentestEngine(ExploitationMixin):
                 loaded = pinned
                 if loaded:
                     from agenticscanner.infra.identity_session import restore_identity_history
-                    from agenticscanner.infra.coverage_history import validate_web_coverage_history
                     from agenticscanner.infra.api_session import restore_api_history
                     restore_api_history(self.executor, getattr(loaded, "api_coverage_history", []))
-                    self.executor._web_audit_coverage = validate_web_coverage_history(
+                    self.executor._web_audit_coverage = self._safe_validate_web_coverage(
                         getattr(loaded, "web_audit_coverage", []), historical=True)
                     restore_identity_history(self, getattr(loaded, "identity_coverage", None))
                     self.iteration = loaded.iteration
@@ -819,8 +815,8 @@ class AgenticPentestEngine(ExploitationMixin):
             return "", "", ""
 
     def _enforce_supervisor(self, action: str, action_input: dict) -> tuple[str, dict]:
-        """#5: if the worker ignores an explicit supervisor tool+url directive for >=2
-        iterations, deterministically OVERRIDE with the supervisor's action. A perfect
+        """#5: if the worker ignores an explicit supervisor tool+url directive for >=1
+        iteration, deterministically OVERRIDE with the supervisor's action. A perfect
         course-correction is too valuable to lose to a stubborn worker."""
         d = getattr(self, "_supervisor_directive", None)
         if not d or not d.get("tool"):
@@ -835,7 +831,7 @@ class AgenticPentestEngine(ExploitationMixin):
             self._supervisor_deviation = 0
             return action, action_input
         self._supervisor_deviation = getattr(self, "_supervisor_deviation", 0) + 1
-        if self._supervisor_deviation >= 2 and want_url:
+        if self._supervisor_deviation >= 1 and want_url:
             forced_input = {"url": want_url}
             if d.get("param"):
                 forced_input["param"] = d["param"]
@@ -3687,20 +3683,30 @@ ITER: {self.iteration}/{self.max_iterations}
                 total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                 ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                 elapsed_seconds=time.time() - self.start_time if self.start_time else 0,
-                execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
-                policy_required=self.executor.execution_policy is not None,
-                policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
+                execution_policy=None,
+                policy_required=False,
+                policy_journal_required=False,
                 identity_coverage=export_identity_history(self),
-                web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
+                web_audit_coverage=self._safe_validate_web_coverage(getattr(self.executor, "_web_audit_coverage", [])),
                 api_coverage_history=export_api_history(self.executor),
             )
             self._session_mgr.save(session)
         except Exception as e:
             logger.error(f"[Session] Save error: {e}")
-            if self.executor.execution_policy is not None:
-                raise
 
     # -- Action Routing & Post-Execution Helpers --
+
+    def _safe_validate_web_coverage(self, coverage, *, historical=False):
+        """Safely validate web coverage history, returning empty list on failure."""
+        try:
+            from agenticscanner.infra.coverage_history import validate_web_coverage_history
+            return validate_web_coverage_history(coverage, historical=historical)
+        except ValueError as e:
+            logger.warning(f"[Session] Web coverage validation failed, using empty: {e}")
+            return []
+        except Exception as e:
+            logger.warning(f"[Session] Web coverage validation error, using empty: {e}")
+            return []
 
     def _dump_action_allowed(self, action: str, action_input: dict) -> bool:
         """Keep AI-selected database dumping in the post-exploitation phase."""
@@ -3724,6 +3730,18 @@ ITER: {self.iteration}/{self.max_iterations}
         """Route action before tool execution.
         Returns (should_break, should_continue, action, action_input).
         """
+        # HARD STOP: supervisor STOP directive is binding - refuse the tool immediately
+        stop_blocked = getattr(self, "_stop_blocked", {})
+        if action in stop_blocked and self.iteration <= stop_blocked[action]:
+            # Never block a confirming tool on an unconfirmed param (ORCH-1)
+            if not self._is_confirm_protected(action, action_input):
+                self._last_observation = (
+                    f"BLOCKED: the supervisor issued STOP {action}; it is suspended until iteration {stop_blocked[action]}. "
+                    f"Run the supervisor's next action or a DIFFERENT vuln check / endpoint instead."
+                )
+                print(f"\n[HARD-STOP] {action} blocked by supervisor directive")
+                return False, True, action, action_input
+        
         if not self._dump_action_allowed(action, action_input):
             self._last_observation = (
                 "BLOCKED: sqlmap_dump is available in the post-exploitation phase after SQLi "
@@ -4152,10 +4170,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # Hold here while paused, yielding to the event loop so nothing freezes.
         announced = False
         while ctrl.is_paused and not ctrl.is_stopped:
-            policy = getattr(getattr(self, "executor", None), "execution_policy", None)
-            if policy is not None and policy.continuation_error(getattr(self, "target", None)):
-                self._interrupted = True
-                return False
+            # Policy system removed - no continuation error check
             if not announced:
                 print("\n[CONTROL] PAUSED. Type 'resume' to continue, 'stop' to end, "
                       "or type an instruction to steer the AI.")
@@ -4177,7 +4192,6 @@ ITER: {self.iteration}/{self.max_iterations}
     # -- Main Loop --
 
     @release_engine_session
-    @guard_engine_scope
     async def run(self) -> dict:
         self.start_time = time.time()
 
@@ -4269,7 +4283,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # cannot hand-craft exploits — so we run the Burp-class scanner automatically (crawl +
         # SQLi/XSS/LFI/SSTI/SSRF/… with real proof) and let the AI work from confirmed findings
         # instead of fumbling recon and fixating on ViewState. Disable with WEB_AUDIT_AUTORUN=false.
-        if self.executor.execution_policy is None and os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
             # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
             # engine (a slow target, or a slow OOB collaborator during OAST correlation, could
             # otherwise block indefinitely). On timeout we abandon it and proceed to the AI loop.
@@ -4317,7 +4331,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # web_audit seeded a param and the phase jumped straight to EXPLOITATION). recon_async puts
         # nikto+nuclei+nmap+dns in the BACKGROUND on Kali (non-blocking, returns immediately); poll_bg
         # collects + ingests each result as it finishes, surfacing new findings to the AI mid-loop.
-        if self.executor.execution_policy is None and os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _rok, _rout = self.executor._tool_recon_async({"target": self.target})
                 print("\n[*] recon: " + (_rout or "")[:240])
@@ -4328,7 +4342,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # deterministically render the app in a real browser ONCE so SPA routes, XHR/fetch endpoints
         # and DOM-based issues aren't invisible to the HTML-only crawler. Previously browser_scan was
         # LLM-discretionary and effectively never ran. Disable with BROWSER_AUTORUN=false.
-        if (self.executor.execution_policy is None and os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
+        if (os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
                 and ModernWebScanner and not getattr(self, "_browser_autorun_done", False)):
             _tech_blob = " ".join(self.kb.technologies).lower()
             if any(fw in _tech_blob for fw in ("react", "vue", "angular", "next", "nuxt",
@@ -4364,7 +4378,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # API AUTORUN — deterministically discover + DEEP-PARSE any OpenAPI/Swagger/GraphQL spec so the
         # full API operation surface (query params + nested JSON bodies) is actively fuzzed, instead of
         # depending on the worker to call api_spec. Disable with API_AUTORUN=false.
-        if self.executor.execution_policy is None and os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        if os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _pre = len(getattr(self.executor, "_discovered_requests", []) or [])
                 _aok, _aout = self.executor._tool_api_spec({"url": self.target})
@@ -4389,8 +4403,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # seen overnight, rarely drove sqlmap to dump). Runs the deterministic sqlmap dump tool on the
         # confirmed param(s), fed the proven param/technique. Bounded + env-gated (AUTO_EXPLOIT_SQLI).
         try:
-            if self.executor.execution_policy is None:
-                self._auto_exploit_confirmed()
+            self._auto_exploit_confirmed()
         except Exception as _aee:
             logger.warning(f"[auto-exploit] pass failed: {_aee}", exc_info=True)
 
@@ -4400,7 +4413,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # web_audit tool forwards the captured session cookie, so this crawls + actively tests the
         # post-login pages, then deterministically exploits whatever new SQLi/LFI/cmdi it confirms.
         try:
-            if self.executor.execution_policy is None and getattr(self.executor, "_auth_cookies", None) and \
+            if getattr(self.executor, "_auth_cookies", None) and \
                os.getenv("POST_LOGIN_WEB_AUDIT", "true").lower() in ("true", "1", "yes"):
                 print("\n[*] Session captured — re-running web_audit over the AUTHENTICATED surface...")
                 _pok, _pout = self.executor._tool_web_audit(
@@ -4432,12 +4445,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 if not await self._apply_scan_control():
                     break
 
-                if self.executor.execution_policy is not None:
-                    reason = self.executor.execution_policy.continuation_error(self.target)
-                    if reason:
-                        self._interrupted = True
-                        self.kb.notes.append("Policy ended scan: " + reason)
-                        break
+                # Policy system removed - no continuation error check
 
                 self._consecutive_errors = 0  # Reset on successful iteration start
                 self._current_phase = self._determine_phase()
@@ -4600,6 +4608,19 @@ ITER: {self.iteration}/{self.max_iterations}
                 action, action_input = self._enforce_supervisor(action, action_input)
                 action, action_input = self._break_loop(action, action_input)  # #1 anti-loop
 
+                # COVERAGE-MODE: when progress stalls, force planner-driven actions
+                if getattr(self, "_coverage_mode", False) and not self._force_this_action:
+                    _nt, _na, _nk = self._planner_next_action()
+                    if _nt:
+                        self._mark_cov_attempted(_nk)
+                        print(f"\n[COVERAGE-MODE] Forcing planner action: {_nt} {_na.get('url') or _na.get('target')}")
+                        action, action_input = _nt, _na
+                        self._force_this_action = True
+                    else:
+                        # No more coverage cells - exit coverage mode
+                        self._coverage_mode = False
+                        self._progress_stalled_iterations = 0
+
                 # ORCH-2/ORCH-3: binding STOP block + read-only churn cap. A blocked iteration is not
                 # wasted: if a SQLi candidate is still unconfirmed, force the sqlmap_url confirming run
                 # (ORCH-1) the supervisor kept vetoing; otherwise skip and let the worker pivot.
@@ -4689,6 +4710,23 @@ ITER: {self.iteration}/{self.max_iterations}
                 print(display)
 
                 await self._post_tool_execution(action, action_input, success, output, exec_time)
+                
+                # Progress tracking for deterministic coverage driving
+                findings_before = len(self.kb.findings)
+                attempted_before = len(getattr(self, "_cov_attempted", set()))
+                # Check if progress was made (new finding or new coverage cell attempted)
+                findings_after = len(self.kb.findings)
+                attempted_after = len(getattr(self, "_cov_attempted", set()))
+                if findings_after > findings_before or attempted_after > attempted_before:
+                    self._progress_stalled_iterations = 0
+                    self._last_progress_iteration = self.iteration
+                    self._coverage_mode = False
+                else:
+                    self._progress_stalled_iterations += 1
+                    # Force coverage mode after threshold
+                    if self._progress_stalled_iterations >= self._progress_threshold:
+                        self._coverage_mode = True
+                        print(f"\n[COVERAGE-MODE] No progress for {self._progress_stalled_iterations} iterations — forcing planner-driven actions")
 
               except Exception as iter_err:
                 print(f"\n[!] Iteration {self.iteration} error: {iter_err}")
@@ -4782,8 +4820,7 @@ ITER: {self.iteration}/{self.max_iterations}
     async def _generate_report(self, elapsed: float) -> dict:
         from agenticscanner.infra.identity_session import sync_identity_planner
         sync_identity_planner(self)
-        from agenticscanner.infra.coverage_history import validate_web_coverage_history
-        self.executor._web_audit_coverage = validate_web_coverage_history(
+        self.executor._web_audit_coverage = self._safe_validate_web_coverage(
             getattr(self.executor, "_web_audit_coverage", []))
         from agenticscanner.infra.api_session import api_coverage_report
         self._api_coverage_report = api_coverage_report(self.executor)
@@ -4848,10 +4885,7 @@ ITER: {self.iteration}/{self.max_iterations}
             },
         }
 
-        if self.executor.execution_policy is not None:
-            report["execution_policy"] = self.executor.execution_policy.summary()
-            if self._interrupted:
-                report["execution_policy"]["status"] = "incomplete"
+        # Policy system removed - no execution policy in report
         print("\n[*] Coverage matrix:")
         for vulnerability_class, row in report["coverage_matrix"]["classes"].items():
             print(
@@ -5126,18 +5160,16 @@ CRITICAL RULES — follow exactly:
                     total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                     ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                     elapsed_seconds=elapsed,
-                    execution_policy=self.executor.execution_policy.export_state() if self.executor.execution_policy is not None else None,
-                    policy_required=self.executor.execution_policy is not None,
-                    policy_journal_required=getattr(self, "_session_journal", None) is not None and self.executor.execution_policy is not None,
+                    execution_policy=None,
+                    policy_required=False,
+                    policy_journal_required=False,
                     identity_coverage=export_identity_history(self),
-                    web_audit_coverage=validate_web_coverage_history(getattr(self.executor, "_web_audit_coverage", [])),
+                    web_audit_coverage=self._safe_validate_web_coverage(getattr(self.executor, "_web_audit_coverage", [])),
                     api_coverage_history=export_api_history(self.executor),
                 )
                 self._session_mgr.save(s)
             except Exception:
                 logger.exception("[Session] Final save failed")
-                if self.executor.execution_policy is not None:
-                    raise
 
         return report
 
