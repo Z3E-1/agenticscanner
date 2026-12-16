@@ -54,7 +54,6 @@ the repository fail validation. Source paths cannot refer to remote resources.
 | `regression` | `catalog_contract` | Names, schemas and handler wiring have test-source coverage. |
 | `regression` | `template_syntax` | Generated code has rendering/syntax test-source coverage. |
 | `regression` | `handler_logic` | Isolated handler logic has test-source coverage, typically using fakes. |
-| `regression` | `policy_admission` | Admission, scope and live-control checks have isolated test coverage; handler effects are not exercised. |
 | `lab` | `fixture_report` | Links to a lab report; also requires explicit `fixture` and `environment`. |
 | `release` | `release_notes` | Links to release notes; also requires explicit `version`. |
 

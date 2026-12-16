@@ -12,6 +12,7 @@ import io
 import json
 import logging
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +20,30 @@ logger = logging.getLogger(__name__)
 
 
 def _finding_desc(f: dict) -> str:
-    """The finding's descriptive text. The production engine emits Finding.to_dict() with a
-    'description' key, but the exporter historically read 'detail' — so SARIF/CSV/Markdown description
-    fields came out EMPTY for every real scan. Some legacy tool dicts DO use 'detail'; prefer
-    'description', fall back to 'detail', then 'title'."""
-    return (f.get("description") or f.get("detail") or f.get("title") or "")
+    """Return descriptive text from native and legacy finding shapes."""
+    return f.get("description") or f.get("detail") or f.get("title") or ""
+
+
+def _finding_cwe(f: dict) -> str:
+    return f.get("cwe_id") or f.get("cwe") or ""
+
+
+def _finding_cvss(f: dict) -> Any:
+    value = f.get("cvss_score")
+    return value if value not in (None, "") else f.get("cvss", "")
+
+
+def _finding_owasp(f: dict) -> str:
+    return f.get("owasp_id") or f.get("owasp") or ""
+
+
+def _finding_tool(f: dict) -> str:
+    return f.get("tool_used") or f.get("tool") or ""
+
+
+def _html(value: Any) -> str:
+    """Escape untrusted target/tool/AI content for HTML report contexts."""
+    return escape(str(value), quote=True)
 
 
 # ---------------------------------------------------------------------------
@@ -51,7 +71,7 @@ _SEVERITY_TO_SARIF_SCORE = {
 def _finding_to_sarif_rule(finding: dict, index: int) -> dict:
     """Convert a finding dict to a SARIF reportingDescriptor (rule)."""
     cat = finding.get("category", "unknown")
-    cwe = finding.get("cwe", "")
+    cwe = _finding_cwe(finding)
     rule: dict[str, Any] = {
         "id": f"AS-{cat.upper()}-{index:04d}",
         "name": cat.replace("_", " ").title(),
@@ -74,7 +94,7 @@ def _finding_to_sarif_rule(finding: dict, index: int) -> dict:
             }
         ]
     # CVSS
-    cvss = finding.get("cvss")
+    cvss = _finding_cvss(finding)
     if cvss:
         try:
             rule["properties"]["security-severity"] = str(float(cvss))
@@ -109,7 +129,7 @@ def _finding_to_sarif_result(finding: dict, rule_id: str, target: str) -> dict:
     result["properties"] = {
         "verified": verified,
         "category": finding.get("category", "unknown"),
-        "tool_used": finding.get("tool", ""),
+        "tool_used": _finding_tool(finding),
     }
     if finding.get("evidence"):
         result["properties"]["evidence"] = str(finding["evidence"])[:500]
@@ -222,11 +242,11 @@ def export_csv(report: dict) -> str:
             "title": f.get("title", ""),
             "url": f.get("url", ""),
             "detail": str(_finding_desc(f))[:500],
-            "cwe": f.get("cwe", ""),
-            "cvss": f.get("cvss", ""),
-            "owasp": f.get("owasp", ""),
+            "cwe": _finding_cwe(f),
+            "cvss": _finding_cvss(f),
+            "owasp": _finding_owasp(f),
             "verified": "YES" if f.get("verified") else "NO",
-            "tool": f.get("tool", ""),
+            "tool": _finding_tool(f),
             "evidence": str(f.get("evidence", ""))[:200],
             "remediation": str(f.get("remediation", ""))[:300],
         }
@@ -331,14 +351,14 @@ def export_markdown(report: dict) -> str:
             
             if f.get("url"):
                 lines.append(f"- **URL:** `{f['url']}`")
-            if f.get("cwe"):
-                lines.append(f"- **CWE:** {f['cwe']}")
-            if f.get("cvss"):
-                lines.append(f"- **CVSS:** {f['cvss']}")
-            if f.get("owasp"):
-                lines.append(f"- **OWASP:** {f['owasp']}")
-            if f.get("tool"):
-                lines.append(f"- **Tool:** {f['tool']}")
+            if _finding_cwe(f):
+                lines.append(f"- **CWE:** {_finding_cwe(f)}")
+            if _finding_cvss(f):
+                lines.append(f"- **CVSS:** {_finding_cvss(f)}")
+            if _finding_owasp(f):
+                lines.append(f"- **OWASP:** {_finding_owasp(f)}")
+            if _finding_tool(f):
+                lines.append(f"- **Tool:** {_finding_tool(f)}")
             
             lines.append("")
             
@@ -486,12 +506,12 @@ def export_pdf(report: dict) -> bytes:
 
                 # CVSS/CWE
                 meta_parts = []
-                if f.get("cvss"):
-                    meta_parts.append(f"CVSS: {f['cvss']}")
-                if f.get("cwe"):
-                    meta_parts.append(f"CWE: {f['cwe']}")
-                if f.get("owasp"):
-                    meta_parts.append(f"OWASP: {f['owasp']}")
+                if _finding_cvss(f):
+                    meta_parts.append(f"CVSS: {_finding_cvss(f)}")
+                if _finding_cwe(f):
+                    meta_parts.append(f"CWE: {_finding_cwe(f)}")
+                if _finding_owasp(f):
+                    meta_parts.append(f"OWASP: {_finding_owasp(f)}")
                 if meta_parts:
                     pdf.set_font("Helvetica", "I", 8)
                     pdf.cell(0, 5, " | ".join(meta_parts), new_x="LMARGIN", new_y="NEXT")
@@ -538,7 +558,7 @@ def export_pdf(report: dict) -> bytes:
 
 
 def _build_pdf_html(report: dict) -> str:
-    """Build a self-contained HTML string for PDF conversion via weasyprint."""
+    """Build a self-contained, escaped HTML string for PDF conversion."""
     findings = report.get("findings", [])
     counts = report.get("findings_count", {})
     target = report.get("target", "N/A")
@@ -546,45 +566,52 @@ def _build_pdf_html(report: dict) -> str:
 
     findings_html = ""
     for i, f in enumerate(findings, 1):
-        sev = f.get("severity", "info").upper()
+        sev = str(f.get("severity", "info")).upper()
         color = {"CRITICAL": "#dc2626", "HIGH": "#ea580c", "MEDIUM": "#d97706",
                  "LOW": "#2563eb", "INFO": "#6b7280"}.get(sev, "#6b7280")
+        title = _html(f.get("title", f.get("category", "")))
+        cvss = _html(_finding_cvss(f) or "N/A")
+        cwe = _html(_finding_cwe(f) or "N/A")
+        owasp = _html(_finding_owasp(f) or "N/A")
+        description = _html(str(_finding_desc(f))[:600])
         findings_html += f"""
         <div style="border-left: 4px solid {color}; padding: 8px 12px; margin: 10px 0; background: #fafafa;">
-            <h3 style="margin: 0; color: {color};">[{sev}] {f.get("title", f.get("category", ""))}</h3>
+            <h3 style="margin: 0; color: {color};">[{_html(sev)}] {title}</h3>
             <p style="margin: 4px 0; font-size: 12px; color: #555;">
-                CVSS: {f.get("cvss", "N/A")} | CWE: {f.get("cwe", "N/A")} | OWASP: {f.get("owasp", "N/A")}
+                CVSS: {cvss} | CWE: {cwe} | OWASP: {owasp}
             </p>
-            <p>{str(_finding_desc(f))[:600]}</p>
+            <p>{description}</p>
         </div>"""
 
-    ai_summary = report.get("ai_executive_summary", "")
+    ai_summary = str(report.get("ai_executive_summary", ""))
+    summary_html = ("<h2>Executive Summary</h2><p>" + _html(ai_summary[:3000]) + "</p>") if ai_summary else ""
+    generated_at = datetime.now().strftime('%Y-%m-%d %H:%M')
 
     return f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <style>
     body {{ font-family: Helvetica, Arial, sans-serif; margin: 40px; color: #333; font-size: 13px; }}
     h1 {{ color: #1a1a2e; border-bottom: 2px solid #e94560; padding-bottom: 10px; }}
     h2 {{ color: #1a1a2e; margin-top: 30px; }}
     .meta {{ background: #f0f0f0; padding: 15px; border-radius: 5px; margin: 15px 0; }}
-    .summary-box {{ display: flex; gap: 15px; margin: 15px 0; }}
+    .summary-box {{ display: flex; gap: 15px; margin: 15px 0; flex-wrap: wrap; }}
     .sev-box {{ padding: 10px 20px; border-radius: 5px; color: white; text-align: center; font-weight: bold; }}
 </style></head><body>
 <h1>AgenticScanner - Pentest Report</h1>
 <div class="meta">
-    <strong>Target:</strong> {target}<br>
-    <strong>Date:</strong> {datetime.now().strftime('%Y-%m-%d %H:%M')}<br>
-    <strong>Duration:</strong> {scan_time} | <strong>Engine:</strong> {report.get("engine_version", "N/A")}
+    <strong>Target:</strong> {_html(target)}<br>
+    <strong>Date:</strong> {generated_at}<br>
+    <strong>Duration:</strong> {_html(scan_time)} | <strong>Engine:</strong> {_html(report.get("engine_version", "N/A"))}
 </div>
 <div class="summary-box">
-    <div class="sev-box" style="background:#dc2626">CRITICAL: {counts.get("critical", 0)}</div>
-    <div class="sev-box" style="background:#ea580c">HIGH: {counts.get("high", 0)}</div>
-    <div class="sev-box" style="background:#d97706">MEDIUM: {counts.get("medium", 0)}</div>
-    <div class="sev-box" style="background:#2563eb">LOW: {counts.get("low", 0)}</div>
-    <div class="sev-box" style="background:#6b7280">INFO: {counts.get("info", 0)}</div>
+    <div class="sev-box" style="background:#dc2626">CRITICAL: {_html(counts.get("critical", 0))}</div>
+    <div class="sev-box" style="background:#ea580c">HIGH: {_html(counts.get("high", 0))}</div>
+    <div class="sev-box" style="background:#d97706">MEDIUM: {_html(counts.get("medium", 0))}</div>
+    <div class="sev-box" style="background:#2563eb">LOW: {_html(counts.get("low", 0))}</div>
+    <div class="sev-box" style="background:#6b7280">INFO: {_html(counts.get("info", 0))}</div>
 </div>
-{"<h2>Executive Summary</h2><p>" + ai_summary[:3000] + "</p>" if ai_summary else ""}
-<h2>Findings ({counts.get("total", 0)})</h2>
+{summary_html}
+<h2>Findings ({_html(counts.get("total", 0))})</h2>
 {findings_html}
 </body></html>"""
 

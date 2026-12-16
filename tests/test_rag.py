@@ -267,7 +267,7 @@ def test_read_only_mode_rejects_ingest_and_learning(tmp_path):
         rag.learn_from_scan("target", [], [], [])
 
 
-def test_protected_engine_wires_retrieval_only_rag_and_disables_seed():
+def test_legacy_engine_uses_writable_rag_and_allows_seed():
     source = Path(__file__).resolve().parents[1] / "agenticscanner" / "agents" / "_engine.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     calls = [
@@ -277,8 +277,7 @@ def test_protected_engine_wires_retrieval_only_rag_and_disables_seed():
     ]
 
     assert len(calls) == 1
-    keywords = {keyword.arg: ast.unparse(keyword.value) for keyword in calls[0].keywords}
-    assert keywords["read_only"] == "execution_policy is not None"
+    assert calls[0].keywords == []
     assert "not self._rag.read_only" in source.read_text(encoding="utf-8")
 
 

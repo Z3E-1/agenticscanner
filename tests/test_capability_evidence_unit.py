@@ -95,8 +95,8 @@ def test_current_capabilities_have_explicit_scoped_evidence_fields():
     for item in [*state["tools"], *state["templates"]]:
         assert set(item["evidence"]) == {"regression", "lab", "release"}
     by_id = {item["id"]: item for item in state["tools"]}
-    assert by_id["tool:sqli_test"]["evidence"] == {"regression": ["safe-profile-acceptance"], "lab": [], "release": []}
-    assert by_id["tool:sqli_test"]["policy_profile"] == "reviewed_http"
+    assert by_id["tool:sqli_test"]["evidence"] == {"regression": [], "lab": [], "release": []}
+    assert "policy_profile" not in by_id["tool:sqli_test"]
     assert "sqlmap-ordering" in by_id["tool:sqlmap_dump"]["evidence"]["regression"]
     assert "catalog-contract" in by_id["tool:login"]["evidence"]["regression"]
 

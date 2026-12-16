@@ -4,7 +4,7 @@
 
 **Evidence-tracked security testing for authorized web, API, and infrastructure assessments**
 
-*Hosted and local AI providers • Configurable SSH runners • Policy-aware workflows*
+*Hosted and local AI providers • Configurable SSH runners • Direct legacy execution*
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
 [![Capability evidence](https://img.shields.io/badge/capabilities-evidence%20tracked-blue.svg)](docs/CAPABILITY_STATUS.md)
@@ -29,7 +29,7 @@ AgenticScanner is an AI-assisted security assessment product. Feature declaratio
 - **RAG knowledge system** (ChromaDB + consistent local embeddings, with optional Ollama)
 - **Bug bounty platform integration** (HackerOne + BugCrowd APIs)
 - **Professional bug bounty reports** (HTML, Markdown, JSON)
-- **Metasploit Framework integration** — Full module execution via direct msfconsole or RPC API, with check-only validation, session management, and SAFE-1 approved mode protection
+- **Metasploit Framework integration** — Full module execution via direct msfconsole or RPC API, with check-only validation and session management
 
 ### Architecture
 
@@ -74,8 +74,8 @@ The [code generation contract](docs/EXPLOIT_GENERATION.md) separates unavailable
 providers and failed generation from syntax/static checks. Static acceptance
 does not establish execution or lab evidence; generation tests never run the source.
 All 16 exploit templates and the AI generation route remain available. Native
-legacy SSH execution remains in the engine; policy-mode isolated execution is
-still an open integration, as detailed in the same guide.
+legacy SSH execution remains available in the engine. Generated-code execution is
+separate from static generation checks, as detailed in the same guide.
 `evaluate-template` now runs the generated canonical XSS Python template against
 five in-memory cases. Its baseline control rejects static-page false positives
 while retaining all seven payloads. This verifies template/fixture execution;
@@ -87,16 +87,12 @@ checks, not real-target, browser, VM, or lab certification.
 The [documentation index](docs/README.md) summarizes current contracts and
 historical analysis. In particular, configured Kali SSH is not a Kali release
 certification, BlackArch compatibility is unverified. The Metasploit integration
-is now production-ready with full module execution support via both direct
-msfconsole and RPC API, protected by SAFE-1 approved mode with operator
-approval. Protected execution profiles and their explicit blocked integrations
-are described in the [SAFE-1 contract](docs/EXECUTION_POLICY.md); legacy modes
-are outside that contract. Local fixture checks are regression evidence, not customer-target
-benchmarking, browser isolation, or release certification.
-The [dispatcher policy API](docs/EXECUTION_POLICY.md) adds scoped tool-call admission;
-its remaining integration boundaries are documented before whole-engine mode support.
-RAG now remains available in protected policy scans as retrieval-only and cannot
-seed, ingest or learn in that mode. `rag-bootstrap` ingests the versioned local
+supports direct legacy module execution through msfconsole and RPC API. Local
+fixture checks are regression evidence, not customer-target benchmarking or
+release certification. All scans use the same direct execution model; there are
+no SAFE-1 modes, per-action approvals, policy allowlists or blocked execution
+profiles. RAG supports retrieval, explicit seed/ingest and verified-only learning.
+`rag-bootstrap` ingests the versioned local
 security corpus; external HackTricks/OWASP/Payloads downloads remain explicit
 operator actions with provenance, trust and license-review metadata. See the
 [RAG architecture and limits](docs/RAG_ARCHITECTURE.md).
@@ -187,7 +183,7 @@ OPENROUTER_API_KEY=...
 HUGGINGFACE_API_KEY=...
 ```
 
-For local models, `OLLAMA_NUM_CTX` controls Ollama's configured context window (default: `4096`); the scan prompt budget is capped against the smallest configured context among available providers. `LMSTUDIO_CTX` supplies the corresponding context setting used for prompt budgeting with LM Studio.
+For local models, `OLLAMA_NUM_CTX` controls Ollama's configured context window (default: `4096`); the scan prompt budget is capped against the smallest configured context among available providers. `LMSTUDIO_CTX` supplies the corresponding LM Studio setting (default: `4096`) and must match the model's **loaded** context, not only its advertised maximum. `LMSTUDIO_MAX_TOKENS` defaults to `2048`; with the default 4K context, keep `PROMPT_TOKEN_BUDGET=1800` so reasoning and the final action have room. `LMSTUDIO_REASONING_EFFORT` is empty by default because some LM Studio models reject that option; set it only when the loaded model supports it. Native `web_audit` also has an overall wall-clock limit (`WEB_AUDIT_MAX_SECONDS`, default `900`; `0` disables it) in addition to per-request timeouts.
 
 ### 4. Kali VM Setup
 
@@ -236,13 +232,10 @@ agenticscanner scan https://target.com --auth-header "Authorization: Bearer eyJ.
 agenticscanner scan https://target.com --scope "*.target.com,api.target.com" --legacy
 ```
 
-Protected `scan` requires an explicit `observe`, `bounded` or `approved` policy,
-tool/call/request budgets and a UTC test window. See the
-[execution policy contract](docs/EXECUTION_POLICY.md) for a complete example and the
-generated per-tool profile matrix. Compatibility examples below use explicit `--legacy`;
-legacy behavior is outside SAFE-1. Protected mode does not launch unisolated browsers,
-external scanners, plugins or generated PoCs. Guarded HTTP and local profiles remain
-available; profile limits are reported as incomplete rather than clean scans.
+All scans run through the direct legacy engine. The `--legacy` flag remains
+accepted for backward-compatible scripts but is not required. Browser, external
+scanners, plugins and generated PoCs depend only on their normal technical
+configuration and dependencies.
 
 ### Scan Profiles
 
@@ -289,16 +282,13 @@ agenticscanner bounty -p hackerone --program shopify --auto-submit --no-dry-run 
 
 ```bash
 agenticscanner resume <session-id>
-# An old unprotected session must be selected explicitly:
+# The deprecated compatibility flag is still accepted:
 agenticscanner resume <legacy-session-id> --legacy
 ```
 
-Experimental `scan --policy-mode approved` asks for one operator approval per admitted
-tool action and requires an interactive terminal plus explicit scope/tool/budget/window
-options. `--yes` does not skip these prompts. Resuming an approved session asks again;
-opaque bodies/commands and credential fields are hidden in the summary. See the
-[policy modes and operator workflow](docs/EXECUTION_POLICY.md#cli-per-action-operator-approval)
-for options and current transport limitations.
+Older checkpoints that contain removed execution-policy fields are read as
+legacy sessions. Findings, knowledge and scan counters are preserved; removed
+policy budgets, windows and per-action approvals are not restored.
 
 ### Other Commands
 

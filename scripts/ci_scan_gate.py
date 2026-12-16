@@ -62,11 +62,6 @@ def summarize(report: dict, scan_exit_code: int) -> tuple[dict, int]:
         if isinstance(finding, dict)
         and (finding.get("verified") is True or finding.get("confirmed") is True)
     ]
-    policy = report.get("execution_policy", {})
-    if policy is None:
-        policy = {}
-    if not isinstance(policy, dict):
-        raise ValueError("execution_policy must be an object")
     coverage = report.get("web_audit_coverage", [])
     if coverage is None:
         coverage = []
@@ -81,7 +76,6 @@ def summarize(report: dict, scan_exit_code: int) -> tuple[dict, int]:
     incomplete = (
         scan_exit_code == EXIT_INCOMPLETE
         or report.get("incomplete") is True
-        or policy.get("status") == "incomplete"
         or coverage_incomplete
     )
     severity_counts = {}
@@ -101,12 +95,6 @@ def summarize(report: dict, scan_exit_code: int) -> tuple[dict, int]:
         "coverage": {
             "web_audit_snapshots": len(coverage),
             "incomplete": coverage_incomplete,
-        },
-        "policy": {
-            "mode": policy.get("mode", ""),
-            "status": policy.get("status", ""),
-            "tool_calls": policy.get("tool_calls"),
-            "http_requests": policy.get("http_requests"),
         },
         "target_fingerprint_present": bool(report.get("target")),
         "contains_raw_report": False,

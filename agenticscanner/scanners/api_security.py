@@ -37,8 +37,24 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger(__name__)
+
+
+_DEBUG_ENDPOINT_SEGMENTS = frozenset({
+    "debug", "trace", "actuator", "phpinfo", "server-status", "internal",
+    ".git", ".svn", ".hg",
+})
+
+
+def _is_debug_endpoint(url: str) -> bool:
+    """Match high-signal path segments only; hostnames such as testasp are not evidence."""
+    try:
+        path = unquote(urlsplit(url).path).lower()
+    except (TypeError, ValueError):
+        return False
+    return any(segment in _DEBUG_ENDPOINT_SEGMENTS for segment in path.split("/") if segment)
 
 
 @dataclass
@@ -477,8 +493,9 @@ class APISecurityScanner:
         findings = []
 
         for endpoint in endpoints[:20]:
-            # Check for debug endpoints
-            if any(kw in endpoint.lower() for kw in ["debug", "trace", "profile", "metrics", "health", "status", "info", "version", "build", "commit", "git", "svn", "hg", "bzr", "cvs", "repo", "repository", "source", "code", "artifact", "bundle", "package", "module", "component", "library", "dependency", "vendor", "thirdparty", "external", "internal", "private", "secret", "hidden", "test", "dev", "staging", "qa", "uat", "preprod", "sandbox", "playground", "demo", "example", "sample", "template", "skeleton", "boilerplate", "starter", "seed", "fixture", "mock", "stub", "fake", "dummy", "placeholder", "temp", "tmp", "cache", "log", "dump", "backup", "archive", "export", "import", "sync", "replicate", "mirror", "clone", "copy", "duplicate", "snapshot", "image", "container", "vm", "instance", "node", "pod", "service", "deployment", "replicaset", "daemonset", "statefulset", "job", "cronjob", "cron", "schedule", "timer", "interval", "timeout", "delay", "retry", "deadline", "expiration", "ttl", "expires", "valid", "active", "enabled", "disabled", "locked", "unlocked", "archived", "deleted", "removed", "purged", "cleaned", "flushed", "reset", "cleared", "initialized", "started", "stopped", "paused", "resumed", "completed", "failed", "succeeded", "pending", "running", "waiting", "blocked", "queued", "scheduled", "dispatched", "processed", "handled", "executed", "invoked", "called", "triggered", "fired", "emitted", "broadcast", "published", "sent", "delivered", "received", "acknowledged", "confirmed", "verified", "validated", "authorized", "authenticated", "approved", "rejected", "denied", "revoked", "suspended", "terminated", "cancelled", "aborted", "rolledback", "committed", "saved", "stored", "persisted", "cached", "indexed", "searched", "queried", "filtered", "sorted", "paginated", "limited", "offset", "skipped", "selected", "projected", "aggregated", "grouped", "joined", "merged", "combined", "split", "partitioned", "sharded", "replicated", "synchronized", "backedup", "restored", "migrated", "upgraded", "downgraded", "patched", "updated", "modified", "changed", "altered", "transformed", "converted", "translated", "encoded", "decoded", "encrypted", "decrypted", "signed", "verified", "hashed", "salted", "compressed", "decompressed", "minified", "optimized", "compiled", "transpiled", "bundled", "packaged", "deployed", "released", "published", "distributed", "delivered", "served", "hosted", "proxied", "loadbalanced", "firewall", "waf", "ids", "ips", "siem", "soc"]):
+            result = await self._send_request("GET", endpoint)
+            # Check for debug endpoints only after observing a successful response.
+            if _is_debug_endpoint(endpoint) and result["status"] == 200:
                 findings.append(APISecurityFinding(
                     category="api_security",
                     severity="medium",
@@ -494,7 +511,6 @@ class APISecurityScanner:
                 ))
 
             # Check for missing security headers
-            result = await self._send_request("GET", endpoint)
             if result["status"] == 200:
                 headers = result["headers"]
                 if "X-Content-Type-Options" not in headers:

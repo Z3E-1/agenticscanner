@@ -8,11 +8,8 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": false,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -23,11 +20,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -39,11 +34,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "local",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -55,11 +48,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "local",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -71,9 +62,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [],
+        "regression": [
+          "legacy-execution-regression"
+        ],
         "lab": [],
         "release": []
       }
@@ -84,12 +76,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
           "api-wrapper-http-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -101,12 +91,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
           "api-wrapper-http-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -118,14 +106,11 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "api-auth-command-policy",
           "api-contract-runtime-coverage",
           "api-readable-operation-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -137,13 +122,11 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
           "api-readable-operation-coverage",
           "api-wrapper-http-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -155,12 +138,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
           "api-wrapper-http-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -172,12 +153,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
           "api-wrapper-http-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -189,12 +168,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "api-contract-runtime-coverage",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -206,11 +183,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -222,11 +197,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -238,11 +211,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -254,12 +225,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "api-auth-command-policy",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -271,11 +239,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -287,12 +253,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_wrapper",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:bloodhound",
+      "name": "bloodhound",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -303,14 +279,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_isolated_browser",
       "evidence": {
         "regression": [
-          "browser-preflight-and-central-curl",
-          "browser-request-policy",
           "catalog-contract",
-          "experimental-cli-policy-review",
-          "safe-profile-acceptance"
+          "legacy-execution-regression"
         ],
         "lab": [],
         "release": []
@@ -322,13 +294,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_isolated_browser",
       "evidence": {
         "regression": [
-          "browser-preflight-and-central-curl",
-          "browser-request-policy",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -340,12 +308,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_isolated_browser",
       "evidence": {
         "regression": [
-          "browser-request-policy",
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -357,11 +322,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -373,12 +336,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:certipy",
+      "name": "certipy",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -389,11 +362,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -405,11 +376,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -421,11 +390,8 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -436,11 +402,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -452,12 +416,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:crackmapexec",
+      "name": "crackmapexec",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -468,11 +442,8 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": false,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -483,11 +454,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -499,11 +468,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -515,20 +482,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "browser-preflight-and-central-curl",
-          "browser-request-policy",
-          "catalog-contract",
-          "cli-operator-approval",
-          "dispatcher-admission",
-          "durable-admission-review",
-          "experimental-cli-policy-review",
-          "policy-checkpoint-resume",
-          "safe-profile-acceptance",
-          "shared-ssh-policy",
-          "transport-boundaries"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -540,11 +496,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -556,12 +510,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:dcsync",
+      "name": "dcsync",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -572,11 +536,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -588,11 +550,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -604,11 +564,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -620,11 +578,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "local",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -636,11 +592,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -652,11 +606,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -668,12 +620,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "local",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "offline-ai-decision-contracts",
-          "safe-profile-acceptance"
+          "offline-ai-decision-contracts"
         ],
         "lab": [],
         "release": []
@@ -685,11 +635,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -701,11 +649,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -717,11 +663,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -733,11 +677,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -749,11 +691,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -765,11 +705,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -781,11 +719,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -797,11 +733,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -813,11 +747,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -829,12 +761,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:kerberoast",
+      "name": "kerberoast",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -845,11 +787,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -861,11 +801,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -877,13 +815,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "dispatcher-admission",
-          "protected-login-identity-proof",
-          "safe-profile-acceptance"
+          "protected-login-identity-proof"
         ],
         "lab": [],
         "release": []
@@ -895,12 +830,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "protected-login-identity-proof",
-          "safe-profile-acceptance"
+          "protected-login-identity-proof"
         ],
         "lab": [],
         "release": []
@@ -910,9 +843,8 @@
       "id": "tool:metasploit_execute",
       "name": "metasploit_execute",
       "executor_handler": true,
-      "prompt_catalog": true,
+      "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [],
         "lab": [],
@@ -923,9 +855,8 @@
       "id": "tool:metasploit_search",
       "name": "metasploit_search",
       "executor_handler": true,
-      "prompt_catalog": true,
+      "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [],
         "lab": [],
@@ -938,7 +869,6 @@
       "executor_handler": false,
       "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "engine_dispatch",
       "evidence": {
         "regression": [
           "catalog-contract"
@@ -953,11 +883,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -969,11 +897,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -985,11 +911,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "safe-profile-acceptance"
+          "legacy-execution-regression"
         ],
         "lab": [],
         "release": []
@@ -1001,11 +926,20 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:ntlm_relay",
+      "name": "ntlm_relay",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -1016,11 +950,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1032,12 +964,22 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:pivot",
+      "name": "pivot",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -1048,11 +990,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1064,12 +1004,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "offline-ai-decision-contracts",
-          "safe-profile-acceptance"
+          "offline-ai-decision-contracts"
         ],
         "lab": [],
         "release": []
@@ -1081,11 +1019,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1097,11 +1033,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1113,11 +1047,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1129,11 +1061,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1145,11 +1075,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "local",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1161,11 +1089,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1177,11 +1103,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1193,11 +1117,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1209,11 +1131,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1225,11 +1145,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1241,11 +1159,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1257,11 +1173,8 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": false,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -1272,11 +1185,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
-          "safe-profile-acceptance",
           "sqlmap-finding-link",
           "sqlmap-ordering"
         ],
@@ -1290,11 +1201,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1306,11 +1215,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1322,12 +1229,10 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
           "catalog-contract",
           "offline-ai-decision-contracts",
-          "safe-profile-acceptance",
           "sqlmap-ordering"
         ],
         "lab": [],
@@ -1340,11 +1245,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1356,11 +1259,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1372,11 +1273,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1388,11 +1287,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1404,11 +1301,8 @@
       "executor_handler": true,
       "prompt_catalog": false,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
-        "regression": [
-          "safe-profile-acceptance"
-        ],
+        "regression": [],
         "lab": [],
         "release": []
       }
@@ -1419,11 +1313,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1435,11 +1327,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1451,11 +1341,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1467,11 +1355,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1483,11 +1369,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1499,21 +1383,19 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
           "api-contract-runtime-coverage",
           "api-readable-operation-coverage",
           "catalog-contract",
           "finding-lifecycle-journal",
+          "legacy-ci-scan-gate",
+          "legacy-execution-regression",
           "local-web-detector-applications",
           "native-identity-planner-history",
           "offline-ai-decision-contracts",
-          "protected-ci-scan-gate",
           "protected-login-identity-proof",
-          "safe-profile-acceptance",
           "web-audit-incomplete-coverage",
-          "web-audit-policy-review",
           "web-static-analysis-controls"
         ],
         "lab": [],
@@ -1526,11 +1408,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1542,11 +1422,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1558,11 +1436,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1574,11 +1450,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "reviewed_http",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1590,11 +1464,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1606,11 +1478,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1622,11 +1492,9 @@
       "executor_handler": true,
       "prompt_catalog": true,
       "function_call_schema": true,
-      "policy_profile": "blocked_external_runner",
       "evidence": {
         "regression": [
-          "catalog-contract",
-          "safe-profile-acceptance"
+          "catalog-contract"
         ],
         "lab": [],
         "release": []
@@ -1861,6 +1729,37 @@
   ],
   "evidence_records": [
     {
+      "id": "sqlmap-ordering",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:sqlmap_dump",
+        "tool:sqlmap_url"
+      ],
+      "summary": "Isolated real executor methods with a fake SSH function: confirms ordering, selected-parameter matching, failed confirmation retries, and ambiguous-query rejection. No sqlmap process is launched.",
+      "references": [
+        {
+          "path": "tests/test_sqlmap_dump_order_unit.py",
+          "symbol": "SqlmapDumpOrderTests"
+        }
+      ]
+    },
+    {
+      "id": "sqlmap-finding-link",
+      "kind": "regression",
+      "scope": "handler_logic",
+      "capabilities": [
+        "tool:sqlmap_dump"
+      ],
+      "summary": "Isolated engine logic checks dump/finding linkage, parameter isolation, finding reuse, and the distinction between database listing and row extraction.",
+      "references": [
+        {
+          "path": "tests/test_sqlmap_finding_link_unit.py",
+          "symbol": "SqlmapFindingLinkTests"
+        }
+      ]
+    },
+    {
       "id": "canonical-template-fixture",
       "kind": "regression",
       "scope": "handler_logic",
@@ -1882,7 +1781,7 @@
         "template:xss",
         "template:xxe"
       ],
-      "summary": "Runs pinned generated template main functions against fixed in-memory HTTP-shaped fixtures. All mode covers all 16 registered classes with vulnerable, safe, transport-error and blocked cases; XSS additionally covers reflected, escaped and constant HTML baselines. The adapter enforces fixture origin/path, method, imports and request limits without sockets, subprocesses, providers or target input. This proves narrow trusted-template/fixture execution only: no real application, browser JavaScript, SSH, arbitrary-code sandbox, native policy runner or VM/lab verification.",
+      "summary": "Runs pinned generated template main functions against fixed in-memory HTTP-shaped fixtures. All mode covers all 16 registered classes with vulnerable, safe, transport-error and blocked cases; XSS additionally covers reflected, escaped and constant HTML baselines. The adapter enforces fixture origin/path, method, imports and request limits without sockets, subprocesses, providers or target input. This proves narrow trusted-template/fixture execution only: no real application, browser JavaScript, SSH, arbitrary-code sandbox, native execution or VM/lab verification.",
       "references": [
         {
           "path": "tests/test_template_execution_unit.py",
@@ -1970,7 +1869,7 @@
         "tool:api_mass_assign",
         "tool:api_full_scan"
       ],
-      "summary": "Existing HTTP API wrapper requests feed common contract coverage with fixed source labels, distinct HTTP status/error outcomes and request-presence assessments. Fake command results exercise actual native handlers, full-scan contract registration before business calls, credential/origin binding, context change, policy propagation, task-local observer cleanup and historical schema 1/2 compatibility. No target/SSH/AI execution, new dispatcher permission, semantic vulnerability confirmation or lab certification.",
+      "summary": "Existing HTTP API wrapper requests feed common contract coverage with fixed source labels, distinct HTTP status/error outcomes and request-presence assessments. Fake command results exercise actual native handlers, full-scan contract registration before business calls, credential/origin binding, context change, task-local observer cleanup and historical schema 1/2 compatibility. No target/SSH/AI execution, semantic vulnerability confirmation or lab certification.",
       "references": [
         {
           "path": "tests/test_api_runtime_unit.py",
@@ -1995,10 +1894,6 @@
         {
           "path": "tests/test_api_runtime_unit.py",
           "symbol": "test_native_rate_limit_handler_forwards_current_session_cookies"
-        },
-        {
-          "path": "tests/test_api_runtime_unit.py",
-          "symbol": "test_policy_denial_propagates_and_observer_is_restored"
         },
         {
           "path": "tests/test_api_runtime_unit.py",
@@ -2091,7 +1986,7 @@
         "tool:login_and_scan",
         "tool:web_audit"
       ],
-      "summary": "Shared protected-page login proof: anonymous denial plus post-login identity marker, real form companions, independent user/admin in-memory sessions, failure/expiry/public-marker negatives, atomic native session commit and explicit CLI inputs. Native SSH is fake in tests; SAFE-1 login remains blocked. Does not certify browser/OAuth/MFA, whole-app role coverage, VM/lab or AI quality.",
+      "summary": "Shared protected-page login proof: anonymous denial plus post-login identity marker, real form companions, independent user/admin in-memory sessions, failure/expiry/public-marker negatives, atomic native session commit and explicit CLI inputs. Native SSH is fake in tests. Does not certify browser/OAuth/MFA, whole-app role coverage, VM/lab or AI quality.",
       "references": [
         {
           "path": "tests/test_login_verification_integration.py",
@@ -2135,10 +2030,6 @@
         {
           "path": "tests/test_web_audit_coverage_unit.py",
           "symbol": "test_passive_analysis_error_is_bounded_and_keeps_active_findings"
-        },
-        {
-          "path": "tests/test_web_audit_policy_unit.py",
-          "symbol": "test_real_audit_thread_reports_incomplete_redirect_without_following"
         }
       ]
     },
@@ -2193,21 +2084,17 @@
       ]
     },
     {
-      "id": "protected-ci-scan-gate",
+      "id": "legacy-ci-scan-gate",
       "kind": "regression",
       "scope": "handler_logic",
       "capabilities": [
         "tool:web_audit"
       ],
-      "summary": "A manual self-hosted workflow requires explicit authorization, a URL target, allowlisted tools and bounded SAFE-1 budgets. A strict JSON gate emits only aggregate counts and sanitized JSON/SARIF, distinguishes complete/incomplete/verified findings with separate exit codes, and rejects malformed report shapes. The workflow still requires a separately configured authorized runner/provider and does not establish target scan accuracy.",
+      "summary": "A manual self-hosted legacy workflow requires explicit authorization, a URL target and bounded iteration/wall-clock settings. A strict JSON gate emits only aggregate counts and sanitized JSON/SARIF, distinguishes complete/incomplete/verified findings with separate exit codes, and rejects malformed report shapes. The workflow requires a separately configured authorized runner/provider and does not establish target scan accuracy.",
       "references": [
         {
           "path": "tests/test_ci_scan_gate.py",
           "symbol": "test_complete_scan_without_verified_findings_passes"
-        },
-        {
-          "path": "tests/test_ci_scan_gate.py",
-          "symbol": "test_incomplete_policy_coverage_or_cli_exit_is_distinct"
         },
         {
           "path": "tests/test_ci_scan_gate.py",
@@ -2444,496 +2331,40 @@
       ]
     },
     {
-      "id": "sqlmap-ordering",
+      "id": "legacy-execution-regression",
       "kind": "regression",
       "scope": "handler_logic",
       "capabilities": [
-        "tool:sqlmap_dump",
-        "tool:sqlmap_url"
-      ],
-      "summary": "Isolated real executor methods with a fake SSH function: confirms ordering, selected-parameter matching, failed confirmation retries, and ambiguous-query rejection. No sqlmap process is launched.",
-      "references": [
-        {
-          "path": "tests/test_sqlmap_dump_order_unit.py",
-          "symbol": "SqlmapDumpOrderTests"
-        }
-      ]
-    },
-    {
-      "id": "sqlmap-finding-link",
-      "kind": "regression",
-      "scope": "handler_logic",
-      "capabilities": [
-        "tool:sqlmap_dump"
-      ],
-      "summary": "Isolated engine logic checks dump/finding linkage, parameter isolation, finding reuse, and the distinction between database listing and row extraction.",
-      "references": [
-        {
-          "path": "tests/test_sqlmap_finding_link_unit.py",
-          "symbol": "SqlmapFindingLinkTests"
-        }
-      ]
-    },
-    {
-      "id": "dispatcher-admission",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get",
-        "tool:login"
-      ],
-      "summary": "The real dispatcher and CLI scope/login setup are exercised with fake handlers. Covers denial before handler/registry invocation, live pause/stop and startup scope ordering. Does not execute HTTP, SSH or authenticate a real session.",
-      "references": [
-        {
-          "path": "tests/test_execution_policy_unit.py",
-          "symbol": "test_real_dispatcher_denies_before_handler_or_registry_and_honors_live_control"
-        },
-        {
-          "path": "tests/test_execution_policy_unit.py",
-          "symbol": "test_real_cli_startup_adds_scope_before_dispatching_login"
-        }
-      ]
-    },
-    {
-      "id": "transport-boundaries",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get"
-      ],
-      "summary": "Real executor method bodies with fake transports check direct handler admission, one-use handoff, central curl destination checks and disabled automatic redirects. This is application admission coverage, not an HTTP/browser sandbox or a live transport test.",
-      "references": [
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_dispatcher_handoff_spends_one_call_and_redirect_is_not_followed"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_direct_handler_cannot_bypass_scope_or_allowlist"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_direct_curl_is_denied_and_admitted_curl_checks_destination"
-        }
-      ]
-    },
-    {
-      "id": "browser-request-policy",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:browser_scan",
-        "tool:browser_crawl",
-        "tool:browser_xss",
-        "tool:curl_get"
-      ],
-      "summary": "Fake browser routes and real handler bodies verify single-hop redirects, explicit revocable delegation, separate atomic HTTP-attempt budgets, denied external assets, observation methods and cleanup. No browser, real HTTP request, WebSocket server or target system is used; this is not network sandbox certification.",
-      "references": [
-        {
-          "path": "tests/test_browser_policy_unit.py",
-          "symbol": "test_intercepted_request_is_checked_once_before_single_hop_fetch"
-        },
-        {
-          "path": "tests/test_browser_policy_unit.py",
-          "symbol": "test_redirect_response_is_never_delivered_to_browser"
-        },
-        {
-          "path": "tests/test_browser_policy_unit.py",
-          "symbol": "test_real_browser_handlers_delegate_once_and_close_on_success_or_failure"
-        },
-        {
-          "path": "tests/test_browser_policy_unit.py",
-          "symbol": "test_dom_canary_uses_guarded_context_and_closes_it"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_central_curl_enforces_request_budget_separately_from_tool_calls"
-        }
-      ]
-    },
-    {
-      "id": "browser-preflight-and-central-curl",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:browser_crawl",
-        "tool:browser_scan",
-        "tool:curl_get"
-      ],
-      "summary": "Real preflight/render/curl/SSH adapter bodies use fake urllib, browser and SSH transports. Checks denial before I/O, budgeted single-hop HEAD probes, no ambient legacy fallback, cleanup on failure, deterministic curl configuration and no guarded SSH replay. No live network or detection accuracy evidence is produced.",
-      "references": [
-        {
-          "path": "tests/test_browser_preflight_unit.py",
-          "symbol": "test_guarded_preflight_checks_admission_without_probe_or_remote_fallback"
-        },
-        {
-          "path": "tests/test_browser_preflight_unit.py",
-          "symbol": "test_local_probe_counts_one_head_disables_redirect_proxy_and_closes"
-        },
-        {
-          "path": "tests/test_browser_preflight_unit.py",
-          "symbol": "test_render_crawls_close_scanner_on_success_and_failure"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_central_curl_uses_reviewed_profile_and_disables_ambient_configuration"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_guarded_ssh_failure_is_not_replayed_or_logged_with_private_details"
-        },
-        {
-          "path": "tests/test_browser_policy_unit.py",
-          "symbol": "test_browser_close_always_stops_playwright_and_is_idempotent"
-        }
-      ]
-    },
-    {
-      "id": "durable-admission-review",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get"
-      ],
-      "summary": "Local subprocess crash/ownership and SQLite failure tests cover durable admission counts, exclusive session ownership and uncertain commits. Legacy resume rejects a newly supplied policy instead of using it without a journal. No live target or model is exercised.",
-      "references": [
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_usage_survives_abrupt_process_exit_without_later_checkpoint"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_second_process_cannot_resume_until_owner_releases"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_uncertain_commit_is_not_refunded_on_resume"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_legacy_resume_cannot_install_policy_without_durable_journal"
-        }
-      ]
-    },
-    {
-      "id": "web-audit-policy-review",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:web_audit"
-      ],
-      "summary": "Mock HTTP transports verify scope/method/request budgets, redirects, high-impact approval, cancelled requests and promptly cancelled 429/throttle waits on stop or deadline. This establishes transport control behavior, not live detection accuracy.",
-      "references": [
-        {
-          "path": "tests/test_web_audit_policy_unit.py",
-          "symbol": "test_guarded_http_client_enforces_scope_method_budget_and_live_stop"
-        },
-        {
-          "path": "tests/test_web_audit_policy_unit.py",
-          "symbol": "test_real_executor_handler_passes_permit_and_disables_oob"
-        },
-        {
-          "path": "tests/test_web_audit_policy_unit.py",
-          "symbol": "test_inflight_http_request_is_cancelled_after_stop"
-        },
-        {
-          "path": "tests/test_web_audit_policy_unit.py",
-          "symbol": "test_rate_limit_backoff_stops_promptly_without_retry"
-        }
-      ]
-    },
-    {
-      "id": "experimental-cli-policy-review",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get",
-        "tool:browser_crawl"
-      ],
-      "summary": "CLI invocations with a fake engine check explicit observe/bounded/approved scope, budgets and test-window wiring. Approved actions require interactive per-action consent even with --yes; headless approved mode fails closed. No real engine transport, AI connection or scan is started.",
-      "references": [
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_scan_cli_builds_explicit_policy_before_ssh_and_engine"
-        },
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_policy_cli_rejects_incomplete_or_unsupported_configuration_before_ssh"
-        },
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_cli_policy_rejects_expired_window_and_excluded_target"
-        }
-      ]
-    },
-    {
-      "id": "cli-operator-approval",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get"
-      ],
-      "summary": "Fake operator prompts and real dispatcher/handler bodies verify single-use exact-argument consent, nested calls, live pause/stop/deadline rechecks, failed durable admission, serialized budget checks and argument-free decline auditing. CLI resume restores the prompt, not prior consent. No target transport or real interactive input is used.",
-      "references": [
-        {
-          "path": "tests/test_operator_approval_unit.py",
-          "symbol": "test_waiting_approval_rechecks_live_state_without_leaving_a_token"
-        },
-        {
-          "path": "tests/test_operator_approval_unit.py",
-          "symbol": "test_failed_durable_admission_leaves_no_approval_or_budget_charge"
-        },
-        {
-          "path": "tests/test_operator_approval_unit.py",
-          "symbol": "test_concurrent_terminal_requests_recheck_budget_before_another_prompt"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_real_dispatcher_and_direct_handler_prompt_once_without_double_admission"
-        },
-        {
-          "path": "tests/test_execution_boundary_unit.py",
-          "symbol": "test_nested_handler_requests_its_own_operator_approval"
-        },
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_resume_attaches_fresh_operator_prompt_to_restored_approved_policy"
-        }
-      ]
-    },
-    {
-      "id": "policy-checkpoint-resume",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get"
-      ],
-      "summary": "Fake clocks and temporary session files check saved counters/scope, downtime charging, no approval replay, exact-session constructor preflight, real engine checkpoint expressions, CLI resume ordering and atomic replacement failure. This covers last-checkpoint semantics, not a durable admission ledger, live scan or model evaluation.",
-      "references": [
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_checkpoint_preserves_scope_usage_and_counts_offline_time"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_approval_arguments_and_audit_are_not_saved_or_replayed"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_resume_restores_exact_requested_session_before_constructor"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_real_engine_checkpoint_records_usage_and_pinned_restore_does_not_reload"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_real_cli_resume_does_not_connect_before_policy_preflight"
-        },
-        {
-          "path": "tests/test_policy_resume_unit.py",
-          "symbol": "test_atomic_save_failure_preserves_previous_policy"
-        }
-      ]
-    },
-    {
-      "id": "api-auth-command-policy",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:api_discover",
-        "tool:auth_oauth_state"
-      ],
-      "summary": "Real API discovery/OAuth loops and BaseTool command execution use fake process/SSH responses. Tests cover curl argv admission, shared request budgets, no fallback after guarded failure, fresh permits and sanitized error propagation. No command or target request is executed; detection accuracy is not established.",
-      "references": [
-        {
-          "path": "tests/test_guarded_curl_unit.py",
-          "symbol": "test_unreviewed_commands_fail_before_transport_lookup"
-        },
-        {
-          "path": "tests/test_guarded_curl_unit.py",
-          "symbol": "test_request_budget_stops_real_api_discovery_loop"
-        },
-        {
-          "path": "tests/test_guarded_curl_unit.py",
-          "symbol": "test_request_budget_stops_real_oauth_loop_before_false_accepted_result"
-        },
-        {
-          "path": "tests/test_guarded_curl_unit.py",
-          "symbol": "test_dispatcher_returns_failure_without_logging_sensitive_arguments"
-        }
-      ]
-    },
-    {
-      "id": "shared-ssh-policy",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:curl_get"
-      ],
-      "summary": "Real SSH driver source with fake Paramiko clients validates exact one-use command tickets, scoped global calls, native/BaseTool integration, rejected discovery/SFTP/pools and task isolation. Unreviewed registry metadata is never inspected. No TCP/SSH connection, plugin discovery or command execution occurs.",
-      "references": [
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_raw_global_execute_connect_and_heartbeat_are_denied_without_ticket"
-        },
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_exact_ticket_is_single_use_and_binds_command_timeout_and_sudo"
-        },
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_validated_base_curl_passes_exact_ticket_to_real_ssh_driver"
-        },
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_native_executor_ssh_adapter_passes_ticket_to_real_driver"
-        },
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_registry_does_not_even_inspect_plugin_metadata"
-        }
-      ]
-    },
-    {
-      "id": "safe-profile-acceptance",
-      "kind": "regression",
-      "scope": "policy_admission",
-      "capabilities": [
-        "tool:access_control_test",
-        "tool:ad_enum",
-        "tool:add_finding",
-        "tool:add_note",
-        "tool:api_bfla",
-        "tool:api_bola",
-        "tool:api_discover",
-        "tool:api_full_scan",
-        "tool:api_mass_assign",
-        "tool:api_ratelimit",
-        "tool:api_spec",
-        "tool:auth_2fa_bypass",
-        "tool:auth_jwt_alg",
-        "tool:auth_jwt_none",
-        "tool:auth_oauth_state",
-        "tool:auth_pwd_reset",
-        "tool:auth_session_fix",
-        "tool:browser_crawl",
-        "tool:browser_scan",
-        "tool:browser_xss",
-        "tool:burp_scan",
-        "tool:cache_poison_test",
-        "tool:clickjacking_test",
-        "tool:cloud_enum",
-        "tool:cmdi_test",
-        "tool:commix_test",
-        "tool:cors_test",
-        "tool:crawl_and_extract_params",
-        "tool:crlf_test",
-        "tool:csrf_test",
-        "tool:curl_get",
-        "tool:curl_post",
-        "tool:dalfox_xss",
-        "tool:deserialization_test",
-        "tool:dirsearch",
-        "tool:dns_recon",
-        "tool:execute_exploit_chain",
-        "tool:fetch_page",
-        "tool:file_upload_test",
-        "tool:finish",
-        "tool:gobuster_dir",
-        "tool:graphql_test",
-        "tool:grpc_test",
-        "tool:host_header_test",
-        "tool:http2_check",
-        "tool:http_methods_test",
-        "tool:hydra_brute",
-        "tool:idor_test",
-        "tool:js_analyze",
-        "tool:jwt_test",
-        "tool:ldap_enum",
-        "tool:lfi_test",
-        "tool:login",
-        "tool:login_and_scan",
-        "tool:net_discover",
-        "tool:nikto_scan",
         "tool:nmap_scan",
-        "tool:nosqli_test",
-        "tool:nuclei_scan",
-        "tool:open_redirect_test",
-        "tool:privesc_enum",
-        "tool:race_condition_test",
-        "tool:rate_limit_test",
-        "tool:recon_async",
-        "tool:searchsploit",
-        "tool:security_headers",
-        "tool:set_auth",
-        "tool:shodan_search",
-        "tool:smb_enum",
-        "tool:smuggling_test",
-        "tool:snmp_enum",
-        "tool:solve_captcha",
-        "tool:sqli_probe",
-        "tool:sqli_test",
-        "tool:sqlmap_dump",
-        "tool:sqlmap_forms",
-        "tool:sqlmap_post",
-        "tool:sqlmap_url",
-        "tool:ssh_command",
-        "tool:ssl_test",
-        "tool:ssrf_test",
-        "tool:ssti_test",
-        "tool:stored_xss_test",
-        "tool:subdomain_takeover_test",
-        "tool:subfinder",
-        "tool:theharvester",
-        "tool:wafw00f",
-        "tool:wayback_urls",
+        "tool:browser_crawl",
         "tool:web_audit",
-        "tool:websocket_test",
-        "tool:whatweb",
-        "tool:xss_test",
-        "tool:xxe_test",
-        "tool:zap_alerts",
-        "tool:zap_scan",
-        "tool:zap_spider"
+        "tool:api_audit"
       ],
-      "summary": "Offline application-policy acceptance: all 96 native handlers have an explicit reviewed or blocked profile; fake handlers verify the pre-I/O gate, not detector behavior. Real JS/HTTP adapters, persistent argument-free audit and interrupted-result recovery use fake HTTP and temporary files. Browser/external runners without isolation remain disabled in guarded mode; legacy is explicitly outside the contract.",
+      "summary": "Legacy CLI and direct handler/registry execution require no admission profile, tool allowlist or per-action approval. Engine OOB/verifier initialization, writable RAG, direct Playwright contexts and legacy reading of older checkpoint fields are covered with fake transports and temporary files. No live target, browser process, SSH server or AI provider is used.",
       "references": [
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_every_native_handler_has_an_explicit_reviewed_or_blocked_profile"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_scan_cli_has_no_policy_configuration"
         },
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_native_profile_gate_blocks_unreviewed_handler_before_any_work"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_native_handler_runs_without_admission_or_allowlist"
         },
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_real_js_analysis_uses_guarded_get_for_page_bundle_and_source_map"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_registry_fallback_runs_without_profile_review"
         },
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_policy_decisions_and_results_survive_in_argument_free_audit"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_engine_initializes_oob_verifier_and_writable_rag"
         },
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_missing_tool_result_survives_resume_as_incomplete"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_browser_uses_direct_playwright_context"
         },
         {
-          "path": "tests/test_safe_acceptance_unit.py",
-          "symbol": "test_paused_engine_stops_when_policy_window_or_duration_expires"
-        },
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_target_scanning_commands_cannot_silently_use_legacy"
-        },
-        {
-          "path": "tests/test_cli_policy_unit.py",
-          "symbol": "test_cli_startup_and_run_failures_release_target_and_engine_ownership"
-        },
-        {
-          "path": "tests/test_ssh_policy_unit.py",
-          "symbol": "test_guarded_output_never_uses_buffered_read_after_exit_status"
+          "path": "tests/test_legacy_execution_regression.py",
+          "symbol": "test_old_policy_checkpoint_is_read_as_legacy_scan_state"
         }
       ]
     }

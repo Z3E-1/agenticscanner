@@ -32,6 +32,7 @@ class ScanSession:
     technologies: list = field(default_factory=list)
     open_ports: list = field(default_factory=list)
     services: dict = field(default_factory=dict)
+    hosts_discovered: list = field(default_factory=list)
     urls_discovered: list = field(default_factory=list)
     parameters_found: list = field(default_factory=list)
     forms_found: list = field(default_factory=list)
@@ -50,9 +51,6 @@ class ScanSession:
     total_tokens_used: int = 0
     ai_calls: int = 0
     elapsed_seconds: float = 0
-    execution_policy: Optional[dict] = None
-    policy_required: bool = False
-    policy_journal_required: bool = False
     identity_coverage: Optional[dict] = None
     web_audit_coverage: list = field(default_factory=list)
     api_coverage_history: list = field(default_factory=list)
@@ -216,7 +214,8 @@ class EpisodicMemory:
         ]
         for s in seed:
             self._episodes.append({
-                "seed": True, "timestamp": "seed", "target_domain": "knowledge-base",
+                "seed": True, "evidence_type": "curated_playbook",
+                "timestamp": "seed", "target_domain": "knowledge-base",
                 "technologies": s["tech"],
                 "findings_summary": [{"severity": sv, "category": c, "title": t} for sv, c, t in s["finds"]],
                 "successful_tools": s["tools"], "failed_tools": [],
@@ -238,6 +237,7 @@ class EpisodicMemory:
     ):
         """Record a scan episode for future reference."""
         episode = {
+            "evidence_type": "observed_scan",
             "timestamp": datetime.now().isoformat(),
             "target_domain": self._extract_domain(target),
             "technologies": technologies,
@@ -294,20 +294,35 @@ class EpisodicMemory:
         if not episodes:
             return ""
         
-        lines = ["PAST EXPERIENCE (from similar targets):"]
-        for ep in episodes[:3]:
-            domain = ep.get("target_domain", "unknown")
-            findings = ep.get("findings_summary", [])
-            patterns = ep.get("attack_patterns", [])
-            good_tools = ep.get("successful_tools", [])
-            
-            if findings:
-                finding_str = ", ".join(f"[{f['severity']}] {f['category']}" for f in findings[:5])
-                lines.append(f"  {domain}: Found {finding_str}")
-            if patterns:
-                lines.append(f"  Effective attacks: {', '.join(patterns[:5])}")
-            if good_tools:
-                lines.append(f"  Best tools: {', '.join(good_tools[:5])}")
+        observed = [ep for ep in episodes if not ep.get("seed")]
+        curated = [ep for ep in episodes if ep.get("seed")]
+        lines = []
+        if observed:
+            lines.append("OBSERVED SCAN HISTORY (evidence from previous scans, not current-target proof):")
+            for ep in observed[:3]:
+                domain = ep.get("target_domain", "unknown")
+                findings = ep.get("findings_summary", [])
+                patterns = ep.get("attack_patterns", [])
+                good_tools = ep.get("successful_tools", [])
+                if findings:
+                    finding_str = ", ".join(f"[{f['severity']}] {f['category']}" for f in findings[:5])
+                    lines.append(f"  {domain}: Previously recorded {finding_str}")
+                if patterns:
+                    lines.append(f"  Previously useful techniques: {', '.join(patterns[:5])}")
+                if good_tools:
+                    lines.append(f"  Previously useful tools: {', '.join(good_tools[:5])}")
+        if curated:
+            lines.append("CURATED PLAYBOOK (hypotheses to test, NOT observed vulnerabilities):")
+            for ep in curated[:2]:
+                patterns = ep.get("attack_patterns", [])
+                good_tools = ep.get("successful_tools", [])
+                technologies = ep.get("technologies", [])
+                if technologies:
+                    lines.append(f"  Stack hints: {', '.join(technologies[:5])}")
+                if patterns:
+                    lines.append(f"  Candidate checks: {', '.join(patterns[:5])}")
+                if good_tools:
+                    lines.append(f"  Candidate tools: {', '.join(good_tools[:5])}")
 
         # A.5: aggregate false-positive categories seen on similar targets and WARN the AI,
         # so it stops re-reporting the same false positives (learning from rejections).

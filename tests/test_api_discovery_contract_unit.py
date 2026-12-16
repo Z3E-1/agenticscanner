@@ -5,7 +5,6 @@ from urllib.parse import urlsplit
 import pytest
 
 from agenticscanner.evaluation.api_spec_fixture import API_ORIGIN, SENSITIVE_EXAMPLE, make_api_spec
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.tools.api_security_tool import APISecurityTool, OPENAPI_PATHS
 from agenticscanner.tools.base import ToolResult
 
@@ -141,15 +140,6 @@ def test_invalid_base_is_rejected_without_transport_or_secret_output(monkeypatch
     discovered = tool.discover_spec(base)
     assert not discovered.success and not calls
     assert "private-token" not in discovered.stdout + discovered.stderr + discovered.command
-
-
-def test_policy_denial_propagates_instead_of_becoming_missing_spec(monkeypatch):
-    tool = APISecurityTool()
-    def denied(*args, **kwargs):
-        raise PolicyBlockedError("request_budget_exhausted")
-    monkeypatch.setattr(tool, "_run_command", denied)
-    with pytest.raises(PolicyBlockedError, match="request_budget_exhausted"):
-        tool.discover_spec(API_ORIGIN)
 
 
 def test_command_exception_is_sanitized(monkeypatch):

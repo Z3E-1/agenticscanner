@@ -1,4 +1,4 @@
-name: Protected customer scan
+name: Authorized legacy customer scan
 
 on:
   workflow_dispatch:
@@ -16,20 +16,13 @@ on:
         required: false
         default: ""
         type: string
-      policy_tools:
-        description: Explicit reviewed-tool allowlist
+      iterations:
+        description: Maximum ReAct iterations
         required: true
-        default: security_headers,curl_get,fetch_page,js_analyze
-        type: string
-      max_calls:
-        required: true
-        default: "20"
-        type: string
-      max_requests:
-        required: true
-        default: "80"
+        default: "50"
         type: string
       duration_seconds:
+        description: Whole-scan wall-clock budget
         required: true
         default: "900"
         type: string
@@ -39,57 +32,44 @@ permissions:
   security-events: write
 
 jobs:
-  protected-scan:
-    name: Bounded protected scan
+  legacy-scan:
+    name: Authorized legacy scan
     runs-on: self-hosted
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Require explicit authorization and bounded inputs
+      - name: Require explicit authorization and bounded runtime
         shell: bash
         env:
           AUTHORIZATION_CONFIRMED: ${{ inputs.authorization_confirmed }}
           TARGET: ${{ inputs.target }}
-          MAX_CALLS: ${{ inputs.max_calls }}
-          MAX_REQUESTS: ${{ inputs.max_requests }}
+          ITERATIONS: ${{ inputs.iterations }}
           DURATION: ${{ inputs.duration_seconds }}
         run: |
           test "$AUTHORIZATION_CONFIRMED" = "AUTHORIZED"
           [[ "$TARGET" =~ ^https?:// ]]
-          [[ "$MAX_CALLS" =~ ^[1-9][0-9]*$ ]]
-          [[ "$MAX_REQUESTS" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ITERATIONS" =~ ^[1-9][0-9]*$ ]]
           [[ "$DURATION" =~ ^[1-9][0-9]*$ ]]
-          test "$MAX_CALLS" -le 100
-          test "$MAX_REQUESTS" -le 500
+          test "$ITERATIONS" -le 100
           test "$DURATION" -le 1800
 
       - name: Install package
         shell: bash
         run: python -m pip install -e .
 
-      - name: Run bounded protected scan
+      - name: Run authorized legacy scan
         id: scan
         shell: bash
         env:
           TARGET: ${{ inputs.target }}
           SCOPE: ${{ inputs.scope }}
-          POLICY_TOOLS: ${{ inputs.policy_tools }}
-          MAX_CALLS: ${{ inputs.max_calls }}
-          MAX_REQUESTS: ${{ inputs.max_requests }}
-          DURATION: ${{ inputs.duration_seconds }}
+          ITERATIONS: ${{ inputs.iterations }}
+          SCAN_MAX_SECONDS: ${{ inputs.duration_seconds }}
         run: |
           set +e
-          start="$(date +%s)"
-          end="$((start + DURATION))"
           agenticscanner scan "$TARGET" \
-            --policy-mode bounded \
-            --policy-tools "$POLICY_TOOLS" \
-            --policy-max-calls "$MAX_CALLS" \
-            --policy-max-requests "$MAX_REQUESTS" \
-            --policy-duration "$DURATION" \
-            --policy-start "$start" \
-            --policy-end "$end" \
+            --iterations "$ITERATIONS" \
             --scope "$SCOPE" \
             --output ci-reports \
             --yes \

@@ -1,0 +1,286 @@
+{
+  "seed": "http://testasp.vulnweb.com/",
+  "pages": 5,
+  "insertion_points": 12,
+  "coverage": {
+    "status": "incomplete",
+    "authentication": {
+      "verified": false,
+      "status": "unverified",
+      "reason": "not_requested",
+      "role": "unverified"
+    },
+    "crawl": {
+      "status": "incomplete",
+      "errors": [
+        {
+          "stage": "fetch",
+          "reason": "unusable_response",
+          "status_code": 500
+        }
+      ],
+      "pending_urls": 0,
+      "multi_origin": {
+        "origins": [],
+        "origin_count": 0
+      },
+      "semantic": {
+        "classes": [],
+        "class_count": 0,
+        "by_class": {}
+      }
+    },
+    "passive": {
+      "responses_available": 0,
+      "responses_analyzed": 0,
+      "findings": 0,
+      "finding_categories": [],
+      "errors": []
+    },
+    "active": {
+      "points": [
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "body",
+          "param": "tfUName",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "body",
+          "param": "tfUPass",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "13e7ac6e71a662805874",
+          "method": "GET",
+          "kind": "query",
+          "param": "tfSearch",
+          "status": "error",
+          "reason": "baseline_unusable",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "196eeee402ca2a89f3196191860d42e9d5b4a8eae6bd6ebf5e2f8e3e665aad45",
+          "baseline_status": 500,
+          "baseline_error": true,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "f3b352ad6aa55154726e",
+          "method": "GET",
+          "kind": "query",
+          "param": "id",
+          "status": "error",
+          "reason": "baseline_unusable",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "c5a96a9803be4746c9a1a4d0bbd0506e47f43497fac9d9c3382628a555f7129e",
+          "baseline_status": 500,
+          "baseline_error": true,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "6af6fcf7658aa24f39d4",
+          "method": "GET",
+          "kind": "query",
+          "param": "id",
+          "status": "error",
+          "reason": "baseline_unusable",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "311076e6ce8ee359496cf065d603c3c1798093cde677a49e91bf3b267a95240a",
+          "baseline_status": 500,
+          "baseline_error": true,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "e87200f98d2d17099a86",
+          "method": "GET",
+          "kind": "query",
+          "param": "item",
+          "status": "error",
+          "reason": "baseline_unusable",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "42977f5f23148553d094f1782dedb18e46104973ebe49cb3119bd9ae61e28354",
+          "baseline_status": 500,
+          "baseline_error": true,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "User-Agent",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "Referer",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "X-Forwarded-For",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "X-Forwarded-Host",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "X-Real-IP",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        },
+        {
+          "request_id": "67f592962f97a4bb5f7e",
+          "method": "POST",
+          "kind": "header",
+          "param": "X-Api-Version",
+          "status": "blocked",
+          "reason": "baseline_http_200",
+          "checks_completed": 0,
+          "checks_total": 22,
+          "errors": [],
+          "operation_id": "ed00dd196d25776cfb38c257fb173daf4584b2aa43badbfea899a9bed2337746",
+          "baseline_status": 200,
+          "baseline_error": false,
+          "identity": "unverified"
+        }
+      ]
+    },
+    "stages": [],
+    "transport": {
+      "failed_requests": 0,
+      "errors": []
+    }
+  },
+  "_identity_operations": [
+    {
+      "url": "http://testasp.vulnweb.com/Login.asp",
+      "method": "POST",
+      "request_id": "67f592962f97a4bb5f7e",
+      "headers": {},
+      "body": "tfUName=test&tfUPass=test",
+      "observed": false
+    },
+    {
+      "url": "http://testasp.vulnweb.com/Search.asp?tfSearch=test",
+      "method": "GET",
+      "request_id": "13e7ac6e71a662805874",
+      "headers": {},
+      "body": "",
+      "observed": false
+    },
+    {
+      "url": "http://testasp.vulnweb.com/showforum.asp?id=1",
+      "method": "GET",
+      "request_id": "f3b352ad6aa55154726e",
+      "headers": {},
+      "body": "",
+      "observed": false
+    },
+    {
+      "url": "http://testasp.vulnweb.com/showthread.asp?id=1",
+      "method": "GET",
+      "request_id": "6af6fcf7658aa24f39d4",
+      "headers": {},
+      "body": "",
+      "observed": false
+    },
+    {
+      "url": "http://testasp.vulnweb.com/Templatize.asp?item=test",
+      "method": "GET",
+      "request_id": "e87200f98d2d17099a86",
+      "headers": {},
+      "body": "",
+      "observed": false
+    }
+  ],
+  "incomplete": true,
+  "authentication": {
+    "verified": false,
+    "status": "unverified",
+    "reason": "not_requested",
+    "role": "unverified"
+  },
+  "discovered": [
+    "http://testasp.vulnweb.com/Search.asp?tfSearch=test",
+    "http://testasp.vulnweb.com/showforum.asp?id=1",
+    "http://testasp.vulnweb.com/showthread.asp?id=1",
+    "http://testasp.vulnweb.com/Templatize.asp?item=test"
+  ],
+  "findings": []
+}

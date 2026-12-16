@@ -19,7 +19,6 @@ from agenticscanner.infra.scope import ScopeManager
 from agenticscanner.intel.memory import SessionManager
 from agenticscanner.scanners.web_audit import ActiveAuditor, InsertionPoint, Request
 from agenticscanner.scanners import web_audit
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://app.example.test/search?q=private-value"
@@ -50,7 +49,7 @@ def engine(tmp_path=None):
         actions_taken=[], failed_actions=[], findings=[])
     value.executor = SimpleNamespace(_auth_cookies={}, _auth_headers={}, _auth_login={},
                                     _discovered_requests=[],
-                                    _last_authenticated=False, execution_policy=None)
+                                    _last_authenticated=False)
     value._scope = ScopeManager()
     value._scope.load_from_args(["app.example.test", "!https://app.example.test/private"])
     value._cell_in_scope = lambda url: value._scope.is_in_scope(url)
@@ -204,8 +203,7 @@ def test_real_native_audit_binds_identity_and_persists_safe_snapshot(tmp_path, m
     cls = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == "ToolExecutor")
     method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_tool_web_audit")
     method.decorator_list = []
-    namespace = {"os": os, "urlparse": urlparse, "ssh_policy_active": lambda: False,
-                 "make_transport_permit": lambda _: None, "PolicyBlockedError": PolicyBlockedError,
+    namespace = {"os": os, "urlparse": urlparse,
                  "logger": logging.getLogger(__name__)}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), "<native audit>", "exec"), namespace)
     point = ActiveAuditor._coverage_point(InsertionPoint("query", "q", Request(url=URL), "private-value"))

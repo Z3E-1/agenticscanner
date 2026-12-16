@@ -42,7 +42,7 @@ import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from agenticscanner.infra.session_policy import own_cli_resources, track_cli_resource
+from agenticscanner.infra.session_runtime import own_cli_resources, track_cli_resource
 
 # #17: never crash on emoji (⚠, ✓, …) hitting a legacy Windows console (cp1254). Keep the
 # console encoding but substitute unencodable chars instead of raising UnicodeEncodeError.
@@ -137,44 +137,6 @@ def _ensure_ssh(*, connect: bool = True):
         ssh_executor.connect()
 
 
-def _operator_terminal_available():
-    try:
-        return bool(sys.stdin and sys.stdin.isatty())
-    except (AttributeError, OSError, ValueError):
-        return False
-
-
-def _require_legacy_cli(legacy, command):
-    # Policy system removed - all commands run in legacy mode
-    pass
-
-
-def _require_scan_policy(legacy, mode):
-    # Policy system removed - no policy validation needed
-    pass
-
-
-def _require_resume_policy(legacy, loaded):
-    # Policy system removed - no policy validation needed
-    pass
-
-
-def _check_policy_result(result):
-    # Policy system removed - no policy result checking
-    pass
-
-
-def _attach_cli_approval(engine):
-    # Policy system removed - no approval needed
-    pass
-
-
-def _scan_execution_policy(target, scope, mode, tools, max_calls, max_requests,
-                           duration, window_start, window_end):
-    # Policy system removed - always return None (legacy mode)
-    return None
-
-
 def _startup_health_check(verbose: bool = False):
     """Run startup health check — validate config and report module availability."""
     from agenticscanner.config import config as app_config
@@ -253,7 +215,6 @@ def hunt(
       agenticscanner hunt http://target1.com http://target2.com -i 50 --legacy\n
       agenticscanner hunt 10.0.0.0/24 --iterations 20 --legacy
     """
-    _require_legacy_cli(legacy, "hunt")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -351,9 +312,9 @@ def scan(
     login_role: str = typer.Option("user", "--login-role", help="Declared identity label for verified login"),
     scope: str = typer.Option("", "--scope", help="Extra scope targets: 'host1,host2,*.example.com'"),
     language: str = typer.Option("", "--language", "--lang", help="Report language: tr, en, de, fr, es, ja, zh"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip initial authorization confirmation, not action approvals"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip initial authorization confirmation"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
-    legacy: bool = typer.Option(True, "--legacy", help="Legacy mode (policy system removed)"),
+    legacy: bool = typer.Option(False, "--legacy", help="Deprecated compatibility flag; scans are always legacy"),
 ):
     """
     Single target agentic pentest v7. AI decides everything autonomously.
@@ -406,21 +367,22 @@ def scan(
     if not target.startswith("http"):
         target = f"http://{target}"
 
-    if login_url:
-        from agenticscanner.infra.auth_verification import validate_login_verification
-        validate_login_verification(login_url, login_verify_url, login_success_marker, login_role)
-
-    # Policy system removed - always run in legacy mode
-    execution_policy = None
+    try:
+        if login_url:
+            from agenticscanner.infra.auth_verification import validate_login_verification
+            validate_login_verification(login_url, login_verify_url, login_success_marker, login_role)
+    except ValueError as error:
+        console.print(f"[red]Invalid login verification: {escape(str(error))}[/red]")
+        raise typer.Exit(1)
 
     # Keep a persistent OS lock inode until every startup/run/cleanup path exits.
     from urllib.parse import urlparse
     from agenticscanner.intel.memory import SessionManager
-    from agenticscanner.infra.session_journal import SessionJournal
+    from agenticscanner.infra.target_lock import TargetLock
     lock_name = urlparse(target).hostname or target
     lock_id = "target_" + hashlib.sha256(lock_name.encode("utf-8")).hexdigest()
     try:
-        target_lock = SessionJournal(SessionManager(), lock_id)
+        target_lock = TargetLock(SessionManager(), lock_id)
     except RuntimeError as error:
         console.print(f"[red]Cannot acquire target lock: {escape(str(error))}[/red]")
         raise typer.Exit(1)
@@ -474,7 +436,6 @@ def scan(
         session_id=session_id if session_id else None,
     )
     track_cli_resource(getattr(engine, "close_session", None))
-    _attach_cli_approval(engine)
 
     # Apply profile settings to engine
     if profile:
@@ -526,7 +487,6 @@ def scan(
 
     try:
         result = asyncio.run(engine.run())
-        _check_policy_result(result)
         findings = result.get("findings", [])
         console.print(f"\n[bold green]Scan complete: {len(findings)} findings[/bold green]")
     except KeyboardInterrupt:
@@ -549,7 +509,7 @@ def resume(
     iterations: int = typer.Option(50, "--iterations", "-i", help="Max additional iterations"),
     output: str = typer.Option("./reports", "--output", "-o", help="Output directory"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
-    legacy: bool = typer.Option(False, "--legacy", help="Resume an unprotected compatibility session"),
+    legacy: bool = typer.Option(False, "--legacy", help="Deprecated compatibility flag; resume is always legacy"),
 ):
     """
     Resume an interrupted scan session.
@@ -583,7 +543,6 @@ def resume(
             console.print(f"[red]Session not found: {session_id}[/red]")
             raise typer.Exit(1)
 
-        _require_resume_policy(legacy, loaded)
 
         from agenticscanner.agents.agentic_pentest import AgenticPentestEngine
         engine = AgenticPentestEngine(
@@ -594,11 +553,9 @@ def resume(
             resume=True,
         )
         track_cli_resource(getattr(engine, "close_session", None))
-        _attach_cli_approval(engine)
 
         try:
             result = asyncio.run(engine.run())
-            _check_policy_result(result)
             findings = result.get("findings", [])
             console.print(f"\n[bold green]Resume complete: {len(findings)} findings[/bold green]")
         except KeyboardInterrupt:
@@ -1127,8 +1084,7 @@ def bounty(
       agenticscanner bounty -p hackerone --program paypal --no-resolve-scope --legacy
     """
     if not list_programs:
-        _require_legacy_cli(legacy, "bounty")
-    setup_logging("DEBUG" if verbose else "WARNING")
+        setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
     platform = platform.lower().strip()
@@ -1704,7 +1660,6 @@ def scope(
       agenticscanner scope targets.txt -o alive.txt --legacy\n
       agenticscanner scope "*.example.com" "!staging.example.com" --legacy
     """
-    _require_legacy_cli(legacy, "scope")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1774,7 +1729,6 @@ def zap(
     Start ZAP first:\n
       docker run -p 8080:8080 zaproxy/zap-stable zap.sh -daemon -port 8080 -host 0.0.0.0 -config api.key=changeme
     """
-    _require_legacy_cli(legacy, "zap")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -1830,7 +1784,6 @@ def burp(
     
     Enable Burp REST API: Settings -> REST API -> Enable (port 1337).
     """
-    _require_legacy_cli(legacy, "burp")
     setup_logging("DEBUG" if verbose else "WARNING")
     console.print(BANNER)
 
@@ -2039,40 +1992,44 @@ def evaluate_offline(
 @app.command(name="evaluate-local")
 def evaluate_local(
     expanded: bool = typer.Option(False, "--expanded", help="Use expanded test matrix for cross-application benchmarks"),
+    human_summary: bool = typer.Option(False, "--human-summary", help="Print a human-readable metrics summary after JSON"),
 ):
     """Run native web detectors against built-in in-memory application fixtures."""
     from agenticscanner.evaluation.local_runner import run_local_evaluation
     from agenticscanner.evaluation.local_fixtures import make_expanded_cases
-    cases = make_expanded_cases() if expanded else None
-    result = asyncio.run(run_local_evaluation(cases))
+    if expanded:
+        result = asyncio.run(run_local_evaluation(make_expanded_cases()))
+    else:
+        result = asyncio.run(run_local_evaluation())
     typer.echo(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
 
-    # Print human-readable precision/recall/scope metrics summary
-    totals = result.get("totals", {})
-    status_counts = result.get("status_counts", {})
-    precision = totals.get("precision")
-    recall = totals.get("recall_tested_cells")
-    scope_cov = totals.get("scope_coverage")
-    tp = totals.get("true_positives", 0)
-    fp = totals.get("false_positives", 0)
-    missed = totals.get("missed", 0)
-    covered = totals.get("covered_units", 0)
-    declared = totals.get("declared_scope_units", 0)
+    if human_summary:
+        # Print human-readable precision/recall/scope metrics summary
+        totals = result.get("totals", {})
+        status_counts = result.get("status_counts", {})
+        precision = totals.get("precision")
+        recall = totals.get("recall_tested_cells")
+        scope_cov = totals.get("scope_coverage")
+        tp = totals.get("true_positives", 0)
+        fp = totals.get("false_positives", 0)
+        missed = totals.get("missed", 0)
+        covered = totals.get("covered_units", 0)
+        declared = totals.get("declared_scope_units", 0)
 
-    typer.echo("\n" + "=" * 60)
-    typer.echo("DETECT-1 Metrics Summary")
-    typer.echo("=" * 60)
-    typer.echo(f"  Status:        tested={status_counts.get('tested', 0)} "
-               f"blocked={status_counts.get('blocked', 0)} "
-               f"error={status_counts.get('error', 0)}")
-    typer.echo(f"  True Positives: {tp}")
-    typer.echo(f"  False Positives: {fp}")
-    typer.echo(f"  Missed:         {missed}")
-    typer.echo(f"  Precision:      {precision:.3f}" if precision is not None else "  Precision:      N/A")
-    typer.echo(f"  Recall:         {recall:.3f}" if recall is not None else "  Recall:         N/A")
-    typer.echo(f"  Scope Coverage: {scope_cov:.3f} ({covered}/{declared})"
-               if scope_cov is not None else "  Scope Coverage: N/A")
-    typer.echo("=" * 60)
+        typer.echo("\n" + "=" * 60)
+        typer.echo("DETECT-1 Metrics Summary")
+        typer.echo("=" * 60)
+        typer.echo(f"  Status:        tested={status_counts.get('tested', 0)} "
+                   f"blocked={status_counts.get('blocked', 0)} "
+                   f"error={status_counts.get('error', 0)}")
+        typer.echo(f"  True Positives: {tp}")
+        typer.echo(f"  False Positives: {fp}")
+        typer.echo(f"  Missed:         {missed}")
+        typer.echo(f"  Precision:      {precision:.3f}" if precision is not None else "  Precision:      N/A")
+        typer.echo(f"  Recall:         {recall:.3f}" if recall is not None else "  Recall:         N/A")
+        typer.echo(f"  Scope Coverage: {scope_cov:.3f} ({covered}/{declared})"
+                   if scope_cov is not None else "  Scope Coverage: N/A")
+        typer.echo("=" * 60)
 
     if not result["regression_passed"]:
         raise typer.Exit(2)

@@ -22,8 +22,7 @@ origin'de, farklı path'te olmalıdır. Marker sabit metindir; regex veya kod ç
 Native SSH yolunda her denemede ayrı geçici cookie jar kullanılır. Çerezler
 yalnız kanıt ve jar okuma başarılı olduğunda değiştirilir; başarısız deneme
 mevcut oturumu korur. Başarıda eski role ait cookie/Authorization birleştirilmez.
-Geçici jar yaşam döngüsünün sertleştirilmesi RUNNER-2'nin parçası olarak açıktır;
-bu adım izole yürütücü sağlamaz ve SAFE-1'de engelli login profilini açmaz.
+Geçici jar yaşam döngüsünün sertleştirilmesi ayrı bir runner iyileştirmesidir.
 
 Async login açıkça yeni kimlik denemesidir: istemcinin eski Cookie/Authorization
 başlıkları ve cookie jar'ı önce temizlenir. Özel test istemcisi
@@ -40,8 +39,8 @@ güvenli sonucunu içerir. Kimlik bilgileri/ham doğrulama sayfası bu alana yaz
 
 Scan başlangıcındaki `--login-url`, ek olarak `--login-verify-url` ve
 `--login-success-marker` ister; `--login-role` isteğe bağlıdır. Eksik veya farklı
-origin'deki doğrulama ayarları bağlantı başlatılmadan reddedilir. Login native
-profili denetimli SAFE-1 modunda engelli kalır; bu seçenekler onu açmaz.
+origin'deki doğrulama ayarları bağlantı başlatılmadan reddedilir. Login legacy
+execution üzerinden çalışır; ayrıca bir execution-policy onayı yoktur.
 
 Bağlantısız kabul matrisi:
 

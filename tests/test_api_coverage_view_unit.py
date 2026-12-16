@@ -1,5 +1,7 @@
 """Offline API view and actual report/CLI integration; no target or AI I/O."""
 import ast
+import csv
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +16,7 @@ from agenticscanner.infra.api_coverage import ApiCoverage
 from agenticscanner.reporting.api_coverage import (normalize_api_coverage, build_api_coverage_view,
     render_api_coverage_html, render_api_coverage_markdown)
 from agenticscanner.reporting.bounty_report import BountyReportGenerator
-from agenticscanner.reporting.exporter import export_markdown
+from agenticscanner.reporting.exporter import _build_pdf_html, export_csv, export_markdown, export_sarif
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -255,3 +257,69 @@ def test_cli_rejects_a_different_contract_without_creating_output(tmp_path):
     result = CliRunner().invoke(cli.app, ["api-coverage-view", str(source), "--spec", str(contract),
         "--base-url", API_ORIGIN, "--output", str(destination)])
     assert result.exit_code == 1 and not destination.exists()
+
+
+def native_finding():
+    return {
+        "id": "F-1", "severity": "high", "category": "xss", "title": "Native finding",
+        "description": "Native description", "evidence": "proof", "url": "https://target.test/?q=1",
+        "tool_used": "web_audit", "verified": True, "cvss_score": 8.8,
+        "cwe_id": "CWE-79", "owasp_id": "A03:2021", "remediation": "Contextual output encoding",
+    }
+
+
+def test_export_formats_preserve_native_finding_fields():
+    report = {"target": "https://target.test", "findings": [native_finding()]}
+    sarif = json.loads(export_sarif(report))["runs"][0]
+    rule = sarif["tool"]["driver"]["rules"][0]
+    result = sarif["results"][0]
+    assert rule["properties"]["security-severity"] == "8.8"
+    assert "CWE-79" in rule["properties"]["tags"]
+    assert result["properties"]["tool_used"] == "web_audit"
+    row = next(csv.DictReader(io.StringIO(export_csv(report))))
+    assert (row["cvss"], row["cwe"], row["owasp"], row["tool"]) == ("8.8", "CWE-79", "A03:2021", "web_audit")
+    markdown = export_markdown(report)
+    for value in ("8.8", "CWE-79", "A03:2021", "web_audit", "Native description"):
+        assert value in markdown
+    pdf_html = _build_pdf_html(report)
+    for value in ("8.8", "CWE-79", "A03:2021", "Native description"):
+        assert value in pdf_html
+
+
+def test_bounty_and_pdf_html_escape_untrusted_content_and_keep_specific_enrichment(tmp_path):
+    finding = native_finding()
+    finding.update({
+        "title": "</h3><img src=x onerror=alert(1)>", "cvss_score": 4.25,
+        "evidence": "</pre><script>alert('evidence')</script>",
+        "description": "<svg onload=alert(1)>", "remediation": "Finding-specific remediation",
+    })
+    target = "https://target.test/\"><script>alert('target')</script>"
+    report = BountyReportGenerator(str(tmp_path)).generate({"target": target, "findings": [finding]})
+    assert report["findings"][0]["cvss_score"] == 4.25
+    assert report["findings"][0]["remediation"] == "Finding-specific remediation"
+    assert report["findings"][0]["cwe"] == "CWE-79"
+    bounty_html = next(tmp_path.glob("bounty_report_*.html")).read_text(encoding="utf-8")
+    assert "<script>alert" not in bounty_html and "<img src=x" not in bounty_html
+    assert "<svg onload" not in bounty_html and "&lt;script&gt;" in bounty_html
+    pdf_html = _build_pdf_html({"target": target, "findings": [finding],
+                                "ai_executive_summary": "<script>alert('summary')</script>"})
+    assert "<script>alert" not in pdf_html and "<svg onload" not in pdf_html
+    assert "&lt;script&gt;" in pdf_html
+
+
+def test_native_report_shows_incomplete_coverage_and_asset_truncation():
+    env = Environment(loader=FileSystemLoader(str(ROOT / "agenticscanner/templates")),
+                      autoescape=select_autoescape(["html"]))
+    counts = {key: 0 for key in ("critical", "high", "medium", "low", "info", "total")}
+    matrix = {"status": "incomplete", "classes": {"sqli": {
+        "configured": 3, "attempted": 1, "confirmed": 0, "pending": 2, "errors": 0}}}
+    html = env.get_template("report.html").render(
+        target="<script>alert(1)</script>", findings=[], findings_count=counts,
+        knowledge_base={"technologies": [], "open_ports": [], "services": {},
+                        "urls_discovered": [f"https://target.test/{i}" for i in range(51)]},
+        iterations=1, scan_time="1s", interrupted=True, coverage_matrix=matrix,
+        authentication={"verified": False, "role": "unverified"},
+        api_coverage_html=render_api_coverage_html(None))
+    assert "Scan interrupted or incomplete" in html and "Configured Vulnerability Coverage" in html
+    assert "Showing 50 of 51" in html and "No findings recorded" in html
+    assert "<script>alert(1)</script>" not in html and "No vulnerabilities found." not in html

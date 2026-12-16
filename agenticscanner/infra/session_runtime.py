@@ -1,13 +1,9 @@
-"""Resolve resume state before engine initialization or any target transport setup."""
+"""Legacy scan session lifecycle, resume and CLI resource ownership."""
 
-from functools import wraps
 from contextlib import ExitStack
 from contextvars import ContextVar
+from functools import wraps
 import inspect
-import re
-from datetime import datetime
-
-from agenticscanner.infra.session_journal import SessionJournal
 
 _CLI_RESOURCES = ContextVar("scanner_cli_resources", default=None)
 
@@ -37,7 +33,7 @@ def close_engine_session(engine):
     if journal is not None:
         journal.close()
         engine._session_journal = None
-        engine._session_closed = True
+    engine._session_closed = True
 
 
 def release_engine_session(method):
@@ -49,8 +45,7 @@ def release_engine_session(method):
             raise RuntimeError("Session is already running")
         self._session_running = True
         try:
-            result = await method(self, *args, **kwargs)
-            return result
+            return await method(self, *args, **kwargs)
         finally:
             self._session_running = False
             close_engine_session(self)
@@ -58,7 +53,11 @@ def release_engine_session(method):
 
 
 def restore_engine_session(method):
-    """Restore session state for resume functionality (no policy)."""
+    """Pin and validate one legacy checkpoint before engine initialization.
+
+    Older checkpoints may contain removed execution-policy fields. SessionManager
+    ignores those fields while preserving findings, knowledge and scan counters.
+    """
     signature = inspect.signature(method)
 
     @wraps(method)
@@ -70,37 +69,23 @@ def restore_engine_session(method):
         self._session_closed = False
         self._session_running = False
         resume = bound.arguments.get("resume")
-        # execution_policy is no longer used; legacy mode only
-        bound.arguments.pop("execution_policy", None)
-        
         if resume:
-            from agenticscanner.intel.memory import ScanSession, SessionManager
+            from agenticscanner.intel.memory import SessionManager
             manager = SessionManager()
             target = bound.arguments["target"]
             session_id = bound.arguments.get("session_id")
-            if resume and not session_id:
+            if not session_id:
                 candidates = [s for s in manager.list_sessions()
                               if s["target"] == target and s["status"] in {"running", "paused"}]
                 if not candidates:
                     raise ValueError("No resumable session for exact target")
                 session_id = candidates[0]["session_id"]
-            if not session_id:
-                session_id = (f"{re.sub(r'[^A-Za-z0-9_.-]', '_', target.replace('http://', '').replace('https://', ''))}"
-                              f"_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
-            journal = SessionJournal(manager, session_id)
-            self._session_journal = journal
-            try:
-                loaded = manager.load(session_id) if resume else None
-                if resume:
-                    if (loaded is None or loaded.session_id != session_id or loaded.target != target
-                            or loaded.status not in {"running", "paused"}):
-                        raise ValueError("Invalid or unavailable resume checkpoint")
-                bound.arguments["session_id"] = session_id
-                self._resume_session = loaded if resume else None
-                return method(*bound.args, **bound.kwargs)
-            except BaseException:
-                close_engine_session(self)
-                raise
+            loaded = manager.load(session_id)
+            if (loaded is None or loaded.session_id != session_id or loaded.target != target
+                    or loaded.status not in {"running", "paused"}):
+                raise ValueError("Invalid or unavailable resume checkpoint")
+            bound.arguments["session_id"] = session_id
+            self._resume_session = loaded
         return method(*bound.args, **bound.kwargs)
 
     return restore

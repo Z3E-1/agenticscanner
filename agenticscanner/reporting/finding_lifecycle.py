@@ -114,6 +114,8 @@ def _scan_complete(report: dict) -> bool:
         report.get("scan_status"),
         report.get("completion_status"),
     ]
+    # Historical report fields are read only to preserve incomplete-status
+    # semantics; they do not install or execute an execution policy.
     for section in ("execution_policy", "coverage", "scan_coverage"):
         value = report.get(section)
         if isinstance(value, dict):

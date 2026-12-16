@@ -18,7 +18,7 @@ def ssh_settings_from_environment(environ=None):
     def value(name, default):
         return env.get("SCANNER_SSH_" + name, env.get("KALI_SSH_" + name, default))
 
-    enabled = value("ENABLED", "true" if profile == "kali" else "false").lower()
+    enabled = value("ENABLED", "false").lower()
     if enabled not in {"true", "1", "yes", "false", "0", "no"}:
         raise ValueError("SCANNER_SSH_ENABLED must be true or false")
     try:
@@ -32,6 +32,6 @@ def ssh_settings_from_environment(environ=None):
         "runner_profile": profile, "enabled": enabled in {"true", "1", "yes"},
         "host": value("HOST", ""), "port": port,
         "username": value("USER", "kali" if profile == "kali" else ""),
-        "password": value("PASSWORD", "kali" if profile == "kali" else ""),
+        "password": value("PASSWORD", ""),
         "key_file": value("KEY_FILE", ""), "timeout": timeout,
     }

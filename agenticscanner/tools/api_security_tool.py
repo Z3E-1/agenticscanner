@@ -56,8 +56,11 @@ class APISecurityTool(BaseTool):
     description = "API security testing (BOLA, BFLA, rate limits, mass assignment)"
     binary_name = "curl"
 
-    def __init__(self, request_guard=None):
-        super().__init__(request_guard=request_guard)
+    def __init__(self, request_admitter=None):
+        super().__init__()
+        if request_admitter is not None and not callable(request_admitter):
+            raise TypeError("request_admitter must be callable")
+        self._request_admitter = request_admitter
         self._spec: Optional[dict] = None
         self._endpoints: list[dict] = []
 
@@ -70,7 +73,6 @@ class APISecurityTool(BaseTool):
         credentials, request URLs, or exception messages.
         """
         from urllib.parse import urlsplit
-        from agenticscanner.infra.guarded_curl import PolicyBlockedError
         from agenticscanner.infra.api_coverage import ApiCoverage
 
         self._spec, self._endpoints = None, []
@@ -118,8 +120,6 @@ class APISecurityTool(BaseTool):
         def run(cmd, timeout):
             try:
                 result = self._run_command(cmd, timeout=timeout)
-            except PolicyBlockedError:
-                raise
             except Exception:
                 failed("transport_failed")
                 return None
@@ -188,63 +188,98 @@ class APISecurityTool(BaseTool):
 
     def test_bola(self, url: str, id_param: str = "id",
                   valid_id: str = "1", other_ids: Optional[list[str]] = None,
-                  headers: Optional[dict] = None) -> ToolResult:
+                  headers: Optional[dict] = None,
+                  other_identity_headers: Optional[dict] = None) -> ToolResult:
+        """Test BOLA with an explicit second identity, or retain review candidates.
+
+        A same-identity request returning HTTP 200 for another ID is not proof of an
+        authorization failure. Confirmation requires identity B to read identity A's
+        object while B's own object has a different representation.
         """
-        Test for Broken Object Level Authorization (BOLA/IDOR).
-        Compare response between your own resource and others'.
-        """
+        import hashlib
         if other_ids is None:
             other_ids = ["2", "3", "100", "999", "0", "-1", "admin"]
+        other_ids = [str(value) for value in other_ids[:20]]
+        results = {
+            "vulnerable": False, "accessible_ids": [], "candidate_ids": [],
+            "requires_second_identity": other_identity_headers is None,
+            "incomplete": False,
+        }
 
-        results = {"vulnerable": False, "accessible_ids": []}
+        def parts(response):
+            output = response.stdout if isinstance(response.stdout, str) else ""
+            body, separator, status = output.rpartition("\n")
+            valid = bool(separator and re.fullmatch(r"[1-5][0-9]{2}", status.strip()))
+            return body, status.strip() if valid else ""
 
-        # First: get baseline (own resource)
-        own_url = url.replace(f"{{{id_param}}}", valid_id).replace(f":{id_param}", valid_id)
-        if f"{id_param}=" in own_url:
-            own_url = re.sub(f"{id_param}=[^&]*", f"{id_param}={valid_id}", own_url)
+        def request(target, request_headers):
+            cmd = ["curl", "-s", "-w", "\n%{http_code}", target]
+            for key, value in (request_headers or {}).items():
+                cmd.extend(["-H", f"{key}: {value}"])
+            return self._request(cmd, target, timeout=10)
 
-        cmd = ["curl", "-s", "-w", "\n%{http_code}", own_url]
-        if headers:
-            for k, v in headers.items():
-                cmd.extend(["-H", f"{k}: {v}"])
-        baseline = self._request(cmd, own_url, timeout=10)
-        baseline_status = baseline.stdout.strip().split("\n")[-1] if baseline.stdout else ""
+        def target(value):
+            resolved = url.replace(f"{{{id_param}}}", value).replace(f":{id_param}", value)
+            if f"{id_param}=" in resolved:
+                resolved = re.sub(rf"{re.escape(id_param)}=[^&]*",
+                                  f"{id_param}={value}", resolved)
+            return resolved
 
-        # Test other IDs
-        for other_id in other_ids:
-            test_url = url.replace(f"{{{id_param}}}", other_id).replace(f":{id_param}", other_id)
-            if f"{id_param}=" in test_url:
-                test_url = re.sub(f"{id_param}=[^&]*", f"{id_param}={other_id}", test_url)
+        own_url = target(valid_id)
+        baseline = request(own_url, headers)
+        baseline_body, baseline_status = parts(baseline)
+        if not baseline.success or not baseline_status.startswith("2"):
+            results["incomplete"] = True
+        else:
+            baseline_hash = hashlib.sha256(baseline_body.encode()).hexdigest()
+            for other_id in other_ids:
+                other_url = target(other_id)
+                if other_identity_headers is None:
+                    response = request(other_url, headers)
+                    body, status = parts(response)
+                    if (status.startswith("2") and body.strip()
+                            and hashlib.sha256(body.encode()).hexdigest() != baseline_hash):
+                        results["candidate_ids"].append({
+                            "id": other_id, "status": status,
+                            "response_sha256": hashlib.sha256(body.encode()).hexdigest(),
+                            "reason": "different_object_same_identity; ownership boundary unverified",
+                        })
+                    continue
 
-            cmd = ["curl", "-s", "-w", "\n%{http_code}", test_url]
-            if headers:
-                for k, v in headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
-            result = self._request(cmd, test_url, timeout=10)
-            status = result.stdout.strip().split("\n")[-1] if result.stdout else ""
-
-            if status == "200" and len(result.stdout) > 50:
-                results["accessible_ids"].append({
-                    "id": other_id,
-                    "status": status,
-                    "response_size": len(result.stdout),
-                })
-                results["vulnerable"] = True
+                # Identity B must have a distinct object of its own. Reading A's
+                # identical representation with B's credentials is the cross-tenant proof.
+                own_b = request(other_url, other_identity_headers)
+                own_b_body, own_b_status = parts(own_b)
+                cross = request(own_url, other_identity_headers)
+                cross_body, cross_status = parts(cross)
+                if not own_b.success or not cross.success:
+                    results["incomplete"] = True
+                    continue
+                if (own_b_status.startswith("2") and cross_status.startswith("2")
+                        and own_b_body.strip() and cross_body.strip()
+                        and hashlib.sha256(cross_body.encode()).hexdigest() == baseline_hash
+                        and hashlib.sha256(own_b_body.encode()).hexdigest() != baseline_hash):
+                    results["accessible_ids"].append({
+                        "id": valid_id, "accessor_own_id": other_id,
+                        "status": cross_status,
+                        "response_sha256": baseline_hash,
+                    })
+                    results["vulnerable"] = True
+                    results["requires_second_identity"] = False
+                    break
 
         return ToolResult(
-            tool_name=self.name,
-            command=f"bola_test {url}",
-            stdout=json.dumps(results, indent=2),
-            stderr="",
-            return_code=0,
-            execution_time=0,
-            success=True,
-            parsed_data=results,
+            tool_name=self.name, command=f"bola_test {url}",
+            stdout=json.dumps(results, indent=2), stderr="",
+            return_code=0 if not results["incomplete"] else 1,
+            execution_time=0, success=not results["incomplete"], parsed_data=results,
         )
 
     def test_bfla(self, base_url: str, endpoints: Optional[list[dict]] = None,
                   user_headers: Optional[dict] = None,
-                  admin_only_methods: Optional[list[str]] = None) -> ToolResult:
+                  admin_only_methods: Optional[list[str]] = None,
+                  identity_verified: bool = False,
+                  user_role: str = "unknown") -> ToolResult:
         """
         Test for Broken Function Level Authorization (BFLA).
         Try admin endpoints with regular user credentials.
@@ -261,187 +296,216 @@ class APISecurityTool(BaseTool):
                 {"path": "/api/admin/roles", "method": "GET"},
             ]
 
-        results = {"vulnerable": False, "accessible_endpoints": []}
+        low_privilege = str(user_role).lower() in {"user", "low", "regular", "member", "guest"}
+        controlled = bool(identity_verified and low_privilege)
+        results = {
+            "vulnerable": False, "accessible_endpoints": [], "candidate_endpoints": [],
+            "requires_privilege_control": not controlled, "incomplete": False,
+        }
         base_url = base_url.rstrip("/")
 
         for ep in endpoints:
             url = f"{base_url}{ep['path']}"
             method = ep.get("method", "GET")
-
             cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                    "-X", method, url]
-            if user_headers:
-                for k, v in user_headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
-
-            result = self._request(cmd, url, method=method, timeout=10)
-            status = result.stdout.strip()
-
+            for k, v in (user_headers or {}).items():
+                cmd.extend(["-H", f"{k}: {v}"])
+            response = self._request(cmd, url, method=method, timeout=10)
+            status = response.stdout.strip() if isinstance(response.stdout, str) else ""
+            if not response.success or not re.fullmatch(r"[1-5][0-9]{2}", status):
+                results["incomplete"] = True
+                continue
             if status in ("200", "201", "204"):
-                results["accessible_endpoints"].append({
-                    "path": ep["path"],
-                    "method": method,
-                    "status": status,
-                })
-                results["vulnerable"] = True
+                record = {"path": ep["path"], "method": method, "status": status}
+                if controlled:
+                    results["accessible_endpoints"].append(record)
+                    results["vulnerable"] = True
+                else:
+                    results["candidate_endpoints"].append({
+                        **record, "reason": "privileged path accessible; caller role is unverified",
+                    })
 
         return ToolResult(
-            tool_name=self.name,
-            command=f"bfla_test {base_url}",
-            stdout=json.dumps(results, indent=2),
-            stderr="",
-            return_code=0,
-            execution_time=0,
-            success=True,
-            parsed_data=results,
+            tool_name=self.name, command=f"bfla_test {base_url}",
+            stdout=json.dumps(results, indent=2), stderr="",
+            return_code=0 if not results["incomplete"] else 1,
+            execution_time=0, success=not results["incomplete"], parsed_data=results,
         )
 
     def test_rate_limit_bypass(self, url: str, method: str = "GET",
                                body: Optional[str] = None,
                                headers: Optional[dict] = None,
                                request_count: int = 50) -> ToolResult:
-        """
-        Test rate limit bypass using header manipulation.
-        """
-        results = {"baseline_limited": False, "bypasses": []}
+        """Compare equal-size bursts and a still-limited control before confirming."""
+        if not 2 <= request_count <= 100:
+            raise ValueError("request_count must be between 2 and 100")
+        results = {"baseline_limited": False, "bypasses": [], "incomplete": False,
+                   "vulnerable": False}
 
-        # Phase 1: Trigger rate limit normally
-        limited = False
-        for i in range(request_count):
+        def send(extra_header=None):
             cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                    "-X", method, url]
-            if headers:
-                for k, v in headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
+            if extra_header:
+                cmd.extend(["-H", extra_header])
+            for key, value in (headers or {}).items():
+                cmd.extend(["-H", f"{key}: {value}"])
             if body:
                 cmd.extend(["-d", body])
+            response = self._request(cmd, url, method=method, body=body, timeout=5)
+            status = response.stdout.strip() if isinstance(response.stdout, str) else ""
+            valid = response.success and re.fullmatch(r"[1-5][0-9]{2}", status) is not None
+            return status, valid
 
-            result = self._request(cmd, url, method=method, body=body, timeout=5)
-            status = result.stdout.strip()
-            if status == "429":
-                limited = True
-                results["baseline_limited"] = True
-                results["limited_at_request"] = i + 1
+        baseline_status = ""
+        for index in range(request_count):
+            status, valid = send()
+            if not valid:
+                results["incomplete"] = True
                 break
+            if status == "429":
+                results.update(baseline_limited=True, rate_limit_exists=True,
+                               limited_at_request=index + 1)
+                break
+            baseline_status = status
 
-        if not limited:
+        if not results["baseline_limited"]:
             results["rate_limit_exists"] = False
             return ToolResult(
-                tool_name=self.name,
-                command=f"rate_limit_test {url}",
-                stdout=json.dumps(results, indent=2),
-                stderr="",
-                return_code=0,
-                execution_time=0,
-                success=True,
-                parsed_data=results,
+                tool_name=self.name, command=f"rate_limit_test {url}",
+                stdout=json.dumps(results, indent=2), stderr="",
+                return_code=1 if results["incomplete"] else 0,
+                execution_time=0, success=not results["incomplete"], parsed_data=results,
             )
 
-        # Phase 2: Try bypass techniques
-        for header_name, header_value in RATE_LIMIT_HEADERS:
-            # Send burst with bypass header
+        burst_count = results["limited_at_request"]
+        for header_name, _ in RATE_LIMIT_HEADERS:
             bypassed = True
-            for i in range(min(request_count, 20)):
-                ip = f"10.{i}.{i}.{i}"
-                cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-                       "-X", method, url,
-                       "-H", f"{header_name}: {ip}"]
-                if headers:
-                    for k, v in headers.items():
-                        cmd.extend(["-H", f"{k}: {v}"])
-                if body:
-                    cmd.extend(["-d", body])
-
-                result = self._request(cmd, url, method=method, body=body, timeout=5)
-                if result.stdout.strip() == "429":
+            for index in range(burst_count):
+                ip = f"10.{index // 65536}.{(index // 256) % 256}.{index % 256}"
+                status, valid = send(f"{header_name}: {ip}")
+                if not valid:
+                    results["incomplete"] = True
                     bypassed = False
                     break
-
+                if status != baseline_status:
+                    bypassed = False
+                    break
             if bypassed:
-                results["bypasses"].append({
-                    "header": header_name,
-                    "technique": "ip_rotation",
-                })
+                control_status, control_valid = send()
+                if not control_valid:
+                    results["incomplete"] = True
+                elif control_status == "429":
+                    results["bypasses"].append({
+                        "header": header_name, "technique": "ip_rotation",
+                        "equal_burst_requests": burst_count, "control_status": control_status,
+                    })
+                    break
 
-        results["vulnerable"] = len(results["bypasses"]) > 0
-
+        results["vulnerable"] = bool(results["bypasses"])
         return ToolResult(
-            tool_name=self.name,
-            command=f"rate_limit_bypass {url}",
-            stdout=json.dumps(results, indent=2),
-            stderr="",
-            return_code=0,
-            execution_time=0,
-            success=True,
-            parsed_data=results,
+            tool_name=self.name, command=f"rate_limit_bypass {url}",
+            stdout=json.dumps(results, indent=2), stderr="",
+            return_code=1 if results["incomplete"] else 0,
+            execution_time=0, success=not results["incomplete"], parsed_data=results,
         )
 
     def test_mass_assignment(self, url: str, method: str = "PUT",
                              base_body: Optional[dict] = None,
-                             headers: Optional[dict] = None) -> ToolResult:
-        """
-        Test for mass assignment vulnerability.
-        Add hidden/admin fields to request body and check if they're accepted.
+                             headers: Optional[dict] = None,
+                             verify_readback: bool = False) -> ToolResult:
+        """Test privileged property writes, optionally confirming independent readback.
+
+        Reflection in the write response is only a candidate. Confirmation requires
+        the value to persist in an independent GET and be absent from its baseline.
         """
         if base_body is None:
             base_body = {"name": "testuser", "email": "test@test.com"}
-
-        # Fields to inject
         injection_fields = {
-            "role": "admin",
-            "isAdmin": True,
-            "is_admin": True,
-            "admin": True,
-            "permissions": ["admin", "superuser"],
-            "verified": True,
-            "email_verified": True,
-            "balance": 999999,
-            "credit": 999999,
-            "subscription": "premium",
-            "plan": "enterprise",
-            "group": "administrators",
-            "active": True,
-            "approved": True,
+            "role": "admin", "isAdmin": True, "is_admin": True, "admin": True,
+            "permissions": ["admin", "superuser"], "verified": True,
+            "email_verified": True, "balance": 999999, "credit": 999999,
+            "subscription": "premium", "plan": "enterprise",
+            "group": "administrators", "active": True, "approved": True,
+        }
+        results = {
+            "accepted_fields": [], "candidate_fields": [], "vulnerable": False,
+            "requires_state_verification": not verify_readback, "incomplete": False,
         }
 
-        results = {"accepted_fields": [], "vulnerable": False}
+        def parts(response):
+            output = response.stdout if isinstance(response.stdout, str) else ""
+            body, separator, status = output.rpartition("\n")
+            return (body if separator else ""), (status.strip() if separator else "")
+
+        def has_field(document, name, expected):
+            try:
+                parsed = json.loads(document)
+            except (ValueError, TypeError, RecursionError):
+                return False
+            wanted = json.dumps(expected, sort_keys=True, separators=(",", ":"))
+            stack = [parsed]
+            while stack:
+                current = stack.pop()
+                if isinstance(current, dict):
+                    for key, value in current.items():
+                        if key == name and json.dumps(value, sort_keys=True, separators=(",", ":")) == wanted:
+                            return True
+                        stack.append(value)
+                elif isinstance(current, list):
+                    stack.extend(current)
+            return False
+
+        baseline_body = ""
+        if verify_readback:
+            baseline = self.probe(url, method="GET", headers=headers, timeout=10)
+            baseline_body, baseline_status = parts(baseline)
+            if not baseline.success or not baseline_status.startswith("2"):
+                results["incomplete"] = True
+                injection_fields = {}
 
         for field_name, field_value in injection_fields.items():
             test_body = {**base_body, field_name: field_value}
             payload = json.dumps(test_body)
-
             cmd = ["curl", "-s", "-w", "\n%{http_code}",
-                   "-X", method, url,
-                   "-H", "Content-Type: application/json",
-                   "-d", payload]
-            if headers:
-                for k, v in headers.items():
-                    cmd.extend(["-H", f"{k}: {v}"])
+                   "-X", method, url, "-H", "Content-Type: application/json", "-d", payload]
+            for k, v in (headers or {}).items():
+                cmd.extend(["-H", f"{k}: {v}"])
+            response = self._request(cmd, url, method=method, body=payload, timeout=10)
+            body, status = parts(response)
+            if not response.success or not re.fullmatch(r"[1-5][0-9]{2}", status):
+                results["incomplete"] = True
+                continue
+            reflected = status in ("200", "201", "204") and (
+                str(field_value).lower() in body.lower() or field_name.lower() in body.lower())
+            if not reflected:
+                continue
+            candidate = {"field": field_name, "value": str(field_value), "reflected": True}
+            if not verify_readback:
+                results["candidate_fields"].append(candidate)
+                continue
+            readback = self.probe(url, method="GET", headers=headers, timeout=10)
+            read_body, read_status = parts(readback)
+            if not readback.success or not read_status.startswith("2"):
+                results["incomplete"] = True
+                continue
+            persisted = has_field(read_body, field_name, field_value)
+            baseline_had_value = has_field(baseline_body, field_name, field_value)
+            if persisted and not baseline_had_value:
+                results["accepted_fields"].append({**candidate, "readback_verified": True})
+                results["vulnerable"] = True
+            else:
+                results["candidate_fields"].append(candidate)
+            if results["vulnerable"]:
+                break
 
-            result = self._request(cmd, url, method=method, body=payload, timeout=10)
-            lines = result.stdout.strip().split("\n")
-            status = lines[-1] if lines else ""
-            body = "\n".join(lines[:-1])
-
-            if status in ("200", "201", "204"):
-                # Check if the field was reflected back
-                if str(field_value).lower() in body.lower() or field_name in body:
-                    results["accepted_fields"].append({
-                        "field": field_name,
-                        "value": str(field_value),
-                        "reflected": True,
-                    })
-                    results["vulnerable"] = True
-
+        results["requires_state_verification"] = bool(
+            results["candidate_fields"] and not results["accepted_fields"])
         return ToolResult(
-            tool_name=self.name,
-            command=f"mass_assignment_test {url}",
-            stdout=json.dumps(results, indent=2),
-            stderr="",
-            return_code=0,
-            execution_time=0,
-            success=True,
-            parsed_data=results,
+            tool_name=self.name, command=f"mass_assignment_test {url}",
+            stdout=json.dumps(results, indent=2), stderr="",
+            return_code=0 if not results["incomplete"] else 1,
+            execution_time=0, success=not results["incomplete"], parsed_data=results,
         )
 
     def test_hpp(self, url: str, param: str = "id",
@@ -450,7 +514,10 @@ class APISecurityTool(BaseTool):
         Test HTTP Parameter Pollution.
         Send duplicate parameters to bypass security controls.
         """
-        results = {"tests": [], "vulnerable": False}
+        # Reflection of a duplicate value is expected on many stacks. Retain the
+        # observations as candidates; do not claim a vulnerability without a
+        # parser differential and a security-relevant sink.
+        results = {"tests": [], "vulnerable": False, "requires_security_impact": True}
 
         test_cases = [
             # Same parameter repeated
@@ -479,9 +546,6 @@ class APISecurityTool(BaseTool):
                 "status": status,
                 "has_malicious": "malicious" in body,
             })
-
-            if "malicious" in body:
-                results["vulnerable"] = True
 
         return ToolResult(
             tool_name=self.name,
@@ -577,11 +641,35 @@ class APISecurityTool(BaseTool):
             parsed_data=all_results,
         )
 
+    def probe(self, url: str, method: str = "GET", headers: Optional[dict] = None,
+              body: Optional[str] = None, timeout: int = 10) -> ToolResult:
+        """Execute one guarded request for a caller-specific detector.
+
+        The returned body retains curl's trailing status marker; runtime observers
+        receive the same real outcome. Callers must apply baseline differential
+        checks before treating response content as vulnerability evidence.
+        """
+        command = ["curl", "-s", "-w", "\n%{http_code}", "-X", method, url]
+        for key, value in (headers or {}).items():
+            command.extend(["-H", f"{key}: {value}"])
+        if body is not None:
+            command.extend(["-d", body])
+        return self._request(command, url, method=method, body=body, timeout=timeout)
+
     # ---- Internal ----
 
     def _request(self, command, url, method="GET", body=None, timeout=10):
-        """Run the existing command once and emit a transient HTTP observation."""
+        """Run one admitted command and emit its actual HTTP observation."""
         from agenticscanner.infra.api_runtime import emit_http
+        if self._request_admitter is not None:
+            reason = self._request_admitter(url, method)
+            if reason:
+                # A local budget denial is an explicit incomplete observation, never a
+                # synthetic HTTP response or a clean result. No command is executed.
+                emit_http(url, method, {}, body, 0, True)
+                return ToolResult(tool_name=self.name, command=f"blocked {method} request",
+                                  stdout="", stderr=str(reason), return_code=1,
+                                  execution_time=0, success=False)
         result = self._run_command(command, timeout=timeout)
         output = result.stdout if isinstance(result.stdout, str) else ""
         # All callers explicitly request either status-only or newline+status.

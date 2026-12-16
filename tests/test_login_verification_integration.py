@@ -148,7 +148,7 @@ def test_cli_rejects_login_without_proof_before_ssh(monkeypatch):
     result = CliRunner().invoke(cli.app, ["scan", "https://fixture.invalid", "--legacy", "--yes",
         "--login-url", "https://fixture.invalid/login", "--login-user", "fixture"])
     assert result.exit_code == 1
-    assert "Invalid execution policy" in result.output
+    assert "Invalid login verification" in result.output
 
 
 def test_session_liveness_rechecks_marker_and_anonymous_access():

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import smtplib
+from html import escape
 from dataclasses import dataclass, field
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -47,7 +48,7 @@ class NotificationManager:
     
     def notify_finding(self, finding_dict: dict, target: str):
         """Send notification for a critical/high finding."""
-        severity = finding_dict.get("severity", "info")
+        severity = str(finding_dict.get("severity", "info")).lower()
         
         if severity == "critical" and self.config.notify_on_critical:
             pass
@@ -83,32 +84,35 @@ class NotificationManager:
         high = report.get("findings_count", {}).get("high", 0)
         duration = report.get("scan_time", "")
         
+        interrupted = bool(report.get("interrupted"))
+        state = "Scan Incomplete" if interrupted else "Scan Complete"
         message = (
-            f"✅ Scan Complete: {target}\n"
+            f"{state}: {target}\n"
             f"Duration: {duration}\n"
             f"Findings: {total} total, {critical} critical, {high} high\n"
             f"Iterations: {report.get('iterations', 0)}\n"
         )
-        
-        if critical > 0:
-            message += "\n⚠️ CRITICAL vulnerabilities found! Review immediately."
-        
-        self._send(f"AgenticScanner: Scan Complete - {target}", message)
-    
-    def _send(self, subject: str, message: str):
-        """Send notification via all configured channels."""
-        if not self.config.is_configured:
-            return
-        
-        if self.config.webhook_url:
-            self._send_webhook(subject, message)
-        
-        if self.config.smtp_host and self.config.email_to:
-            self._send_email(subject, message)
-        
-        self._sent_count += 1
 
-    def _send_webhook(self, subject: str, message: str):
+        if critical > 0:
+            message += "\nCRITICAL findings recorded! Review their verification evidence immediately."
+        if interrupted:
+            message += "\nThe scan was interrupted; coverage is incomplete and absence of findings is not a clean result."
+
+        self._send(f"AgenticScanner: {state} - {target}", message)
+    
+    def _send(self, subject: str, message: str) -> int:
+        """Send through configured channels and count only confirmed deliveries."""
+        if not self.config.is_configured:
+            return 0
+        delivered = 0
+        if self.config.webhook_url:
+            delivered += int(self._send_webhook(subject, message))
+        if self.config.smtp_host and self.config.email_to:
+            delivered += int(self._send_email(subject, message))
+        self._sent_count += delivered
+        return delivered
+
+    def _send_webhook(self, subject: str, message: str) -> bool:
         """Send webhook notification (Slack/Discord/Teams compatible)."""
         try:
             import httpx
@@ -128,8 +132,8 @@ class NotificationManager:
                     "@type": "MessageCard",
                     "summary": subject,
                     "sections": [{
-                        "activityTitle": subject,
-                        "text": message.replace("\n", "<br>"),
+                        "activityTitle": escape(subject),
+                        "text": escape(message).replace("\n", "<br>"),
                     }]
                 }
             else:
@@ -141,40 +145,48 @@ class NotificationManager:
                 }
             
             resp = httpx.post(url, json=payload, timeout=10.0)
+            resp.raise_for_status()
             logger.info(f"[Notify] Webhook sent: {resp.status_code}")
+            return True
         except Exception as e:
             logger.error(f"[Notify] Webhook error: {e}")
+            return False
     
-    def _send_email(self, subject: str, message: str):
-        """Send email notification."""
+    def _send_email(self, subject: str, message: str) -> bool:
+        """Send an escaped, bounded email with plain-text and HTML alternatives."""
         try:
-            msg = MIMEMultipart()
-            msg["From"] = self.config.email_from
-            msg["To"] = self.config.email_to
-            msg["Subject"] = subject
-            
-            # HTML body
+            def header(value):
+                return str(value or "").replace("\r", " ").replace("\n", " ").strip()
+
+            sender = header(self.config.email_from)
+            recipients = [item.strip() for item in header(self.config.email_to).split(",") if item.strip()]
+            if not sender or not recipients:
+                raise ValueError("Invalid notification email configuration")
+            msg = MIMEMultipart("alternative")
+            msg["From"] = sender
+            msg["To"] = ", ".join(recipients)
+            msg["Subject"] = header(subject)[:500]
+            msg.attach(MIMEText(message, "plain", "utf-8"))
             html_body = f"""
             <html><body style="font-family:monospace;background:#1a1a2e;color:#e0e0e0;padding:20px;">
-            <h2 style="color:#ff6b6b;">{subject}</h2>
-            <pre style="background:#16213e;padding:15px;border-radius:8px;">{message}</pre>
+            <h2 style="color:#ff6b6b;">{escape(header(subject))}</h2>
+            <pre style="background:#16213e;padding:15px;border-radius:8px;white-space:pre-wrap;">{escape(message)}</pre>
             <hr style="border-color:#333;">
             <p style="color:#888;">AgenticScanner Notification System</p>
             </body></html>
             """
-            msg.attach(MIMEText(html_body, "html"))
-            
-            with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port) as server:
+            msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+            with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=15) as server:
                 server.ehlo()
                 if self.config.smtp_port == 587:
                     server.starttls()
+                    server.ehlo()
                 if self.config.smtp_user:
                     server.login(self.config.smtp_user, self.config.smtp_pass)
-                server.sendmail(
-                    self.config.email_from,
-                    self.config.email_to.split(","),
-                    msg.as_string()
-                )
-            logger.info(f"[Notify] Email sent to {self.config.email_to}")
+                server.sendmail(sender, recipients, msg.as_string())
+            logger.info("[Notify] Email delivered to %d recipient(s)", len(recipients))
+            return True
         except Exception as e:
             logger.error(f"[Notify] Email error: {e}")
+            return False

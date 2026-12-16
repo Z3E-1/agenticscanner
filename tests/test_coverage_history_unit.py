@@ -29,6 +29,47 @@ def test_current_shape_roundtrips_and_is_deeply_copied():
     assert validate_web_coverage_history(json.loads(json.dumps(value))) == value
 
 
+
+def test_crawler_origin_and_semantic_coverage_roundtrips():
+    item = snapshot()
+    item["coverage"]["crawl"].update({
+        "multi_origin": {
+            "origins": ["api.fixture.invalid", "fixture.invalid:8443"],
+            "origin_count": 2,
+        },
+        "semantic": {
+            "classes": ["headers", "tech_fingerprint"],
+            "class_count": 2,
+            "by_class": {"headers": 3, "tech_fingerprint": 1},
+        },
+    })
+
+    assert validate_web_coverage_history([item]) == [item]
+
+
+
+def test_completed_advanced_stages_roundtrip_without_forcing_incomplete():
+    item = snapshot()
+    item["coverage"]["stages"] = [
+        {"stage": "js_analysis", "status": "completed", "findings": 0},
+        {"stage": "tech_fingerprinting", "status": "completed", "findings": 1},
+        {"stage": "advanced_sqli", "status": "completed", "findings": 0},
+    ]
+    assert validate_web_coverage_history([item]) == [item]
+
+    item["coverage"]["status"] = "incomplete"
+    item["coverage"]["stages"] = [{
+        "stage": "js_analysis", "status": "error", "error_type": "RuntimeError",
+    }]
+    assert validate_web_coverage_history([item]) == [item]
+
+    item["coverage"]["stages"] = [{
+        "stage": "render_crawl", "status": "blocked",
+        "reason": "browser_unavailable_static_fallback",
+    }]
+    assert validate_web_coverage_history([item]) == [item]
+
+
 def test_legacy_methodless_points_are_only_accepted_as_historical_observations():
     value = [snapshot()]
     point = value[0]["coverage"]["active"]["points"][0]

@@ -56,12 +56,11 @@ class AIConfig:
     lmstudio_enabled: bool = os.getenv("LMSTUDIO_ENABLED", "false").lower() in ("true", "1", "yes")
     lmstudio_base_url: str = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     lmstudio_model: str = os.getenv("LMSTUDIO_MODEL", "local-model")
-    lmstudio_max_tokens: int = int(os.getenv("LMSTUDIO_MAX_TOKENS", "8192"))
-    lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "8192"))
-    # gpt-oss / reasoning models honor an explicit thinking budget. "low" keeps each turn fast
-    # on a modest GPU (medium/high produce long reasoning traces that hit the 300s timeout).
-    # Raise to "medium"/"high" when you want deeper reasoning and can afford the latency.
-    lmstudio_reasoning_effort: str = os.getenv("LMSTUDIO_REASONING_EFFORT", "low")
+    lmstudio_max_tokens: int = int(os.getenv("LMSTUDIO_MAX_TOKENS", "4096"))
+    lmstudio_ctx: int = int(os.getenv("LMSTUDIO_CTX", "16384"))
+    # Optional: LM Studio builds/models that do not implement reasoning_effort reject the parameter.
+    # Leave empty by default; set low/medium/high only after confirming the loaded model supports it.
+    lmstudio_reasoning_effort: str = os.getenv("LMSTUDIO_REASONING_EFFORT", "")
     # Dedicated model for WRITING exploit PoCs only — an uncensored/coder model (e.g. Dolphin,
     # qwen2.5-coder) that won't refuse authorized PoC generation the aligned worker (gpt-oss) rejects.
     # Served on the SAME LM Studio endpoint via JIT (set the exact model name LM Studio exposes), or
@@ -94,6 +93,16 @@ class SSHConfig:
 
 
 @dataclass
+class MetasploitConfig:
+    """Metasploit RPC configuration."""
+    rpc_host: str = os.getenv("METASPLOIT_RPC_HOST", "127.0.0.1")
+    rpc_port: int = int(os.getenv("METASPLOIT_RPC_PORT", "55553"))
+    rpc_user: str = os.getenv("METASPLOIT_RPC_USER", "msf")
+    rpc_pass: str = os.getenv("METASPLOIT_RPC_PASS", "")
+    use_rpc: bool = os.getenv("METASPLOIT_USE_RPC", "false").lower() in ("true", "1", "yes")
+
+
+@dataclass
 class ScannerConfig:
     """Scanner operational configuration."""
     max_concurrent_scans: int = int(os.getenv("MAX_CONCURRENT_SCANS", "3"))
@@ -120,6 +129,7 @@ class AppConfig:
     osint: OSINTConfig = field(default_factory=OSINTConfig)
     scanner: ScannerConfig = field(default_factory=ScannerConfig)
     ssh: SSHConfig = field(default_factory=SSHConfig)
+    metasploit: MetasploitConfig = field(default_factory=MetasploitConfig)
     bounty: BountyConfig = field(default_factory=BountyConfig)
 
     def __post_init__(self):

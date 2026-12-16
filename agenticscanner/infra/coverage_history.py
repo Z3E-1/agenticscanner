@@ -13,6 +13,7 @@ _PARAM = re.compile(r"[A-Za-z0-9_$][A-Za-z0-9_.$\[\]-]{0,159}\Z")
 _HASH = re.compile(r"[0-9a-f]{20}\Z")
 _OPERATION_HASH = re.compile(r"[0-9a-f]{64}\Z")
 _PARAM_HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_ORIGIN = re.compile(r"[A-Za-z0-9._:\[\]-]{1,255}\Z")
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 _WORK = {"incomplete", "completed_configured_work"}
 _POINT = {"completed_calls", "findings", "error", "blocked", "skipped", "not_attempted"}
@@ -20,11 +21,16 @@ _STAGES = {"baseline", "point", "fetch", "oast", "login", "extra_request", "para
            "passive_analysis",
            "_sqli", "_nosql", "_xss", "_lfi", "_ssti", "_cmdi", "_code_injection", "_open_redirect",
            "_crlf", "_ssrf_inband", "_ssi", "_ldap_xpath", "_hpp", "_xml_injection", "_mail_header",
-           "_xxe", "_host_header", "_cache_poison", "_csrf", "_mass_assign", "_bola", "_oast"}
+           "_xxe", "_host_header", "_cache_poison", "_csrf", "_mass_assign", "_bola", "_oast",
+           "graphql", "http_smuggling", "deserialization", "prototype_pollution", "auth_flaws",
+           "websocket", "cache_deception", "dom_clobbering", "postmessage", "race_conditions",
+           "file_upload", "subdomain_takeover", "tech_fingerprinting", "js_analysis",
+           "advanced_ssrf", "advanced_xxe", "advanced_ssti", "advanced_sqli", "advanced_xss",
+           "api_security", "render_crawl"}
 _REASONS = {"", "baseline_failed", "baseline_unusable", "static_asset", "detector_failed", "point_failed",
             "point_budget", "oast_failed", "unusable_response", "transport_exception", "transport_error",
             "verification_required", "login_attempt_incomplete", "login_not_established", "not_requested",
-            "invalid_configuration", "invalid_response", "marker_present_anonymously", "anonymous_access_not_denied",
+            "invalid_configuration", "invalid_response", "browser_unavailable_static_fallback", "marker_present_anonymously", "anonymous_access_not_denied",
             "authenticated_response_not_successful", "authenticated_login_form", "authenticated_marker_missing",
             "protected_resource_marker_confirmed", "identity_unverified", "context_changed", "not_attempted"}
 
@@ -177,7 +183,8 @@ def validate_web_coverage_history(value, *, historical=False):
         _object(coverage, {"status", "crawl", "passive", "active", "stages", "transport", "policy_denials", "authentication"}, {"status", "crawl", "active", "stages"})
         _enum(coverage["status"], _WORK)
         crawl = coverage["crawl"]
-        _object(crawl, {"status", "errors", "pending_urls", "error_count", "failed_requests"})
+        _object(crawl, {"status", "errors", "pending_urls", "error_count", "failed_requests",
+                        "multi_origin", "semantic"})
         if "status" in crawl:
             _enum(crawl["status"], _WORK)
         if "errors" in crawl:
@@ -185,6 +192,31 @@ def validate_web_coverage_history(value, *, historical=False):
         for key in ("pending_urls", "error_count", "failed_requests"):
             if key in crawl:
                 _integer(crawl[key])
+        if "multi_origin" in crawl:
+            multi = crawl["multi_origin"]
+            _object(multi, {"origins", "origin_count"}, {"origins", "origin_count"})
+            _list(multi["origins"], 100)
+            for origin in multi["origins"]:
+                if not isinstance(origin, str) or not _ORIGIN.fullmatch(origin):
+                    _fail()
+            _integer(multi["origin_count"], 100)
+            if multi["origin_count"] != len(multi["origins"]):
+                _fail()
+        if "semantic" in crawl:
+            semantic = crawl["semantic"]
+            _object(semantic, {"classes", "class_count", "by_class"},
+                    {"classes", "class_count", "by_class"})
+            _list(semantic["classes"], 200)
+            for category in semantic["classes"]:
+                _identifier(category)
+            _integer(semantic["class_count"], 200)
+            by_class = semantic["by_class"]
+            if (type(by_class) is not dict or len(by_class) > 200
+                    or semantic["class_count"] != len(semantic["classes"])):
+                _fail()
+            for category, count in by_class.items():
+                _identifier(category)
+                _integer(count)
         active = coverage["active"]
         _object(active, {"points"}, {"points"})
         _list(active["points"], 1000)
@@ -192,15 +224,17 @@ def validate_web_coverage_history(value, *, historical=False):
             _point(point, past)
         _list(coverage["stages"], 100)
         for stage in coverage["stages"]:
-            _object(stage, {"stage", "status", "reason", "error_type", "error_count"}, {"stage", "status"})
+            _object(stage, {"stage", "status", "reason", "error_type", "error_count", "findings"}, {"stage", "status"})
             _enum(stage["stage"], _STAGES)
-            _enum(stage["status"], {"error", "blocked", "skipped", "completed_calls"})
+            _enum(stage["status"], {"error", "blocked", "skipped", "completed", "completed_calls"})
             if "reason" in stage:
                 _reason(stage["reason"])
             if "error_type" in stage:
                 _identifier(stage["error_type"])
             if "error_count" in stage:
                 _integer(stage["error_count"])
+            if "findings" in stage:
+                _integer(stage["findings"])
         if "passive" in coverage:
             passive = coverage["passive"]
             _object(passive, {
@@ -244,7 +278,9 @@ def validate_web_coverage_history(value, *, historical=False):
         has_failure = (crawl.get("status") == "incomplete" or bool(crawl.get("errors")) or bool(crawl.get("pending_urls"))
                        or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active["points"])
                        or bool(coverage.get("passive", {}).get("errors"))
-                       or bool(coverage["stages"]) or bool(coverage.get("policy_denials"))
+                       or any(stage["status"] in {"error", "blocked", "skipped", "not_attempted"}
+                              for stage in coverage["stages"])
+                       or bool(coverage.get("policy_denials"))
                        or bool(coverage.get("transport", {}).get("failed_requests")))
         if has_failure and coverage["status"] != "incomplete":
             _fail()

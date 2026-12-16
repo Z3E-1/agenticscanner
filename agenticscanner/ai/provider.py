@@ -373,17 +373,22 @@ class AIProvider:
             try:
                 llm = self._providers[pname]
                 messages = []
-                if system_prompt:
-                    messages.append(SystemMessage(content=system_prompt))
+                # OpenAI-compatible local servers (notably LM Studio) reject list-shaped
+                # content parts that do not carry an explicit {"type": "text"} marker.
+                # Normalize at the provider boundary so callers can safely pass either a
+                # plain string or LangChain/Gemini-style content blocks.
+                normalized_system_prompt = _content_to_text(system_prompt)
+                if normalized_system_prompt:
+                    messages.append(SystemMessage(content=normalized_system_prompt))
 
-                effective_prompt = prompt
+                effective_prompt = _content_to_text(prompt)
                 if pname in ("ollama", "lmstudio"):
                     model_name = str(getattr(llm, "model_name", getattr(llm, "model", "")))
                     if "qwen3" in model_name.lower() and "thinking" in model_name.lower():
-                        effective_prompt = "/no_think " + prompt
+                        effective_prompt = "/no_think " + effective_prompt
                 messages.append(HumanMessage(content=effective_prompt))
 
-                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 6000)
+                effective_timeout = timeout if pname not in ("ollama", "lmstudio") else max(timeout, 300)
                 response = await asyncio.wait_for(
                     llm.ainvoke(messages), timeout=effective_timeout
                 )
@@ -503,9 +508,10 @@ class AIProvider:
                 llm = self._providers[pname]
                 llm_with_tools = llm.bind_tools(tools)
                 messages = []
-                if system_prompt:
-                    messages.append(SystemMessage(content=system_prompt))
-                messages.append(HumanMessage(content=prompt))
+                normalized_system_prompt = _content_to_text(system_prompt)
+                if normalized_system_prompt:
+                    messages.append(SystemMessage(content=normalized_system_prompt))
+                messages.append(HumanMessage(content=_content_to_text(prompt)))
                 fc_timeout = 180 if pname in ("lmstudio", "ollama", "nvidia") else 60
                 response = await asyncio.wait_for(llm_with_tools.ainvoke(messages), timeout=fc_timeout)
                 self._rate_limiter.record_call(pname)

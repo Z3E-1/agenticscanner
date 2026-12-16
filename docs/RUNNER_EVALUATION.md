@@ -3,7 +3,7 @@
 Bu aşama RUNNER-1 ve EVAL-1 için **kod altyapısıdır**. Komutlar SSH, VM,
 tarayıcı veya AI başlatmaz. Gerçek Linux/araç sürümü uyumluluğu, tespit doğruluğu
 ve laboratuvar kabulü bu dosyalardaki sentetik örneklerle kanıtlanmış olmaz.
-SAFE-1'de engelli yürütücü profilleri bu değişiklikle açılmaz.
+Bütün araçlar legacy execution kullanır; bağımlılık ve platform kanıtı ayrıdır.
 
 ## Genel SSH yapılandırması
 

@@ -77,7 +77,7 @@ Geçerli belge [native API bağlayıcısına](../agenticscanner/infra/api_sessio
 alınır. Bu kayıt yeni bir tarama başlatmaz. Legacy `api_spec`'in mevcut örnek
 istek üretme/kuyruğa alma davranışı devam eder, fakat bu örnekler runtime keşfi
 veya denenmiş işlem olarak sayılmaz. Yeni metadata modeli şemadaki örnekleri
-yürütmez. SAFE-1'de engelli native `api_spec` profili açılmamıştır.
+yürütmez. Native `api_spec` legacy execution üzerinden çalışır.
 
 Native `web_audit` gerçek crawler/baseline gözlemlerini kayıtlı sözleşmeyle
 eşleştirir. Aynı roldeki ayrı hesaplar farklı bağlam etiketleri taşır; kimlik

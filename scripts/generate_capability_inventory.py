@@ -86,24 +86,6 @@ def _template_names(tree: ast.Module) -> list[str]:
     raise ValueError("EXPLOIT_TEMPLATES not found")
 
 
-def _policy_profiles() -> dict[str, str]:
-    categories = {"HTTP_TOOLS": "reviewed_http", "WRAPPER_TOOLS": "reviewed_wrapper",
-                  "LOCAL_TOOLS": "local", "BROWSER_TOOLS": "blocked_isolated_browser",
-                  "EXTERNAL_TOOLS": "blocked_external_runner"}
-    profiles = {}
-    for node in _read_tree(ROOT / "agenticscanner/infra/policy_profiles.py").body:
-        if not isinstance(node, ast.Assign) or not any(isinstance(t, ast.Name) and t.id in categories for t in node.targets):
-            continue
-        category = next(t.id for t in node.targets if isinstance(t, ast.Name) and t.id in categories)
-        if not isinstance(node.value, ast.Call) or not isinstance(node.value.func, ast.Name) or node.value.func.id != "frozenset":
-            raise ValueError("Policy profiles must be literal frozensets")
-        for name in ast.literal_eval(node.value.args[0]):
-            if name in profiles:
-                raise ValueError("Duplicate policy transport profile")
-            profiles[name] = categories[category]
-    return profiles
-
-
 def build_capability_status() -> dict:
     executor_tree = _read_tree(EXECUTOR)
     catalog_tree = _read_tree(TOOL_CATALOG)
@@ -124,9 +106,6 @@ def build_capability_status() -> dict:
         for node in ast.walk(generator_tree)
     )
     tools = sorted(executor_names | available_names | fc_names)
-    profiles = _policy_profiles()
-    if set(profiles) != executor_names:
-        raise ValueError("Every executor handler needs an explicit policy profile")
     identifiers = {f"tool:{name}" for name in tools} | {f"template:{name}" for name in template_names}
     records = load_evidence(EVIDENCE, ROOT, identifiers)
 
@@ -141,7 +120,6 @@ def build_capability_status() -> dict:
             "executor_handler": name in executor_names,
             "prompt_catalog": name in available_names,
             "function_call_schema": name in fc_names,
-            "policy_profile": profiles.get(name, "engine_dispatch"),
             "evidence": evidence_for(f"tool:{name}"),
         } for name in tools],
         "templates": [{
@@ -172,15 +150,14 @@ def render_catalog(status: dict | None = None) -> str:
         "",
         "## AI tools",
         "",
-        "| Tool | Executor handler | Prompt catalog | Function-call schema | Policy profile | Exposure | Regression sources | Lab sources | Release sources |",
-        "|---|---:|---:|---:|---|---|---|---|---|",
+        "| Tool | Executor handler | Prompt catalog | Function-call schema | Exposure | Regression sources | Lab sources | Release sources |",
+        "|---|---:|---:|---:|---|---|---|---|",
     ]
     for item in status["tools"]:
         name = item["name"]
         lines.append(
             f"| `{name}` | {'Yes' if item['executor_handler'] else 'No'} | "
             f"{'Yes' if item['prompt_catalog'] else 'No'} | {'Yes' if item['function_call_schema'] else 'No'} | "
-            f"{item['policy_profile']} | "
             f"{'Advertised' if item['prompt_catalog'] or item['function_call_schema'] else 'Executor only; not advertised'} | "
             f"{links(item, 'regression')} | {links(item, 'lab')} | {links(item, 'release')} |"
         )
@@ -215,7 +192,7 @@ def render_catalog(status: dict | None = None) -> str:
         "",
         "This inventory proves declarations and static wiring only. A handler or schema may still be unavailable at runtime, fail because of missing remote dependencies, or behave incorrectly. No individual tool runtime/lab result is inferred from its presence in source. Template syntax evidence does not establish safe scope behavior, detection accuracy, or exploitability.",
         "",
-        "Roadmap: `BASE-1` still requires per-tool and per-class runtime/lab and release evidence. SAFE-1 guarded execution profiles are shown above; blocked profiles need separate runner integration and EVAL-1 laboratory evidence before release support can be claimed.",
+        "Roadmap: `BASE-1` still requires per-tool and per-class runtime/lab and release evidence. Every tool uses the legacy execution path; runtime dependencies and EVAL-1 laboratory evidence must be verified before release support can be claimed.",
         "",
     ])
     return "\n".join(lines)

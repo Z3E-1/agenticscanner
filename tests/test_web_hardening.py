@@ -1068,6 +1068,25 @@ def test_central_guard_dedups_same_endpoint_sqli():
     assert sum(1 for x in eng.kb.findings if x.category == "sqli") == 1   # collapsed
 
 
+def test_central_guard_dedups_repeated_tech_fingerprint_evidence():
+    eng = _real_engine()
+    first = Finding(id="F1", severity="low", category="tech_fingerprint",
+                    title="Missing CSP", description="d", evidence="Missing Content-Security-Policy",
+                    url="http://t/", technique="header_analysis")
+    duplicate = Finding(id="F2", severity="low", category="tech_fingerprint",
+                        title="Missing CSP again", description="d",
+                        evidence="Missing Content-Security-Policy\n\n[PoC]\ncurl -i http://t/",
+                        url="http://t/", technique="header_analysis")
+    distinct = Finding(id="F3", severity="low", category="tech_fingerprint",
+                       title="Missing XFO", description="d", evidence="Missing X-Frame-Options",
+                       url="http://t/", technique="header_analysis")
+
+    assert eng._verify_and_add_finding(first, "web_audit", {}, "out") is True
+    assert eng._verify_and_add_finding(duplicate, "web_audit", {}, "out") is False
+    assert eng._verify_and_add_finding(distinct, "web_audit", {}, "out") is True
+    assert len(eng.kb.findings) == 2
+
+
 def test_central_guard_downgrades_hpp_severity():
     eng = _real_engine()
     f = Finding(id="F1", severity="medium", category="http_parameter_pollution",
@@ -1382,3 +1401,146 @@ def test_login_and_scan_commits_and_stores_creds_on_success():
         "verify_url":"http://t/account", "success_marker":"Account identity verified"})
     assert ok and ex._auth_cookies["PHPSESSID"] == "AUTHED"
     assert ex._auth_login["username"] == "admin" and ex._auth_login["verify_url"] == "http://t/account"
+
+
+def test_adaptive_verification_does_not_promote_unverified_findings():
+    import asyncio
+    from agenticscanner.scanners.adaptive_scanner import AdaptiveScanner, ScanState
+
+    state = ScanState(target="http://t")
+    original = {"id": "candidate-1", "category": "sqli", "url": "http://t/?id=1",
+                "verified": False}
+    state.findings = [original, {"id": "fp-1", "category": "xss", "url": "http://t/?q=1",
+                                  "verified": True}]
+    state.false_positives = ["fp-1"]
+    scanner = AdaptiveScanner()
+    verified = asyncio.run(scanner._verify_findings(state))
+    assert verified == [original]
+    assert verified[0]["verified"] is False
+
+
+def test_recon_host_inventory_is_normalized_bounded_and_scope_aware():
+    eng = _engine()
+    eng.target = "http://t.example"
+    eng.kb = KnowledgeBase(target=eng.target)
+    eng._scope = None
+    eng._extract_knowledge("subfinder", {"target": "t.example"},
+                           "API.T.EXAMPLE.\nweb.t.example\nunrelated.example\n192.0.2.10")
+    assert eng.kb.hosts_discovered == ["t.example", "api.t.example", "web.t.example", "192.0.2.10"]
+    assert eng.kb.add_host("api.t.example") is False
+    assert eng.kb.add_host("bad host") is False
+
+
+def test_api_bola_false_json_or_candidate_does_not_create_finding():
+    eng = _engine()
+    eng._auto_detect_findings(
+        "api_bola", {"url": "http://t/users/{id}"},
+        '[*] BOLA candidates only — a second verified identity is required\n'
+        '{"vulnerable": false, "candidate_ids": [{"id": "2"}]}')
+    assert not any(f.category == "api_bola" for f in eng.kb.findings)
+
+
+class _AdvancedSQLiClient:
+    def __init__(self, handler):
+        self.handler = handler
+        self.payloads = []
+
+    async def send(self, method, url, **kwargs):
+        from types import SimpleNamespace
+        payload = (kwargs.get("data") or kwargs.get("params") or {}).get("q", "")
+        self.payloads.append((method, payload))
+        status, text = self.handler(payload)
+        return SimpleNamespace(status=status, text=text, headers={})
+
+
+def test_advanced_sqli_baseline_sql_error_is_not_a_new_finding():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    client = _AdvancedSQLiClient(lambda payload: (500, "MySQL SQL syntax error on every page"))
+    scanner = AdvancedSQLiScanner(client)
+    assert asyncio.run(scanner.scan_error_based("http://t/search", "q")) == []
+
+
+def test_advanced_sqli_error_identifies_actual_new_dbms_error():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    def respond(payload):
+        if "extractvalue" in payload:
+            return 500, "MySQL XPATH syntax error: '8.0'"
+        return 200, "ordinary page"
+    scanner = AdvancedSQLiScanner(_AdvancedSQLiClient(respond))
+    findings = asyncio.run(scanner.scan_error_based("http://t/search", "q"))
+    assert len(findings) == 1
+    assert findings[0].verified is True and findings[0].dbms == "mysql"
+
+
+def test_advanced_sqli_boolean_requires_two_matched_pairs_not_cross_product():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    def respond(payload):
+        comparisons = re.findall(r"(\d+)=(\d+)", payload)
+        if any(left != right for left, right in comparisons):
+            return 200, "no rows"
+        return 200, "row " * 80
+    scanner = AdvancedSQLiScanner(_AdvancedSQLiClient(respond))
+    findings = asyncio.run(scanner.scan_boolean_based("http://t/search", "q"))
+    assert len(findings) == 1 and findings[0].verified is True
+    assert "173=173" in findings[0].payload or "1=1" in findings[0].payload
+
+
+def test_advanced_sqli_union_requires_evaluated_arithmetic_not_keywords():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    def respond(payload):
+        fields = re.search(r"UNION SELECT (.*?)--", payload)
+        if fields:
+            expressions = re.findall(r"(\d+)\*(\d+)", fields.group(1))
+            if expressions and fields.group(1).startswith("NULL,"):
+                left, right = expressions[0]
+                return 200, f"version user database <b>{int(left) * int(right)}</b>"
+        return 200, "version user database ordinary application text"
+    scanner = AdvancedSQLiScanner(_AdvancedSQLiClient(respond))
+    findings = asyncio.run(scanner.scan_union_based("http://t/search", "q"))
+    assert len(findings) == 1
+    assert findings[0].verified is True and findings[0].dbms == "unknown"
+    assert "arithmetic" in findings[0].evidence
+
+
+def test_advanced_sqli_time_rejects_globally_slow_control():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    scanner = AdvancedSQLiScanner(client=None)
+    controls = 0
+
+    async def response(url, param, payload, method=None):
+        nonlocal controls
+        if payload == "test":
+            controls += 1
+            elapsed = 0.1 if controls <= 3 else 5.2
+        else:
+            elapsed = 5.2
+        return {"status": 200, "text": "same", "headers": {}, "elapsed": elapsed}
+
+    scanner._send_payload = response
+    assert asyncio.run(scanner.scan_time_based("http://t/search", "q")) == []
+
+
+def test_advanced_sqli_stacked_never_fires_destructive_payloads():
+    import asyncio
+    from agenticscanner.scanners.advanced_sqli import AdvancedSQLiScanner
+
+    scanner = AdvancedSQLiScanner(client=None)
+    calls = []
+
+    async def response(url, param, payload, method=None):
+        calls.append(payload)
+        return {"status": 200, "text": "same", "headers": {}, "elapsed": 0.1}
+
+    scanner._send_payload = response
+    assert asyncio.run(scanner.scan_stacked_queries("http://t/search", "q")) == []
+    assert not any(re.search(r"INSERT|UPDATE|COPY|xp_cmdshell", payload, re.I) for payload in calls)

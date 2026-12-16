@@ -10,7 +10,6 @@ from urllib.parse import urlparse
 
 import pytest
 
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.scanners import web_audit as wa
 
 
@@ -164,6 +163,95 @@ def test_crawler_transport_failure_is_visible(cheap_checks, failure):
     assert_private_coverage(site.coverage)
 
 
+
+def test_crawler_mines_server_error_page_only_for_discovery(cheap_checks):
+    root = "https://fixture.invalid/"
+    replies = {
+        root: wa.Response(
+            status=500,
+            headers={"content-type": "text/html"},
+            text='<a href="/login">login</a><form action="/search" method="post">'
+                 '<input name="q" value="secret-error-baseline"></form>',
+            url=root,
+        ),
+        "https://fixture.invalid/login": wa.Response(
+            status=200, headers={"content-type": "text/html"}, text="login",
+        ),
+        "https://fixture.invalid/search": wa.Response(
+            status=200, headers={"content-type": "text/html"}, text="search",
+        ),
+    }
+
+    class ErrorRecoveryTransport:
+        def __init__(self):
+            self.requests = []
+
+        async def send(self, request, follow_redirects=None):
+            self.requests.append(request)
+            return replies.get(request.url, wa.Response(status=404, url=request.url))
+
+    transport = ErrorRecoveryTransport()
+    site = asyncio.run(wa.Crawler(transport).crawl(root))
+
+    assert site.coverage["status"] == "incomplete"
+    assert site.coverage["errors"] == [
+        {"stage": "fetch", "reason": "unusable_response", "status_code": 500}
+    ]
+    assert {request.url for request in site.requests} == {
+        "https://fixture.invalid/login", "https://fixture.invalid/search",
+    }
+    assert all(request.url != root for request in site.requests)
+    assert all(response.url != root for response in site.responses.values())
+    assert all("secret-error-baseline" not in (request.body or "") for request in site.requests)
+
+
+def test_sync_web_audit_overall_timeout_cancels_worker(monkeypatch):
+    import threading
+
+    cancelled = threading.Event()
+
+    async def hanging_audit(*args, **kwargs):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(wa, "run_web_audit", hanging_audit)
+    result = wa.run_web_audit_sync("https://fixture.invalid/", overall_timeout=0.05)
+
+    assert "timed out after 0.05s" in result["error"]
+    assert cancelled.wait(1), "worker task must be cancelled, not abandoned"
+    assert result["incomplete"] is True
+
+
+def test_sync_web_audit_timeout_retains_partial_findings_and_coverage(cheap_checks, monkeypatch):
+    import threading
+
+    found_check(monkeypatch)
+    cancelled = threading.Event()
+
+    async def hanging_advanced_scanner(*args, **kwargs):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(wa, "scan_graphql", hanging_advanced_scanner)
+    result = wa.run_web_audit_sync(URL, client=Transport(), time_checks=False, overall_timeout=0.05)
+
+    assert cancelled.wait(1), "advanced scanner must receive cooperative cancellation"
+    assert "timed out after 0.05s" in result["error"]
+    assert "partial results retained" in result["error"]
+    assert result["incomplete"] is True
+    assert result["coverage"]["status"] == "incomplete"
+    assert result["pages"] == 1
+    assert any(f["verified"] and f["category"] == "xss" for f in result["findings"])
+    assert any(stage["stage"] == "overall_timeout" for stage in result["coverage"]["stages"])
+    assert_private_coverage(result["coverage"])
+
+
 @pytest.mark.parametrize("fail", [True, False])
 def test_run_web_audit_reports_incomplete_and_retains_confirmed_findings(cheap_checks, monkeypatch, fail):
     found_check(monkeypatch)
@@ -188,22 +276,28 @@ def test_executor_returns_incomplete_failure_but_ingests_existing_findings(cheap
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ToolExecutor")
     method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_tool_web_audit")
     method.decorator_list = []
-    namespace = {"os": os, "urlparse": urlparse, "ssh_policy_active": lambda: False,
-                 "make_transport_permit": lambda _: None, "PolicyBlockedError": PolicyBlockedError,
+    namespace = {"os": os, "urlparse": urlparse,
                  "logger": logging.getLogger(__name__)}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), str(source), "exec"), namespace)
     result = {"pages": 1, "insertion_points": 1, "discovered": [], "findings": [finding().to_dict()],
               "incomplete": True, "coverage": {"status": "incomplete", "active": {"points": []}, "crawl": {}, "stages": []}}
-    monkeypatch.setattr(wa, "run_web_audit_sync", lambda *args, **kwargs: result)
+    calls = {}
+
+    def fake_run(*args, **kwargs):
+        calls.update(kwargs)
+        return result
+
+    monkeypatch.setattr(wa, "run_web_audit_sync", fake_run)
     monkeypatch.delenv("WEB_AUDIT_PROXY", raising=False)
     ingested = []
-    executor = SimpleNamespace(execution_policy=None, _validate_url=lambda url: url, _REAL_USER_AGENTS=["fixture"],
+    executor = SimpleNamespace(_validate_url=lambda url: url, _REAL_USER_AGENTS=["fixture"],
                                _auth_headers={}, _auth_cookies={}, _oob_server=None, _discovered_requests=[],
                                _discovered_request_limit=lambda: 10, _scope_manager=None,
                                _ingest_web_audit=lambda url, report: ingested.append(report),
                                _truncate=lambda text, limit: text[:limit])
-    ok, output = namespace["_tool_web_audit"](executor, {"url": URL, "render": False})
+    ok, output = namespace["_tool_web_audit"](executor, {"url": URL, "render": False, "overall_timeout": 7})
     assert ok is False
+    assert calls["overall_timeout"] == 7.0
     assert "incomplete" in output.lower()
     assert "xss" in output.lower()
     assert ingested == [result]
@@ -275,8 +369,52 @@ def test_engine_report_includes_native_coverage_before_enrichment():
     snapshots = [{"seed_id": "fixture", "coverage": {"status": "incomplete"}}]
     engine = SimpleNamespace(target="https://fixture.invalid", iteration=1, _interrupted=False,
         session_id="fixture", executor=SimpleNamespace(_web_audit_coverage=snapshots),
-        kb=SimpleNamespace(technologies=[], open_ports=[], services=[], urls_discovered=[],
-                           parameters_found=[], forms_found=[], findings=[], actions_taken=[], failed_actions=[]))
+        kb=SimpleNamespace(technologies=[], open_ports=[], services=[], hosts_discovered=["api.fixture.invalid"],
+                           urls_discovered=[], parameters_found=[], forms_found=[], findings=[],
+                           actions_taken=[{"iteration": 2, "tool": "fetch_page", "success": True}],
+                           failed_actions=[{"iteration": 1, "tool": "api_bola", "success": False}]))
     report = eval(compile(ast.Expression(assignment.value), str(path), "eval"),
                   {"self": engine, "elapsed": 1, "strip_ansi": lambda value: value})
     assert report["web_audit_coverage"] == snapshots
+    assert report["knowledge_base"]["hosts_discovered"] == ["api.fixture.invalid"]
+    assert [action["iteration"] for action in report["action_log"]] == [1, 2]
+    assert report["failed_action_log"][0]["tool"] == "api_bola"
+
+
+def test_html_report_exposes_assets_failures_and_escaped_poc_evidence():
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+    from agenticscanner.agents.models import Evidence, Finding
+
+    root = Path(__file__).resolve().parents[1]
+    env = Environment(loader=FileSystemLoader(root / "agenticscanner" / "templates"),
+                      autoescape=select_autoescape(("html", "xml")))
+    finding = Finding(id="F001", severity="high", category="xss", title="Reflected XSS",
+                      description="probe", evidence="reflected", url="https://fixture.invalid/?q=1",
+                      tool_used="xss_probe", verified=True, exploitable=True,
+                      param="q", technique="dom_execution", confidence=0.98,
+                      full_evidence=Evidence(request="GET /?q=<script>alert(1)</script>",
+                                             poc_command="curl 'https://fixture.invalid/?q=<script>alert(1)</script>'"))
+    finding_dict = finding.to_dict()
+    html = env.get_template("report.html").render(
+        target="https://fixture.invalid", scan_time="1s", iterations=1,
+        session_id="fixture", engine_version="test", generated_at="now",
+        interrupted=False, findings=[finding_dict],
+        findings_count={"total": 1, "critical": 0, "high": 1, "medium": 0, "low": 0, "info": 0},
+        finding_classes={"confirmed_exploit": 1, "active_unconfirmed": 0, "passive": 0},
+        knowledge_base={"technologies": [], "open_ports": [], "services": {},
+                        "hosts_discovered": ["api.fixture.invalid"],
+                        "urls_discovered": ["https://fixture.invalid/?q=1"],
+                        "parameters_found": ["https://fixture.invalid/?q=1"],
+                        "forms_found": []},
+        coverage_matrix={"classes": {}}, api_coverage_html="",
+        ai_executive_summary="summary", compliance_summary={},
+        actions_taken=0, actions_failed=1,
+        action_log=[{"iteration": 1, "tool": "xss_probe", "success": False,
+                     "exec_time": 0.1, "summary": "blocked", "args": {"q": "<script>"}}],
+    )
+    assert "api.fixture.invalid" in html
+    assert "dom_execution" in html
+    assert "FAILED" in html
+    assert "Technical evidence and PoC" in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "<script>alert(1)</script>" not in html

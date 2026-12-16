@@ -380,7 +380,7 @@ class LocalFixtureTransport:
                 if not isinstance(request.body, str) or not request.body.startswith("<?php"):
                     raise FixtureRequestError("LFI POST is only valid for the php://input probe")
                 params = self._pairs(parsed.query, strict_encoding=False)
-            if self.case.detector == "xxe" and request.method == "POST":
+            elif self.case.detector == "xxe" and request.method == "POST":
                 if request.content_type:
                     raise FixtureRequestError("XXE probe content_type metadata must remain empty")
                 if not isinstance(request.body, str):

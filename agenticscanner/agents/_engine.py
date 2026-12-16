@@ -2,8 +2,7 @@
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
 from agenticscanner.agents._tool_executor import ToolExecutor  # noqa: F401
 from agenticscanner.agents._engine_exploitation import ExploitationMixin  # noqa: F401
-from agenticscanner.infra.ssh_policy import ssh_policy_active
-from agenticscanner.infra.session_policy import close_engine_session, release_engine_session, restore_engine_session
+from agenticscanner.infra.session_runtime import close_engine_session, release_engine_session, restore_engine_session
 from agenticscanner.agents.ai_contract import (
     PROMPT_INJECTION_PATTERNS,
     balanced_json,
@@ -118,6 +117,9 @@ class AgenticPentestEngine(ExploitationMixin):
         # A high-impact finding is only marked verified=True when it is in here or the
         # scanning tool itself confirmed it — never on a bare heuristic/response-size diff.
         self._proven_finding_ids: set = set()
+        # One bounded writer run per finding per scan. Re-processing the same KB finding
+        # on later iterations must not repeat AI calls or flood deferred/budget logs.
+        self._exploit_write_attempted: set = set()
         # A.5: false-positive signal — categories the verifier rejected, learned across scans
         self._fp_signals: list[str] = []
 
@@ -188,10 +190,10 @@ class AgenticPentestEngine(ExploitationMixin):
         try:
             from agenticscanner.infra.scope import ScopeManager
             self._scope = ScopeManager()
-            # Auto-add target to scope
             parsed = urlparse(target)
             host = parsed.hostname or target.replace("http://", "").replace("https://", "").split("/")[0]
-            self._scope.load_from_args([host, target])
+            rules = [host, target]
+            self._scope.load_from_args(rules)
         except ImportError:
             pass
 
@@ -240,7 +242,7 @@ class AgenticPentestEngine(ExploitationMixin):
         if enable_rag:
             try:
                 from agenticscanner.intel.rag import RAGSystem
-                self._rag = RAGSystem(read_only=False)
+                self._rag = RAGSystem()
                 self._rag.initialize()
                 if (self._rag._initialized and not self._rag.read_only
                         and self._rag._collections.get("cve")
@@ -350,14 +352,17 @@ class AgenticPentestEngine(ExploitationMixin):
                 if loaded:
                     from agenticscanner.infra.identity_session import restore_identity_history
                     from agenticscanner.infra.api_session import restore_api_history
+                    from agenticscanner.infra.coverage_history import validate_web_coverage_history
                     restore_api_history(self.executor, getattr(loaded, "api_coverage_history", []))
-                    self.executor._web_audit_coverage = self._safe_validate_web_coverage(
-                        getattr(loaded, "web_audit_coverage", []), historical=True)
+                    self.executor._web_audit_coverage = getattr(
+                        self, "_safe_validate_web_coverage", validate_web_coverage_history)(
+                            getattr(loaded, "web_audit_coverage", []), historical=True)
                     restore_identity_history(self, getattr(loaded, "identity_coverage", None))
                     self.iteration = loaded.iteration
                     self.kb.technologies = loaded.technologies
                     self.kb.open_ports = loaded.open_ports
                     self.kb.services = loaded.services
+                    self.kb.hosts_discovered = list(getattr(loaded, "hosts_discovered", []))
                     self.kb.urls_discovered = loaded.urls_discovered
                     self.kb.parameters_found = loaded.parameters_found
                     self.kb.forms_found = loaded.forms_found
@@ -565,7 +570,7 @@ class AgenticPentestEngine(ExploitationMixin):
             KEY_MANUAL = ["curl_get", "curl_post"]
             KEY_VULN = ["xss_test", "lfi_test", "ssrf_test", "xxe_test", "open_redirect_test",
                         "jwt_test", "file_upload_test", "idor_test", "cors_test", "crlf_test",
-                        "command_injection_test", "ssti_test", "host_header_test"]
+                        "cmdi_test", "ssti_test", "host_header_test"]
             never_vuln = [t for t in KEY_VULN if not used.get(t)]
             never_manual = [t for t in KEY_MANUAL if not used.get(t)]
             top = ", ".join(f"{t}x{n}" for t, n in used.most_common(6)) or "none yet"
@@ -1031,7 +1036,10 @@ class AgenticPentestEngine(ExploitationMixin):
             method = str(action_input.get("method") or
                          ("POST" if action_input.get("data") or _cls == "sqli-form" else "GET")).upper()
             cell = (base, param, _cls) if method == "GET" else (base, param, _cls, method)
-            self._mark_cov_attempted(cell)
+            outcome = "completed" if success else "error"
+            if re.search(r"^\s*(?:BLOCKED|POLICY BLOCKED)|\bblocked by (?:policy|scope)\b", out, re.IGNORECASE):
+                outcome = "blocked"
+            self._mark_cov_attempted(cell, outcome)
 
     def _pending_sqli_confirm(self) -> str:
         """ORCH-1 positive driver: a param-URL for a SQLi candidate that is still unconfirmed and has
@@ -1361,19 +1369,30 @@ class AgenticPentestEngine(ExploitationMixin):
         return route, adapted
 
     def _coverage_matrix_report(self) -> dict:
-        """Per-class configured/attempted/confirmed/clean/pending outcome telemetry."""
+        """Report execution coverage without treating a negative result as proof of safety."""
         from agenticscanner.infra.identity_session import planner_attempt_key
         attempted = set(getattr(self, "_cov_attempted", set()))
+        outcomes = dict(getattr(self, "_cov_outcomes", {}))
         matrix: dict[str, dict] = {}
         for _tool, _args, key in self._coverage_worklist():
             vulnerability_class = key[2]
             row = matrix.setdefault(vulnerability_class, {
-                "configured": 0, "attempted": 0, "confirmed": 0, "clean": 0,
-                "pending": 0, "errors": 0,
+                "configured": 0, "attempted": 0, "completed": 0, "confirmed": 0,
+                "pending": 0, "errors": 0, "blocked": 0,
+                # Retained for report-schema compatibility; clean cannot be inferred from absence.
+                "clean": None,
             })
             row["configured"] += 1
-            if planner_attempt_key(self, key) in attempted:
+            attempt_key = planner_attempt_key(self, key)
+            if attempt_key in attempted:
                 row["attempted"] += 1
+                outcome = outcomes.get(attempt_key, "completed")
+                if outcome == "error":
+                    row["errors"] += 1
+                elif outcome == "blocked":
+                    row["blocked"] += 1
+                else:
+                    row["completed"] += 1
             else:
                 row["pending"] += 1
         category_aliases = {
@@ -1386,24 +1405,36 @@ class AgenticPentestEngine(ExploitationMixin):
         for vulnerability_class, category in category_aliases.items():
             if vulnerability_class not in matrix:
                 continue
-            confirmed = sum(
+            # This is a class-level recorded-finding count, not a per-cell clean/confirmed claim.
+            matrix[vulnerability_class]["confirmed"] = sum(
                 1 for finding in self.kb.findings
                 if (finding.category or "").lower() == category
                 and (finding.confirmed or finding.verified or finding.exploitable)
             )
-            matrix[vulnerability_class]["confirmed"] = confirmed
-            matrix[vulnerability_class]["clean"] = max(
-                0, matrix[vulnerability_class]["attempted"] - confirmed)
+        if not matrix:
+            status = "unavailable"
+        else:
+            incomplete = any(row["pending"] or row["errors"] or row["blocked"]
+                             for row in matrix.values())
+            status = "incomplete" if incomplete else "complete"
         return {
-            "status": "complete" if not any(row["pending"] for row in matrix.values()) else "incomplete",
+            "schema_version": 2,
+            "status": status,
+            "semantics": "Execution coverage only; absence of a finding is not a clean-security determination.",
             "classes": matrix,
         }
 
-    def _mark_cov_attempted(self, key) -> None:
+    def _mark_cov_attempted(self, key, outcome: str = "completed") -> None:
         if not key:
             return
         from agenticscanner.infra.identity_session import planner_attempt_key
-        s = getattr(self, "_cov_attempted", set()); s.add(planner_attempt_key(self, key)); self._cov_attempted = s
+        attempt_key = planner_attempt_key(self, key)
+        attempted = set(getattr(self, "_cov_attempted", set()))
+        attempted.add(attempt_key)
+        self._cov_attempted = attempted
+        outcomes = dict(getattr(self, "_cov_outcomes", {}))
+        outcomes[attempt_key] = outcome if outcome in {"completed", "error", "blocked"} else "error"
+        self._cov_outcomes = outcomes
 
     def _break_loop(self, action: str, action_input: dict) -> tuple[str, dict]:
         """#1 anti-loop: small models fixate on ONE endpoint even when it yields nothing.
@@ -1978,10 +2009,30 @@ ITER: {self.iteration}/{self.max_iterations}
                 _param_is_anti_csrf(p) for p in _fparam.split(",") if p):
             logger.info(f"[FP-guard] dropped {_cat} on anti-CSRF/token param '{_fparam}'")
             return False
-        # (2) HPP is informational, not medium/high.
+        # (2) Repeated web_audit passes must not create new IDs for the same passive
+        # fingerprint observation. Compare stable evidence (without the generated PoC),
+        # technique and host; different header/signature observations remain distinct.
+        if _cat == "tech_fingerprint":
+            host = urlparse(finding.url or self.target).netloc.lower()
+            technique = (finding.technique or "").lower()
+            evidence_key = re.sub(
+                r"\s+", " ", (finding.evidence or "").split("[PoC]", 1)[0]
+            ).strip().lower()
+            for existing in self.kb.findings:
+                if ((existing.category or "").lower() != _cat
+                        or (existing.technique or "").lower() != technique
+                        or urlparse(existing.url or "").netloc.lower() != host):
+                    continue
+                existing_key = re.sub(
+                    r"\s+", " ", (existing.evidence or "").split("[PoC]", 1)[0]
+                ).strip().lower()
+                if existing_key == evidence_key:
+                    logger.info(f"[dedup] merged tech_fingerprint/{technique} on {host}")
+                    return False
+        # (3) HPP is informational, not medium/high.
         if _cat in ("http_parameter_pollution", "hpp") and finding.severity in ("medium", "high"):
             finding.severity = "low"
-        # (3) Collapse same-category findings on the SAME endpoint so per-parameter
+        # (4) Collapse same-category findings on the SAME endpoint so per-parameter
         #     spam (e.g. brute/ username+password+Login) becomes ONE finding.
         if _cat in ("sqli", "csrf", "http_parameter_pollution", "hpp", "access_control"):
             try:
@@ -2928,7 +2979,7 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # BOLA/IDOR from api_bola handler
         if tool == "api_bola":
-            if "bola confirmed" in output_lower or "vulnerable" in output_lower and "bola" in output_lower:
+            if "[!!!] bola confirmed" in output_lower:
                 if not any(f.category == "idor" and "bola" in f.title.lower() for f in self.kb.findings):
                     param = args.get("param", args.get("id_param", "id"))
                     f = Finding(
@@ -2955,7 +3006,7 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # Mass Assignment
         if tool == "api_mass_assign":
-            if "mass assignment" in output_lower and "found" in output_lower:
+            if "[!!!] mass assignment vulnerability found" in output_lower:
                 if not any(f.category == "mass_assignment" for f in self.kb.findings):
                     f = Finding(
                         id=f"F{len(self.kb.findings)+1:03d}", severity="high", category="mass_assignment",
@@ -3102,12 +3153,14 @@ ITER: {self.iteration}/{self.max_iterations}
                 if tech not in self.kb.technologies:
                     self.kb.technologies.append(tech)
 
-        # Subfinder
+        # Subfinder — only the requested root and its subdomains are assets.
         if tool == "subfinder":
+            root = urlparse(page_url).hostname or ""
             for line in output.strip().split("\n"):
-                line = line.strip()
-                if line and "." in line and " " not in line:
-                    url = f"http://{line}"
+                hostname = line.strip().rstrip(".").lower()
+                if (hostname and "." in hostname and " " not in hostname and root
+                        and (hostname == root or hostname.endswith("." + root))):
+                    url = f"http://{hostname}"
                     if url not in self.kb.urls_discovered:
                         self.kb.urls_discovered.append(url)
 
@@ -3299,6 +3352,45 @@ ITER: {self.iteration}/{self.max_iterations}
                 if target_host in crawled and crawled not in self.kb.urls_discovered:
                     self.kb.urls_discovered.append(crawled)
 
+        # Persist a normalized host inventory alongside URL recon. Subfinder/DNS
+        # output used to disappear into truncated action summaries and was therefore
+        # unavailable to reporting, resume, and later orchestration decisions.
+        from urllib.parse import urlparse as _asset_urlparse
+        import ipaddress as _asset_ip
+        scope = getattr(self, "_scope", None)
+
+        def host_allowed(hostname, scheme="http"):
+            if scope is None:
+                return True
+            try:
+                authority = f"[{hostname}]" if ":" in hostname else hostname
+                return bool(scope.is_in_scope(f"{scheme}://{authority}"))
+            except Exception:
+                return False
+
+        for asset_url in [self.target, *self.kb.urls_discovered]:
+            try:
+                parsed = _asset_urlparse(asset_url if "://" in asset_url else "//" + asset_url)
+                if parsed.hostname and host_allowed(parsed.hostname, parsed.scheme or "http"):
+                    self.kb.add_host(parsed.hostname)
+            except (TypeError, ValueError):
+                continue
+
+        if tool in {"subfinder", "theharvester", "dns_recon", "net_discover"}:
+            root = _asset_urlparse(page_url).hostname or ""
+            candidates = set(re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", output))
+            candidates.update(re.findall(
+                r"\b(?:[a-z0-9_](?:[a-z0-9_-]{0,62})?\.)+[a-z]{2,63}\b", output.lower()))
+            for candidate in candidates:
+                try:
+                    _asset_ip.ip_address(candidate)
+                    is_domain_match = True
+                except ValueError:
+                    is_domain_match = bool(root and (candidate == root or candidate.endswith("." + root)))
+                if is_domain_match and host_allowed(candidate):
+                    self.kb.add_host(candidate)
+        self.kb._enforce_limits()
+
         # Session context: capture CSRF tokens and Bearer tokens from responses
         if tool in ("curl_get", "fetch_page", "curl_post", "login_and_scan"):
             # Capture CSRF tokens
@@ -3382,11 +3474,11 @@ ITER: {self.iteration}/{self.max_iterations}
                 logger.debug(f"[Agent] Function calling unavailable, falling back to text: {e}")
 
         # Fallback: text-based parsing (ollama, lmstudio, providers without FC)
-        for attempt in range(3):  # 3 attempts max (LM Studio can return empty under load)
+        for attempt in range(2):  # 2 attempts max (faster failover)
             try:
                 response = await self.ai.chat(
                     prompt=text_prompt, system_prompt=AGENTIC_SYSTEM_PROMPT,
-                    timeout=300,  # 5 min — LM Studio on 4GB VRAM needs time
+                    timeout=120,  # 2 min — reduced from 300s to prevent long stalls
                 )
                 if self._token_mgr:
                     self._token_mgr.record_usage(
@@ -3395,22 +3487,22 @@ ITER: {self.iteration}/{self.max_iterations}
                     )
                 # Skip empty responses (LM Studio returns "" when disconnected/overloaded)
                 if not response or not response.strip():
-                    logger.warning(f"[Agent] Empty AI response (attempt {attempt+1}/3), retrying after delay...")
-                    await asyncio.sleep(10 * (attempt + 1))  # 10s, 20s, 30s backoff
+                    logger.warning(f"[Agent] Empty AI response (attempt {attempt+1}/2), retrying after delay...")
+                    await asyncio.sleep(5 * (attempt + 1))  # 5s, 10s backoff (reduced from 10s, 20s, 30s)
                     continue
                 thought, action, action_input = self._parse_ai_response(response)
                 if action:
                     return thought, action, action_input
                 # If no action parsed, try to extract anything useful
-                if attempt < 2:
-                    logger.warning(f"[Agent] No action parsed (attempt {attempt+1}/3), retrying...")
-                    await asyncio.sleep(5)
+                if attempt < 1:
+                    logger.warning(f"[Agent] No action parsed (attempt {attempt+1}/2), retrying...")
+                    await asyncio.sleep(3)
                     continue
             except Exception as e:
                 logger.error(f"[Agent] AI error: {e}")
-                if attempt < 2:
+                if attempt < 1:
                     # Wait for rate limits to cool down
-                    await asyncio.sleep(15)
+                    await asyncio.sleep(8)
                     continue
         # Don't finish scan on AI failure - skip iteration with a note
         logger.warning("[Agent] All AI attempts failed, skipping iteration")
@@ -3669,6 +3761,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 iteration=self.iteration, max_iterations=self.max_iterations, status="running",
                 technologies=self.kb.technologies, open_ports=self.kb.open_ports,
                 services=self.kb.services,
+                hosts_discovered=getattr(self.kb, "hosts_discovered", [])[:1000],
                 urls_discovered=self.kb.urls_discovered[:200],
                 parameters_found=self.kb.parameters_found[:100],
                 forms_found=self.kb.forms_found,
@@ -3683,11 +3776,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                 ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                 elapsed_seconds=time.time() - self.start_time if self.start_time else 0,
-                execution_policy=None,
-                policy_required=False,
-                policy_journal_required=False,
                 identity_coverage=export_identity_history(self),
-                web_audit_coverage=self._safe_validate_web_coverage(getattr(self.executor, "_web_audit_coverage", [])),
+                web_audit_coverage=getattr(self, "_safe_validate_web_coverage", validate_web_coverage_history)(getattr(self.executor, "_web_audit_coverage", [])),
                 api_coverage_history=export_api_history(self.executor),
             )
             self._session_mgr.save(session)
@@ -3873,7 +3963,7 @@ ITER: {self.iteration}/{self.max_iterations}
             # NOTE: _last_observation is set inside the if/else above (REJECTED vs recorded).
             # Do NOT overwrite it here — doing so clobbers the verifier's rejection feedback
             # and makes the AI believe a false positive was accepted (K2).
-            if self._notifier and finding.severity in ("critical", "high"):
+            if added and self._notifier and finding.severity in ("critical", "high"):
                 try:
                     self._notifier.notify_finding(finding.to_dict(), self.target)
                 except Exception:
@@ -4061,6 +4151,11 @@ ITER: {self.iteration}/{self.max_iterations}
                                  "cloud_enum", "gobuster_dir", "dirsearch",
                                  "subfinder", "theharvester", "hydra_brute"}
         if action in target_required_tools:
+            if action == "nmap_scan" and not any(action_input.get(key) for key in ("target", "url", "domain")):
+                # Text-ReAct models commonly emit {"host": ...}; normalize it before validation so
+                # the same call accepted by the direct handler is also accepted by the engine.
+                if action_input.get("host"):
+                    action_input["target"] = action_input["host"]
             target_val = action_input.get("target") or action_input.get("url") or action_input.get("domain") or ""
             if not target_val or not isinstance(target_val, str) or len(target_val) < 3:
                 self._last_observation = (
@@ -4170,7 +4265,6 @@ ITER: {self.iteration}/{self.max_iterations}
         # Hold here while paused, yielding to the event loop so nothing freezes.
         announced = False
         while ctrl.is_paused and not ctrl.is_stopped:
-            # Policy system removed - no continuation error check
             if not announced:
                 print("\n[CONTROL] PAUSED. Type 'resume' to continue, 'stop' to end, "
                       "or type an instruction to steer the AI.")
@@ -4211,7 +4305,7 @@ ITER: {self.iteration}/{self.max_iterations}
         # stalling for minutes — the exact failure seen when the VM went down mid-session.
         try:
             from agenticscanner.config import config as _kcfg
-            if not ssh_policy_active() and getattr(_kcfg.ssh, "enabled", False) and getattr(_kcfg.ssh, "host", ""):
+            if getattr(_kcfg.ssh, "enabled", False) and getattr(_kcfg.ssh, "host", ""):
                 _khost, _kport = _kcfg.ssh.host, int(_kcfg.ssh.port or 22)
                 _kali_ok = False
                 try:
@@ -4225,7 +4319,8 @@ ITER: {self.iteration}/{self.max_iterations}
                     # Verify the SSH layer actually answers within a short budget.
                     import paramiko as _pk
                     _c = _pk.SSHClient()
-                    _c.set_missing_host_key_policy(_pk.AutoAddPolicy())
+                    _c.load_system_host_keys()
+                    _c.set_missing_host_key_policy(_pk.RejectPolicy())
                     _c.connect(_khost, port=_kport, username=_kcfg.ssh.username,
                                password=(_kcfg.ssh.password or None),
                                key_filename=(_kcfg.ssh.key_file or None),
@@ -4273,8 +4368,7 @@ ITER: {self.iteration}/{self.max_iterations}
 
         # K1/K6: start the live-control stdin listener (interactive TTY only).
         try:
-            if not getattr(self.executor, "_operator_approval", None):
-                start_stdin_listener(self._control)
+            start_stdin_listener(self._control)
         except Exception as _ctl_e:
             logger.debug(f"[Control] stdin listener not started: {_ctl_e}")
 
@@ -4283,6 +4377,11 @@ ITER: {self.iteration}/{self.max_iterations}
         # cannot hand-craft exploits — so we run the Burp-class scanner automatically (crawl +
         # SQLi/XSS/LFI/SSTI/SSRF/… with real proof) and let the AI work from confirmed findings
         # instead of fumbling recon and fixating on ViewState. Disable with WEB_AUDIT_AUTORUN=false.
+        # FAST_MODE: reduces timeouts, pages, disables browser/recon/api autorun for speed.
+        _fast_mode = os.getenv("FAST_MODE", "false").lower() in ("true", "1", "yes")
+        _max_pages = 10 if _fast_mode else 25
+        _autorun_timeout = 90 if _fast_mode else int(os.getenv("WEB_AUDIT_AUTORUN_TIMEOUT", "180"))
+
         if os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
             # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
             # engine (a slow target, or a slow OOB collaborator during OAST correlation, could
@@ -4297,18 +4396,25 @@ ITER: {self.iteration}/{self.max_iterations}
                     # (finding little/nothing). error/quote-diff/boolean SQLi + XSS/LFI/SSTI/cmdi still
                     # run, so the deterministic pre-scan stays useful AND finishes; the AI loop can still
                     # request a targeted time-based check later.
-                    _box["res"] = self.executor._tool_web_audit({"url": self.target, "max_pages": 25, "time_checks": False})
+                    _box["res"] = self.executor._tool_web_audit({
+                        "url": self.target, "max_pages": _max_pages, "time_checks": False,
+                        # Bound the INNER async audit too. The outer join is only a guard;
+                        # cancellation and partial-report preservation happen in the sync wrapper.
+                        "overall_timeout": _autorun_timeout,
+                    })
                 except Exception as _e:
                     _box["err"] = _e
 
-            print("\n[*] web_audit: auto-running the deterministic Burp-class scan before the AI loop...")
+            print(f"\n[*] web_audit: auto-running deterministic scan (max_pages={_max_pages}, timeout={_autorun_timeout}s)...")
             _wt = _threading.Thread(target=_autorun_worker, daemon=True)
             _wt.start()
-            _wt.join(timeout=int(os.getenv("WEB_AUDIT_AUTORUN_TIMEOUT", "360")))
+            # The inner sync wrapper needs up to five additional seconds to cancel the
+            # async task, close its client and return partial findings.
+            _wt.join(timeout=_autorun_timeout + 5)
             if _wt.is_alive():
-                logger.warning("[web_audit autorun] exceeded its time budget (slow target/OOB) — "
-                               "skipping and continuing to the AI loop")
-                print("[*] web_audit autorun exceeded its time budget — continuing to the AI loop.")
+                logger.warning("[web_audit autorun] worker ignored cooperative cancellation — "
+                               "continuing without its result")
+                print("[*] web_audit autorun worker did not stop cleanly — continuing to the AI loop.")
             elif "res" in _box:
                 _ok, _wout = _box["res"]
                 print(self._truncate(_wout, 2500) if hasattr(self, "_truncate") else _wout[:2500])
@@ -4329,9 +4435,10 @@ ITER: {self.iteration}/{self.max_iterations}
         # RECON AUTORUN — deterministically launch the recon suite so it never depends on the small
         # worker choosing it (it fixated on sqlmap; nuclei/nmap/dns effectively never ran once
         # web_audit seeded a param and the phase jumped straight to EXPLOITATION). recon_async puts
-        # nikto+nuclei+nmap+dns in the BACKGROUND on Kali (non-blocking, returns immediately); poll_bg
-        # collects + ingests each result as it finishes, surfacing new findings to the AI mid-loop.
-        if os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        # nikto+nuclei+nmap+whatweb+wafw00f+dns in the BACKGROUND on Kali (non-blocking, returns
+        # immediately); poll_bg collects + ingests each result as it finishes, surfacing new findings
+        # to the AI mid-loop. Disabled in FAST_MODE.
+        if not _fast_mode and os.getenv("RECON_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _rok, _rout = self.executor._tool_recon_async({"target": self.target})
                 print("\n[*] recon: " + (_rout or "")[:240])
@@ -4342,7 +4449,8 @@ ITER: {self.iteration}/{self.max_iterations}
         # deterministically render the app in a real browser ONCE so SPA routes, XHR/fetch endpoints
         # and DOM-based issues aren't invisible to the HTML-only crawler. Previously browser_scan was
         # LLM-discretionary and effectively never ran. Disable with BROWSER_AUTORUN=false.
-        if (os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
+        # Disabled in FAST_MODE (Playwright is slow).
+        if not _fast_mode and (os.getenv("BROWSER_AUTORUN", "true").lower() in ("true", "1", "yes")
                 and ModernWebScanner and not getattr(self, "_browser_autorun_done", False)):
             _tech_blob = " ".join(self.kb.technologies).lower()
             if any(fw in _tech_blob for fw in ("react", "vue", "angular", "next", "nuxt",
@@ -4378,7 +4486,8 @@ ITER: {self.iteration}/{self.max_iterations}
         # API AUTORUN — deterministically discover + DEEP-PARSE any OpenAPI/Swagger/GraphQL spec so the
         # full API operation surface (query params + nested JSON bodies) is actively fuzzed, instead of
         # depending on the worker to call api_spec. Disable with API_AUTORUN=false.
-        if os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
+        # Disabled in FAST_MODE.
+        if not _fast_mode and os.getenv("API_AUTORUN", "true").lower() in ("true", "1", "yes"):
             try:
                 _pre = len(getattr(self.executor, "_discovered_requests", []) or [])
                 _aok, _aout = self.executor._tool_api_spec({"url": self.target})
@@ -4412,12 +4521,13 @@ ITER: {self.iteration}/{self.max_iterations}
         # vulns only once logged in; the first autorun ran pre-login against public pages only. The
         # web_audit tool forwards the captured session cookie, so this crawls + actively tests the
         # post-login pages, then deterministically exploits whatever new SQLi/LFI/cmdi it confirms.
+        # Disable with POST_LOGIN_WEB_AUDIT=false for faster scans.
         try:
             if getattr(self.executor, "_auth_cookies", None) and \
                os.getenv("POST_LOGIN_WEB_AUDIT", "true").lower() in ("true", "1", "yes"):
                 print("\n[*] Session captured — re-running web_audit over the AUTHENTICATED surface...")
                 _pok, _pout = self.executor._tool_web_audit(
-                    {"url": self.target, "max_pages": 25, "time_checks": False})
+                    {"url": self.target, "max_pages": 15, "time_checks": False})  # Reduced from 25 pages
                 self._extract_knowledge("web_audit", {"url": self.target}, _pout or "")
                 self._auto_detect_findings("web_audit", {"url": self.target}, _pout or "")
                 self._auto_exploit_confirmed_sqli()
@@ -4444,8 +4554,6 @@ ITER: {self.iteration}/{self.max_iterations}
                 # K1/K6: apply live operator control (pause/resume/stop/steer) between iterations
                 if not await self._apply_scan_control():
                     break
-
-                # Policy system removed - no continuation error check
 
                 self._consecutive_errors = 0  # Reset on successful iteration start
                 self._current_phase = self._determine_phase()
@@ -4557,6 +4665,32 @@ ITER: {self.iteration}/{self.max_iterations}
                 else:
                     self._consecutive_ai_failures = 0  # Reset on successful AI response
 
+                # FAST circuit breaker: shorter sleeps to prevent long stalls
+                if _is_ai_failure:
+                    self._consecutive_ai_failures += 1
+                    _caf = self._consecutive_ai_failures
+                    _caf_max = int(os.getenv("AI_FAILURE_ABORT", "8"))  # Reduced from 12
+                    if _caf >= _caf_max:
+                        print(f"\n[!!] AI provider failing persistently ({_caf} consecutive failures) — "
+                              f"aborting to REPORTING with {len(self.kb.findings)} findings collected so far.")
+                        logger.error(f"[Agent] Circuit breaker HARD STOP after {_caf} consecutive AI failures — aborting to report")
+                        self._interrupted = True
+                        break
+                    if _caf >= 4:  # Reduced from 5
+                        self.iteration -= 1
+                        _sleep = 60  # Fixed 60s (reduced from 300s)
+                        print(f"\n[!!] AI providers exhausted ({_caf} failures). Sleeping {_sleep}s...")
+                        logger.warning(f"[Agent] Circuit breaker: {_caf} failures, sleeping {_sleep}s")
+                        await asyncio.sleep(_sleep)
+                        continue
+                    elif _caf >= 2:  # Reduced from 3
+                        self.iteration -= 1
+                        _sleep = 30 * _caf  # 60s, 90s (reduced from 180s, 240s)
+                        print(f"\n[!] AI providers struggling ({_caf} failures). Sleeping {_sleep}s...")
+                        logger.warning(f"[Agent] Circuit breaker: {_caf} failures, sleeping {_sleep}s")
+                        await asyncio.sleep(_sleep)
+                        continue
+
                 # Sanitize action name — LLMs sometimes add trailing (), spaces, etc.
                 action = re.sub(r'[^a-zA-Z0-9_]', '', action).strip()
 
@@ -4612,7 +4746,6 @@ ITER: {self.iteration}/{self.max_iterations}
                 if getattr(self, "_coverage_mode", False) and not self._force_this_action:
                     _nt, _na, _nk = self._planner_next_action()
                     if _nt:
-                        self._mark_cov_attempted(_nk)
                         print(f"\n[COVERAGE-MODE] Forcing planner action: {_nt} {_na.get('url') or _na.get('target')}")
                         action, action_input = _nt, _na
                         self._force_this_action = True
@@ -4635,7 +4768,6 @@ ITER: {self.iteration}/{self.max_iterations}
                         # cell (confirming tool at a REAL endpoint×param with its companion form fields).
                         _nt, _na, _nk = self._planner_next_action()
                         if _nt:
-                            self._mark_cov_attempted(_nk)
                             print(f"\n[ORCH-4] {action} blocked — driving coverage cell: {_nt} {_na.get('url') or _na.get('target')}")
                             action, action_input = _nt, _na
                             self._force_this_action = True
@@ -4686,6 +4818,9 @@ ITER: {self.iteration}/{self.max_iterations}
                     _prev_runs[dup_key] = run_count + 1
                     self._tool_run_history = _prev_runs
 
+                # Snapshot progress BEFORE execution; post-only snapshots can never detect progress.
+                findings_before = len(self.kb.findings)
+                attempted_before = len(getattr(self, "_cov_attempted", set()))
                 # Execute single tool
                 print(f"\n[*] Executing {action}...")
                 exec_start = time.time()
@@ -4712,8 +4847,6 @@ ITER: {self.iteration}/{self.max_iterations}
                 await self._post_tool_execution(action, action_input, success, output, exec_time)
                 
                 # Progress tracking for deterministic coverage driving
-                findings_before = len(self.kb.findings)
-                attempted_before = len(getattr(self, "_cov_attempted", set()))
                 # Check if progress was made (new finding or new coverage cell attempted)
                 findings_after = len(self.kb.findings)
                 attempted_after = len(getattr(self, "_cov_attempted", set()))
@@ -4820,8 +4953,10 @@ ITER: {self.iteration}/{self.max_iterations}
     async def _generate_report(self, elapsed: float) -> dict:
         from agenticscanner.infra.identity_session import sync_identity_planner
         sync_identity_planner(self)
-        self.executor._web_audit_coverage = self._safe_validate_web_coverage(
-            getattr(self.executor, "_web_audit_coverage", []))
+        from agenticscanner.infra.coverage_history import validate_web_coverage_history
+        self.executor._web_audit_coverage = getattr(
+            self, "_safe_validate_web_coverage", validate_web_coverage_history)(
+                getattr(self.executor, "_web_audit_coverage", []))
         from agenticscanner.infra.api_session import api_coverage_report
         self._api_coverage_report = api_coverage_report(self.executor)
         print(f"\n{'='*70}")
@@ -4842,7 +4977,9 @@ ITER: {self.iteration}/{self.max_iterations}
                 "technologies": [strip_ansi(t) for t in self.kb.technologies],
                 "open_ports": self.kb.open_ports,
                 "services": self.kb.services,
-                "urls_discovered": [strip_ansi(u) for u in self.kb.urls_discovered[:50]],
+                "hosts_discovered": getattr(self.kb, "hosts_discovered", []),
+                # Preserve the complete bounded inventory in JSON; HTML limits only its display.
+                "urls_discovered": [strip_ansi(u) for u in self.kb.urls_discovered],
                 "parameters_found": self.kb.parameters_found,
                 "forms_found": self.kb.forms_found,
             },
@@ -4873,7 +5010,10 @@ ITER: {self.iteration}/{self.max_iterations}
             ),
             "actions_taken": len(self.kb.actions_taken),
             "actions_failed": len(self.kb.failed_actions),
-            "action_log": self.kb.actions_taken,
+            "action_log": sorted(
+                [*self.kb.actions_taken, *self.kb.failed_actions],
+                key=lambda action: action.get("iteration", 0)),
+            "failed_action_log": self.kb.failed_actions,
             "web_audit_coverage": getattr(self.executor, "_web_audit_coverage", []),
             "identity_coverage": self._identity_planner.report() if getattr(self, "_identity_planner", None) is not None else None,
             "api_coverage": getattr(self, "_api_coverage_report", {"current": [], "historical": []}),
@@ -4885,13 +5025,12 @@ ITER: {self.iteration}/{self.max_iterations}
             },
         }
 
-        # Policy system removed - no execution policy in report
         print("\n[*] Coverage matrix:")
         for vulnerability_class, row in report["coverage_matrix"]["classes"].items():
             print(
                 f"    {vulnerability_class:16} configured={row['configured']} "
-                f"attempted={row['attempted']} confirmed={row['confirmed']} "
-                f"clean={row['clean']} pending={row['pending']} errors={row['errors']}"
+                f"attempted={row['attempted']} completed={row['completed']} confirmed={row['confirmed']} "
+                f"pending={row['pending']} errors={row['errors']} blocked={row['blocked']}"
             )
 
         # M10/C14: Compliance mapping
@@ -4921,7 +5060,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 try:
                     to_save = self._secret_mgr.mask_dict(rpt)
                 except Exception:
-                    pass
+                    logger.error("[Report] Secret masking failed; refusing to write raw report data", exc_info=True)
+                    return False
             try:
                 with open(json_file, "w", encoding="utf-8") as _jf:
                     json.dump(to_save, _jf, indent=2, ensure_ascii=False)
@@ -4935,6 +5075,8 @@ ITER: {self.iteration}/{self.max_iterations}
             print(f"[*] Findings persisted to disk BEFORE the AI summary (crash-safe): {json_file}")
 
         # AI summary
+        _summary_default_timeout = "300" if config.ai.primary_provider in {"lmstudio", "ollama"} else "120"
+        _sum_to = int(os.getenv("REPORT_SUMMARY_TIMEOUT", _summary_default_timeout))
         try:
             # Language-aware executive summary
             lang = getattr(config.scanner, 'report_language', 'tr')
@@ -4980,7 +5122,6 @@ CRITICAL RULES — follow exactly:
             # BOUNDED: never let a dead/unloaded provider hang the report. The findings are already
             # on disk (above); the summary is a best-effort enrichment. On timeout we keep the saved
             # findings and move on instead of blocking forever (the exact failure that lost 13 findings).
-            _sum_to = int(os.getenv("REPORT_SUMMARY_TIMEOUT", "120"))
             ai_summary = await asyncio.wait_for(
                 self.ai.chat(
                     prompt=summary_prompt,
@@ -4993,7 +5134,7 @@ CRITICAL RULES — follow exactly:
             print(f"\n{ai_summary}")
         except asyncio.TimeoutError:
             report["ai_executive_summary"] = (
-                f"(AI executive summary timed out after {os.getenv('REPORT_SUMMARY_TIMEOUT', '120')}s — "
+                f"(AI executive summary timed out after {_sum_to}s — "
                 f"the findings above are complete and were saved before the summary was attempted.)")
             print("\n[!] AI executive summary timed out — findings already saved; continuing to write the report.")
             logger.warning("[Report] AI executive summary timed out; findings already persisted.")
@@ -5039,7 +5180,7 @@ CRITICAL RULES — follow exactly:
                     f.write(html)
                 print(f"[*] HTML: {html_file}")
         except Exception as e:
-            logger.debug(f"[Report] HTML error: {e}")
+            logger.warning(f"[Report] HTML generation failed: {e}", exc_info=True)
 
         print(f"\n[*] JSON: {json_file}")
         print(f"[*] Log: {self.log_file}")
@@ -5060,7 +5201,14 @@ CRITICAL RULES — follow exactly:
             try:
                 scan_result = {
                     "target": self.target,
-                    "findings": [f.to_dict() for f in self.kb.findings],
+            "findings": sorted(
+                (f.to_dict() for f in self.kb.findings),
+                key=lambda item: (
+                    {"confirmed-exploit": 0, "active-unconfirmed": 1, "passive": 2}.get(
+                        item.get("finding_class"), 3),
+                    -float(item.get("cvss_score") or 0),
+                    item.get("id", ""),
+                )),
                     "start_time": datetime.fromtimestamp(self.start_time).isoformat() if self.start_time else "",
                     "duration_seconds": elapsed,
                     "api_coverage": report.get("api_coverage"),
@@ -5160,11 +5308,8 @@ CRITICAL RULES — follow exactly:
                     total_tokens_used=self._token_mgr.stats["total_tokens"] if self._token_mgr else 0,
                     ai_calls=self._token_mgr.stats["api_calls"] if self._token_mgr else 0,
                     elapsed_seconds=elapsed,
-                    execution_policy=None,
-                    policy_required=False,
-                    policy_journal_required=False,
                     identity_coverage=export_identity_history(self),
-                    web_audit_coverage=self._safe_validate_web_coverage(getattr(self.executor, "_web_audit_coverage", [])),
+                    web_audit_coverage=getattr(self, "_safe_validate_web_coverage", validate_web_coverage_history)(getattr(self.executor, "_web_audit_coverage", [])),
                     api_coverage_history=export_api_history(self.executor),
                 )
                 self._session_mgr.save(s)

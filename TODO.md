@@ -7,6 +7,8 @@
 > DVWA is one integration fixture, not the product scope or the only acceptance test.
 
 ## Scope and validation policy
+
+> **2026-12-16 güncel karar:** SAFE-1 ve execution-policy kaldırıldı. Aktif ürün tek doğrudan legacy çalışma modelidir. Bu dosyadaki SAFE-1/admission kayıtları tarihseldir; yeni çalışma `docs/PROJE_ANA_KILAVUZ.md` bölüm 14'e göre yürütülür.
 - Implement behavior for arbitrary authorized web applications. Do not add host-, path-, parameter-,
   or framework-specific behavior to make the DVWA result pass.
 - Unit tests should use generic endpoints and form shapes. For integration-level behavior, cover at least

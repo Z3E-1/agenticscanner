@@ -22,7 +22,7 @@ _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _MAX = 10000
-_SOURCES = frozenset({"caller", "web_audit", "api_bola", "api_bfla", "api_ratelimit", "api_mass_assign", "api_full_scan", "api_hpp"})
+_SOURCES = frozenset({"caller", "web_audit", "api_audit", "api_bola", "api_bfla", "api_ratelimit", "api_mass_assign", "api_full_scan", "api_hpp"})
 
 
 def _hash(value):

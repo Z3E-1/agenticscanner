@@ -36,19 +36,19 @@ def test_policy_profiles():
 
 def test_tool_executor():
     print("\n=== 3. ToolExecutor Methods ===")
-    ex = ToolExecutor(execution_policy=None)
+    ex = ToolExecutor()
     has_search = hasattr(ex, '_tool_metasploit_search')
     has_execute = hasattr(ex, '_tool_metasploit_execute')
     print(f"_tool_metasploit_search: {'✅' if has_search else '❌'}")
     print(f"_tool_metasploit_execute: {'✅' if has_execute else '❌'}")
-    print(f"execution_policy: {ex.execution_policy}")
-    print(f"_enforce_policy_profiles: {ex._enforce_policy_profiles}")
+    print(f"execution_policy: {getattr(ex, 'execution_policy', 'N/A (removed)')}")
+    print(f"_enforce_policy_profiles: {getattr(ex, '_enforce_policy_profiles', 'N/A (removed)')}")
     
     return has_search and has_execute
 
 def test_metasploit_search():
     print("\n=== 4. Metasploit Search (REAL TEST) ===")
-    ex = ToolExecutor(execution_policy=None)
+    ex = ToolExecutor()
     try:
         result = ex._tool_metasploit_search({'query': 'ms17_010'})
         success, output = result

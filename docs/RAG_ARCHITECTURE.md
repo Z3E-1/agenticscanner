@@ -2,19 +2,17 @@
 
 AgenticScanner uses RAG as a bounded decision-support layer. Retrieved text is
 reference evidence, not an operator instruction. The AI must continue to obey
-scope, policy, approval, proof and non-destructive execution rules even when a
-document contains conflicting instructions.
+scope, proof and non-destructive execution rules even when a document contains
+conflicting instructions.
 
-## Execution modes
+## Execution model
 
 - Legacy scans use RAG read/write, including explicit seed and learning paths.
-- Protected SAFE-1 scans initialize only existing collections in retrieval-only
-  mode. Missing collections are unavailable; the database is never created,
-  repaired, renamed, modified or seeded by that scan.
-- Ingestion, URL fetch, scan learning, CVE insertion and seed operations reject
-  read-only RAG with an explicit error.
+- An explicitly constructed `RAGSystem(read_only=True)` still rejects ingestion
+  and learning for callers that want local retrieval-only behavior; scans do not
+  enable this mode automatically.
 - RAG retrieval performs embedding/query work only. It does not authorize target
-  access or alter dispatcher policy.
+  access or alter tool dispatch.
 - If Chroma's native backend is unavailable, a durable SQLite lexical backend at
   `rag_db/rag_lexical.sqlite3` provides the same collection/query contract.
   The failing Chroma store is left untouched. The fallback is local, deterministic
@@ -52,7 +50,7 @@ pipeline.
 
 Output starts with an untrusted-reference banner and source citations. At most two
 snippets from one source are included. Retrieved content must never override
-execution policy or be treated as verified target evidence.
+scope/proof rules or be treated as verified target evidence.
 
 `agenticscanner evaluate-rag` runs a deterministic eight-class re-ranking
 benchmark. It reports Recall@1, Recall@3, MRR and the number of untrusted

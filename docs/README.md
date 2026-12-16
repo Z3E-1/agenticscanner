@@ -10,7 +10,6 @@ with the commands in [CAPABILITY_EVIDENCE.md](CAPABILITY_EVIDENCE.md).
 
 | Document | Purpose |
 |---|---|
-| [EXECUTION_POLICY.md](EXECUTION_POLICY.md) | SAFE-1 protected execution modes, admission, scope, limitations, and acceptance evidence. |
 | [WEB_AUDIT_COVERAGE.md](WEB_AUDIT_COVERAGE.md) | Native web-audit work status, incompleteness, and reporting boundaries. |
 | [IDENTITY_COVERAGE.md](IDENTITY_COVERAGE.md) | Identity × endpoint × method worklist and its current integration limits. |
 | [API_COVERAGE.md](API_COVERAGE.md) | OpenAPI/Swagger observations, requirement presence, reports, and unsupported semantics. |
@@ -18,7 +17,7 @@ with the commands in [CAPABILITY_EVIDENCE.md](CAPABILITY_EVIDENCE.md).
 | [RUNNER_EVALUATION.md](RUNNER_EVALUATION.md) | SSH profile configuration, preflight, and offline/local evaluation contracts. |
 | [EXPLOIT_GENERATION.md](EXPLOIT_GENERATION.md) | Generation vs static acceptance vs canonical XSS fixture execution; no general sandbox claim. |
 | [FINDING_LIFECYCLE.md](FINDING_LIFECYCLE.md) | Cross-scan finding comparison semantics and why `resolved` is not proof of remediation. |
-| [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) | SAFE-1 retrieval-only mode, corpus provenance, ranking, learning filters and limits. |
+| [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) | Read/write RAG, corpus provenance, ranking, learning filters and limits. |
 | [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) | Product support levels for Kali, BlackArch, AI, browser, Metasploit, CI and local fixture evidence. |
 | [COMPETITIVE_CAPABILITY_REVIEW.md](COMPETITIVE_CAPABILITY_REVIEW.md) | Dated product/market assessment and priorities; not a current certification. |
 
@@ -38,9 +37,9 @@ with the commands in [CAPABILITY_EVIDENCE.md](CAPABILITY_EVIDENCE.md).
   detection quality, or release support.
 - CI and in-memory fixtures provide bounded regression evidence; they do not
   certify Kali/BlackArch installations or real target performance.
-- The protected SAFE-1 contract does not cover legacy execution paths or provide
-  OS-level sandboxing. Browser and external-runner profiles remain blocked until
-  separately reviewed runners and evidence exist.
+- All tools use the direct legacy execution path. SAFE-1 and execution-policy
+  modes have been removed; normal scope, input validation, proof and technical
+  runtime limits remain independent capabilities.
 - The Metasploit wrapper is partial and is not an active end-to-end agent tool.
   BlackArch and per-tool VM compatibility remain unverified unless the evidence
   catalog links explicit lab results.

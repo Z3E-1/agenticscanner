@@ -24,10 +24,18 @@ systemctl enable ssh --now
 
 # Allow root login with key (if using key-based auth)
 sed -i 's/^#PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
-sed -i 's/^PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+sed -i 's/^PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
 systemctl restart ssh
 
 echo "[*] Setting up msfrpc service (systemd)..."
+install -d -m 700 /etc/agenticscanner
+if [ ! -s /etc/agenticscanner/msfrpc.env ]; then
+    umask 077
+    printf 'MSF_RPC_USER=msf
+MSF_RPC_PASSWORD=%s
+' "$(openssl rand -hex 32)" > /etc/agenticscanner/msfrpc.env
+fi
+chmod 600 /etc/agenticscanner/msfrpc.env
 cat > /etc/systemd/system/msfrpcd.service << 'EOF'
 [Unit]
 Description=Metasploit RPC Daemon
@@ -37,7 +45,8 @@ Wants=postgresql.service
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/bin/msfrpcd -U msf -P msf -a 127.0.0.1 -p 55553 -f
+EnvironmentFile=/etc/agenticscanner/msfrpc.env
+ExecStart=/usr/bin/msfrpcd -U ${MSF_RPC_USER} -P ${MSF_RPC_PASSWORD} -a 127.0.0.1 -p 55553 -f
 Restart=on-failure
 RestartSec=5
 
@@ -64,5 +73,5 @@ echo "Host: $(hostname -I | awk '{print $1}')"
 echo "Port: 22"
 echo "User: root (or your user)"
 echo ""
-echo "Metasploit RPC: msf:msf@127.0.0.1:55553"
+echo "Metasploit RPC: 127.0.0.1:55553 (credentials: /etc/agenticscanner/msfrpc.env, mode 0600)"
 echo "============================================================"

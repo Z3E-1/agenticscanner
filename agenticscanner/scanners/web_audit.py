@@ -34,14 +34,6 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Optional
 
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
-from agenticscanner.infra.ssh_policy import ssh_policy_active
-
-# Policy system removed - no await_policy_io
-async def await_policy_io(permit, url, method="GET"):
-    """No-op replacement for await_policy_io (policy removed)."""
-    return None
-
 # Import all advanced scanners
 from agenticscanner.scanners.graphql_scanner import scan_graphql, GraphQLFinding
 from agenticscanner.scanners.http_smuggling import scan_http_smuggling, SmugglingFinding
@@ -487,15 +479,13 @@ class HttpClient:
 
     def __init__(
         self, concurrency: int = 12, timeout: float = 12.0, proxy: str = "",
-        default_headers: Optional[dict] = None, verify: bool = False, request_guard=None,
+        default_headers: Optional[dict] = None, verify: bool = False,
         tls_client=None,
     ):
         self.concurrency = concurrency
         self.timeout = timeout
         self.proxy = proxy or None
         self.verify = verify
-        self.request_guard = request_guard
-        self.policy_denials: set[str] = set()
         self.default_headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
         if default_headers:
             self.default_headers.update(default_headers)
@@ -518,14 +508,8 @@ class HttpClient:
         self._sem = asyncio.Semaphore(self.concurrency)
         limits = httpx.Limits(max_connections=self.concurrency + 4,
                               max_keepalive_connections=self.concurrency)
-        if self.request_guard is None and ssh_policy_active():
-            raise PolicyBlockedError("web_audit_transport_unadmitted")
-        if self.request_guard is not None and self.proxy:
-            raise PolicyBlockedError("web_audit_proxy_unreviewed")
-        kwargs = dict(timeout=self.timeout, follow_redirects=self.request_guard is None, verify=self.verify,
+        kwargs = dict(timeout=self.timeout, follow_redirects=True, verify=self.verify,
                       limits=limits, headers=self.default_headers)
-        if self.request_guard is not None:
-            kwargs["trust_env"] = False
         if self.proxy:
             kwargs["proxies"] = self.proxy
         self._client = httpx.AsyncClient(**kwargs)
@@ -551,14 +535,7 @@ class HttpClient:
 
     async def _wait_backoff(self, delay: float):
         import asyncio
-        if self.request_guard is None:
-            await asyncio.sleep(delay)
-            return
-        try:
-            await await_policy_io(self.request_guard, lambda: asyncio.sleep(delay))
-        except PolicyBlockedError as error:
-            self.policy_denials.add(error.reason)
-            raise
+        await asyncio.sleep(delay)
 
     async def send(self, req: Request, follow_redirects: Optional[bool] = None) -> Response:
         import time as _t
@@ -576,12 +553,8 @@ class HttpClient:
             tls_req.headers.update(req.headers or {})
             
             # Handle redirects
-            allow_redirects = True
-            if self.request_guard is not None:
-                allow_redirects = False
-            if follow_redirects is not None:
-                allow_redirects = follow_redirects
-            
+            allow_redirects = follow_redirects if follow_redirects is not None else True
+
             # Make request via TLS client
             tls_resp = await self._tls_client.send(tls_req, follow_redirects=allow_redirects)
             
@@ -600,8 +573,7 @@ class HttpClient:
         async with self._sem:
             headers = dict(self.default_headers)
             headers.update(req.headers or {})
-            kw = ({"follow_redirects": False} if self.request_guard is not None else
-                  {} if follow_redirects is None else {"follow_redirects": follow_redirects})
+            kw = {} if follow_redirects is None else {"follow_redirects": follow_redirects}
             attempts = 0
             while True:
                 # Honor an active adaptive throttle: once the target starts rate-limiting, ALL in-flight
@@ -610,38 +582,13 @@ class HttpClient:
                 if _wait > 0:
                     await self._wait_backoff(min(_wait, 5.0))
                 t0 = _t.perf_counter()
-                if self.request_guard is not None:
-                    forbidden = {"host", "connection", "transfer-encoding", "content-length", "proxy-authorization"}
-                    if any(not isinstance(name, str) or name.lower() in forbidden for name in headers):
-                        self.policy_denials.add("web_audit_header_unreviewed")
-                        raise PolicyBlockedError("web_audit_header_unreviewed")
-                    error = self.request_guard.admit(req.url, req.method)
-                    if error:
-                        self.policy_denials.add(error)
-                        raise PolicyBlockedError(error)
                 try:
-                    def send_request():
-                        return self._client.request(
-                            req.method, req.url,
-                            headers=headers,
-                            content=(req.body.encode() if req.body else None),
-                            **kw,
-                        )
-                    if self.request_guard is None:
-                        resp = await send_request()
-                    else:
-                        try:
-                            resp = await await_policy_io(self.request_guard, send_request)
-                        except PolicyBlockedError as error:
-                            self.policy_denials.add(error.reason)
-                            raise
-                        error = self.request_guard.continuation_error()
-                        if error and error != "paused":
-                            await resp.aclose()
-                            self.policy_denials.add(error)
-                            raise PolicyBlockedError(error)
-                    if self.request_guard is not None and 300 <= resp.status_code < 400 and "location" in resp.headers:
-                        self.policy_denials.add("redirect_disabled")
+                    resp = await self._client.request(
+                        req.method, req.url,
+                        headers=headers,
+                        content=(req.body.encode() if req.body else None),
+                        **kw,
+                    )
                     # RATE-LIMIT backoff: a 429 is throttling, NOT a real result — comparing a 200 to a
                     # 429 is what produced the brokencrystals phantom boolean-diff SQLi/NoSQLi. Retry
                     # after a short (Retry-After-aware, capped) wait so the differential checks see the
@@ -666,9 +613,6 @@ class HttpClient:
                                     elapsed_ms=(_t.perf_counter() - t0) * 1000,
                                     first_status=first_status, chain_set_cookie=chain_set_cookie)
                 except (httpx.HTTPError, OSError) as e:
-                    if self.request_guard is not None:
-                        self.policy_denials.add("web_audit_transport_failed")
-                        raise PolicyBlockedError("web_audit_transport_failed") from None
                     return Response(status=0, url=req.url,
                                     elapsed_ms=(_t.perf_counter() - t0) * 1000,
                                     error=f"{type(e).__name__}: {e}")
@@ -731,10 +675,15 @@ class Crawler:
             except Exception as exc:
                 sm.coverage["errors"].append({"stage": "fetch", "error_type": type(exc).__name__})
                 continue
-            if resp.error or not resp.status or resp.status in {401, 403, 429} or resp.status >= 500:
+            if resp.error or not resp.status or resp.status in {401, 403, 429}:
                 sm.coverage["errors"].append({"stage": "fetch", "reason": "unusable_response", "status_code": resp.status})
                 continue
-            seen_reqkeys.add(req.key())
+            # A server error is not an active-audit target, but its body can still contain recovery
+            # links or a login form. Mine those links for discovery without adding the error page to
+            # sm.requests/sm.responses or synthesizing insertion points from it.
+            discovery_only = resp.status >= 500
+            if discovery_only:
+                sm.coverage["errors"].append({"stage": "fetch", "reason": "unusable_response", "status_code": resp.status})
             ctype = resp.headers.get("content-type", "")
             # JS/CSS/font/image responses are fetched ONLY to MINE them for endpoints — they carry no
             # useful insertion points, so they are NOT audit targets and must NOT consume the page
@@ -742,15 +691,17 @@ class Crawler:
             # for mining below; everything else is a real audit target.
             is_asset = bool(_ASSET_URL_RE.search(norm)) or any(
                 a in ctype for a in ("javascript", "ecmascript", "text/css", "font/", "image/"))
-            sm.responses[req.key()] = resp
-            if not is_asset:
-                sm.requests.append(req)
-                audited += 1
+            if not discovery_only:
+                seen_reqkeys.add(req.key())
+                sm.responses[req.key()] = resp
+                if not is_asset:
+                    sm.requests.append(req)
+                    audited += 1
             # JSON API endpoint: if the response is a JSON OBJECT, synthesize a JSON-BODY request so
             # the auditor exercises its JSON insertion points. Previously the HTML crawler never built
             # a json request, so the enumerate/apply json-body code was dead (Gemini's finding). Only
             # scalar top-level fields become insertion points.
-            if resp.status and "json" in ctype and resp.text:
+            if not discovery_only and resp.status and "json" in ctype and resp.text:
                 try:
                     obj = json.loads(resp.text)
                     if isinstance(obj, dict):
@@ -781,10 +732,13 @@ class Crawler:
                 api_links = harvest_endpoints(norm, resp.text or "")
                 api_set = set(api_links)
                 links += api_links
-                for fr in forms:
-                    if fr.key() not in seen_reqkeys:
-                        seen_reqkeys.add(fr.key())
-                        sm.requests.append(fr)
+                if discovery_only:
+                    links.extend(fr.url for fr in forms)
+                else:
+                    for fr in forms:
+                        if fr.key() not in seen_reqkeys:
+                            seen_reqkeys.add(fr.key())
+                            sm.requests.append(fr)
                 seed_scheme = _url.urlparse(seed).scheme or "http"
                 prio_add, norm_add = [], []
                 for link in links:
@@ -4174,7 +4128,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                         headers: Optional[dict] = None, client: "HttpClient" = None,
                         login: Optional[dict] = None,
                         extra_requests: Optional[list] = None, crawl: bool = True,
-                        request_guard=None, timeout: float = 12.0) -> dict:
+                        timeout: float = 12.0) -> dict:
     """Crawl → passive audit → active audit a target and return structured findings.
     Pass `client` to inject a (mock) HttpClient for testing; otherwise a real one is created.
     Pass `login` = {url, username, password[, user_field, pass_field]} to authenticate first so the
@@ -4185,29 +4139,32 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
     Pass `crawl=False` to SKIP the HTML BFS crawl (fetch only the seed) and audit just the seed +
     `extra_requests` — used for the targeted follow-up pass over render-crawl-discovered endpoints so
     the whole site isn't re-crawled a second time."""
-    if request_guard is None and ssh_policy_active():
-        raise PolicyBlockedError("web_audit_transport_unadmitted")
-    if request_guard is not None and (client is not None or oob is not None):
-        raise PolicyBlockedError("web_audit_adapter_unreviewed")
     own_client = client is None
     if own_client:
         # Create TLS fingerprinted client for WAF evasion if configured
         tls_client = None
         if _TLS_CLIENT_AVAILABLE:
-            tls_client = await create_tls_client(
-                request_guard=request_guard,
-                timeout=timeout,
-            )
+            tls_client = await create_tls_client(timeout=timeout)
         client = HttpClient(
             proxy=proxy, 
-            default_headers=headers, 
-            request_guard=request_guard,
+            default_headers=headers,
             tls_client=tls_client,
         )
         await client.__aenter__()
     client = _AuditObservedClient(client)
     stages = []
     findings: list[WebFinding] = []
+    # Initialize the report state before the first await. Cooperative cancellation can
+    # happen at any stage; the common reporting path below must still be able to emit
+    # everything confirmed so far instead of the sync wrapper returning an empty scan.
+    sm = SiteMap(seed=seed)
+    points: list[InsertionPoint] = []
+    aa: Optional[ActiveAuditor] = None
+    passive_requests = 0
+    passive_analyzed = 0
+    passive_findings: list[WebFinding] = []
+    passive_errors = []
+    cancelled = False
     try:
         if login and login.get("url", login.get("login_url")):
             try:
@@ -4264,10 +4221,6 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         except Exception as _pme:
             stages.append({"stage": "param_mining", "status": "error", "error_type": type(_pme).__name__})
         pa = PassiveAuditor()
-        passive_requests = 0
-        passive_analyzed = 0
-        passive_findings: list[WebFinding] = []
-        passive_errors = []
         for req in sm.requests:
             resp = sm.responses.get(req.key())
             if resp is not None:
@@ -4323,6 +4276,12 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 if ip.kind in ("query", "body"):
                     param_targets.append((r.url, ip.name))
         param_targets = list(set(param_targets))[:50]
+        sqli_targets = []
+        for r in sm.requests:
+            for ip in enumerate_insertion_points(r):
+                if ip.kind in ("query", "body"):
+                    sqli_targets.append((r.url, ip.name, r.method))
+        sqli_targets = list(set(sqli_targets))[:50]
 
         # File upload targets
         upload_targets = []
@@ -4336,8 +4295,9 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         # OAST domain for blind vulnerabilities
         oast_domain = getattr(client, "oast_domain", None) or os.getenv("OAST_DOMAIN")
 
-        # Run advanced scanners (each wrapped in try/except to not break the whole scan)
-        advanced_scanners = [
+        # Targeted no-crawl passes must touch only the seed and explicit extra_requests.
+        # Advanced modules perform their own discovery and are therefore full-crawl-only.
+        advanced_scanners = [] if not crawl else [
             ("graphql", lambda: scan_graphql(client, seed)),
             ("http_smuggling", lambda: scan_http_smuggling(client, all_urls)),
             ("deserialization", lambda: scan_deserialization(client, param_targets)),
@@ -4355,7 +4315,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             ("advanced_ssrf", lambda: scan_advanced_ssrf(client, param_targets, oast_domain)),
             ("advanced_xxe", lambda: scan_advanced_xxe(client, param_targets, oast_domain)),
             ("advanced_ssti", lambda: scan_advanced_ssti(client, param_targets, oast_domain)),
-            ("advanced_sqli", lambda: scan_advanced_sqli(client, param_targets)),
+            ("advanced_sqli", lambda: scan_advanced_sqli(client, sqli_targets)),
             ("advanced_xss", lambda: scan_advanced_xss(client, param_targets, oast_domain)),
             ("api_security", lambda: scan_api_security(client, seed, all_urls)),
         ]
@@ -4384,10 +4344,14 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 stages.append({"stage": name, "status": "error", "error_type": type(_adv_e).__name__})
                 logger.debug(f"Advanced scanner {name} failed: {_adv_e}")
 
+    except asyncio.CancelledError:
+        # The sync wall-clock wrapper cancels the task on expiry. Do not re-raise:
+        # finish the common report path so confirmed findings and coverage survive.
+        cancelled = True
+        stages.append({"stage": "overall_timeout", "status": "error", "reason": "cancelled"})
     finally:
         if own_client:
             await client.__aexit__(None, None, None)
-    policy_denials = sorted(getattr(client, "policy_denials", set())) if request_guard is not None else []
     # dedup — collapse identical passive noise (missing headers repeat on every page)
     uniq: dict = {}
     for f in findings:
@@ -4411,13 +4375,13 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             discovered.append(u)
         if len(discovered) >= 200:
             break
-    active_points = aa.coverage
+    active_points = aa.coverage if aa is not None else []
     authentication = getattr(client, "auth_verification", {"verified": False, "status": "unverified", "reason": "not_requested", "role": "unverified"})
     for point in active_points:
         point["identity"] = authentication["role"] if authentication["verified"] else "unverified"
     incomplete = (sm.coverage["status"] == "incomplete" 
                       or any(s.get("status") == "error" for s in stages)
-                      or bool(client.failures) or bool(policy_denials)
+                      or bool(client.failures)
                   or any(point["status"] in {"error", "blocked", "not_attempted"} for point in active_points))
     coverage = {"status": "incomplete" if incomplete else "completed_configured_work",
                 "authentication": authentication,
@@ -4430,29 +4394,44 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                     "errors": passive_errors[:100],
                 },
                 "active": {"points": active_points}, "stages": stages,
-                "policy_denials": policy_denials,
                 "transport": {"failed_requests": client.failures, "errors": client.errors}}
-    return {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
-            "_identity_operations": [{"url": request.url, "method": request.method,
-                                      "request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
-                                      "headers": dict(request.headers or {}), "body": request.body,
-                                      "observed": request.key() in sm.responses} for request in sm.requests],
-            "incomplete": incomplete, "authentication": authentication, "discovered": discovered, "findings": [f.to_dict() for f in fl]}
+    result = {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
+              "_identity_operations": [{"url": request.url, "method": request.method,
+                                        "request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
+                                        "headers": dict(request.headers or {}), "body": request.body,
+                                        "observed": request.key() in sm.responses} for request in sm.requests],
+              "incomplete": incomplete, "authentication": authentication, "discovered": discovered,
+              "findings": [f.to_dict() for f in fl]}
+    if cancelled:
+        result["error"] = "web_audit cancelled before completion; partial results retained"
+    return result
 
 
-def run_web_audit_sync(seed: str, **kwargs) -> dict:
-    """Blocking wrapper — runs the async audit in a dedicated thread + event loop so it works
-    even when called from inside the engine's own running event loop (sync tool handler)."""
+def run_web_audit_sync(seed: str, overall_timeout: Optional[float] = None, **kwargs) -> dict:
+    """Blocking wrapper with a bounded wall clock and cooperative task cancellation.
+
+    The audit runs in a dedicated thread/event loop so it also works when the caller already owns an
+    event loop. A per-request timeout alone cannot bound the total crawl + detector + advanced-module
+    work. WEB_AUDIT_MAX_SECONDS defaults to 900; zero disables the overall bound for explicit offline
+    use. On expiry the task is cancelled so its ``finally`` block can close the HTTP client.
+    """
     import threading
     box: dict = {}
-    if ssh_policy_active() and kwargs.get("request_guard") is None:
-        raise PolicyBlockedError("web_audit_transport_unadmitted")
+
+    if overall_timeout is None:
+        overall_timeout = float(os.getenv("WEB_AUDIT_MAX_SECONDS", "900"))
+    overall_timeout = max(0.0, float(overall_timeout))
 
     def _runner():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            box["data"] = loop.run_until_complete(run_web_audit(seed, **kwargs))
+            task = loop.create_task(run_web_audit(seed, **kwargs))
+            box["loop"] = loop
+            box["task"] = task
+            box["data"] = loop.run_until_complete(task)
+        except asyncio.CancelledError:
+            box["cancelled"] = True
         except Exception as e:  # noqa: BLE001
             box["error"] = f"{type(e).__name__}: {e}"
         finally:
@@ -4460,7 +4439,34 @@ def run_web_audit_sync(seed: str, **kwargs) -> dict:
 
     t = threading.Thread(target=_runner, daemon=True)
     t.start()
-    t.join()
+    t.join(overall_timeout if overall_timeout > 0 else None)
+    timed_out = t.is_alive()
+    if timed_out:
+        loop, task = box.get("loop"), box.get("task")
+        if loop is not None and task is not None:
+            loop.call_soon_threadsafe(task.cancel)
+        # run_web_audit catches this cancellation and returns its partial report after
+        # closing the client. Give that cleanup path a short, bounded grace period.
+        t.join(5)
+
+    data = box.get("data")
+    if timed_out:
+        timeout_error = f"web_audit timed out after {overall_timeout:g}s"
+        if isinstance(data, dict):
+            data["incomplete"] = True
+            coverage = data.setdefault("coverage", {})
+            if isinstance(coverage, dict):
+                coverage["status"] = "incomplete"
+            data["error"] = timeout_error + "; partial results retained"
+            return data
+        return {"seed": seed, "pages": 0, "insertion_points": 0, "findings": [],
+                "incomplete": True, "coverage": {"status": "incomplete"},
+                "error": timeout_error}
     if "error" in box:
-        return {"seed": seed, "pages": 0, "insertion_points": 0, "findings": [], "error": box["error"]}
-    return box.get("data", {"seed": seed, "pages": 0, "insertion_points": 0, "findings": []})
+        return {"seed": seed, "pages": 0, "insertion_points": 0, "findings": [],
+                "incomplete": True, "coverage": {"status": "incomplete"}, "error": box["error"]}
+    return data if isinstance(data, dict) else {
+        "seed": seed, "pages": 0, "insertion_points": 0, "findings": [],
+        "incomplete": True, "coverage": {"status": "incomplete"},
+        "error": "web_audit worker ended without a result",
+    }

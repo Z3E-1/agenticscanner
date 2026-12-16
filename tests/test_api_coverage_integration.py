@@ -21,7 +21,6 @@ from agenticscanner.evaluation.api_spec_fixture import API_ORIGIN, SENSITIVE_EXA
 from agenticscanner.infra.api_session import (register_api_spec, record_api_audit, api_coverage_report,
                                              export_api_history, restore_api_history, parse_api_spec_json)
 from agenticscanner.infra.identity_session import identity_context
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.intel.memory import SessionManager
 from agenticscanner.scanners import web_audit
 
@@ -35,15 +34,14 @@ def method(file, cls_name, name):
     node = next(n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
     node.decorator_list = []
     namespace = {"json": json, "re": re, "os": os, "datetime": datetime, "time": time,
-        "urlparse": urlparse, "logger": logging.getLogger(__name__), "ssh_policy_active": lambda: False,
-        "make_transport_permit": lambda _: None, "PolicyBlockedError": PolicyBlockedError}
+        "urlparse": urlparse, "logger": logging.getLogger(__name__)}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "<native API integration>", "exec"), namespace)
     return namespace[name]
 
 
 def executor():
     return SimpleNamespace(_auth_cookies={}, _auth_headers={}, _auth_login={}, _last_authenticated=False,
-        execution_policy=None, _check_scope=lambda args: None, _validate_url=lambda url: url,
+        _check_scope=lambda args: None, _validate_url=lambda url: url,
         _sanitize_shell_arg=shlex.quote, _REAL_USER_AGENTS=["fixture"], _oob_server=None,
         _discovered_requests=[], _discovered_request_limit=lambda: 10, _scope_manager=None,
         _ingest_web_audit=lambda *args: None, _truncate=lambda text, limit: text[:limit])

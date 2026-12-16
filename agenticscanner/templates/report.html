@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
     <title>AgenticScanner Report - {{ target }}</title>
     <style>
         :root {
@@ -122,7 +123,19 @@
             background: var(--bg2); border: 1px solid var(--border);
             border-radius: 8px; padding: 20px; white-space: pre-wrap;
         }
-        .action-log { max-height: 400px; overflow-y: auto; }
+        .action-log { max-height: 400px; overflow: auto; }
+        .evidence-details, .asset-details { margin-top: 12px; }
+        .evidence-details summary, .asset-details summary { cursor: pointer; color: var(--accent2); font-weight: 600; }
+        .evidence-details pre { background: #111; color: #c0c8d0; padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflow: auto; }
+        .asset-list { max-height: 320px; overflow: auto; padding-left: 22px; overflow-wrap: anywhere; }
+        .status-fail { color: #ff8b98; font-weight: 700; }
+        .status-ok { color: #51cf7a; font-weight: 700; }
+        .table-wrap { width: 100%; overflow-x: auto; }
+        .notice { border: 1px solid var(--medium); border-left-width: 4px; border-radius: 6px; padding: 12px 16px; margin: 16px 0; background: rgba(210,153,34,0.08); }
+        .notice strong { color: #fff; }
+        .coverage-note, .truncation-note { color: var(--text2); font-size: 0.9em; }
+        th[scope="col"] { white-space: nowrap; }
+        td, .meta-value, .evidence-box { overflow-wrap: anywhere; }
         .compliance-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 15px; }
         .compliance-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 15px; }
         .compliance-card h3 { color: var(--accent); font-size: 1em; margin-bottom: 8px; }
@@ -136,10 +149,22 @@
             text-align: center; padding: 20px; color: var(--text2);
             border-top: 1px solid var(--border); margin-top: 40px;
         }
+        @media (max-width: 640px) {
+            .container { padding: 14px; }
+            header { padding: 20px 0; }
+            header h1 { font-size: 1.5em; }
+            .meta-grid { grid-template-columns: 1fr 1fr; }
+            th, td { padding: 8px; }
+            .finding-card { padding: 14px; }
+        }
         @media print {
             body { background: #fff; color: #000; }
-            .meta-card, .finding-card, .summary-box, .compliance-card { border: 1px solid #ccc; background: #f9f9f9; }
-            .severity-badge, .badge { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+            header { background: #fff; }
+            header h1, .section h2, .section h3, .finding-title, .meta-card .value, .finding-meta-item .meta-value, .notice strong { color: #000; }
+            .meta-card, .finding-card, .summary-box, .compliance-card, .finding-meta-item { border: 1px solid #ccc; background: #f9f9f9; color: #000; }
+            .finding-card { break-inside: avoid; }
+            .action-log { max-height: none; overflow: visible; }
+            .severity-badge, .badge, .chart-bar { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
         }
     </style>
 </head>
@@ -184,7 +209,23 @@
                 <div class="value" style="font-size:1em;">{{ "{:,}".format(token_stats.total_tokens) }}</div>
             </div>
             {% endif %}
+            {% if authentication %}
+            <div class="meta-card">
+                <div class="label">Authentication</div>
+                <div class="value" style="font-size:1em;">{% if authentication.verified %}Verified ({{ authentication.role }}){% else %}Not verified{% endif %}</div>
+            </div>
+            {% endif %}
         </div>
+
+        {% if interrupted %}
+        <div class="notice" role="status">
+            <strong>Scan interrupted or incomplete.</strong> Recorded findings are preserved, but unattempted and failed checks limit coverage. No absence-of-vulnerability claim can be made.
+        </div>
+        {% elif coverage_matrix is defined and coverage_matrix.status == 'incomplete' %}
+        <div class="notice" role="status">
+            <strong>Coverage incomplete.</strong> Some configured checks remain unattempted. Review the coverage matrix before drawing conclusions.
+        </div>
+        {% endif %}
 
         <!-- Risk Score -->
         {% set max_cvss = [] %}
@@ -235,7 +276,27 @@
                 INFO: {{ findings_count.info }}
             </div>
             {% endif %}
+            {% if findings_count.total == 0 %}
+            <p class="coverage-note">No findings recorded. This does not establish that the target is secure; review scan coverage and errors.</p>
+            {% endif %}
         </div>
+
+        {% if coverage_matrix is defined and coverage_matrix.classes %}
+        <div class="section">
+            <h2>Configured Vulnerability Coverage</h2>
+            <p class="coverage-note">Counts describe configured worklist cells. An attempted check without a confirmed finding is not proof that a vulnerability is absent.</p>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th scope="col">Class</th><th scope="col">Configured</th><th scope="col">Attempted</th><th scope="col">Completed</th><th scope="col">Pending</th><th scope="col">Errors</th><th scope="col">Blocked</th><th scope="col">Recorded confirmations</th></tr></thead>
+                    <tbody>
+                    {% for class_name, row in coverage_matrix.classes|dictsort %}
+                        <tr><td>{{ class_name }}</td><td>{{ row.configured }}</td><td>{{ row.attempted }}</td><td>{{ row.completed | default(0) }}</td><td>{{ row.pending }}</td><td>{{ row.errors }}</td><td>{{ row.blocked | default(0) }}</td><td>{{ row.confirmed }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
 
         {{ api_coverage_html | safe }}
 
@@ -263,9 +324,10 @@
         {% if knowledge_base.open_ports %}
         <div class="section">
             <h2>Open Ports & Services</h2>
+            <div class="table-wrap">
             <table>
                 <thead>
-                    <tr><th>Port</th><th>Service</th></tr>
+                    <tr><th scope="col">Port</th><th scope="col">Service</th></tr>
                 </thead>
                 <tbody>
                     {% for port in knowledge_base.open_ports %}
@@ -276,8 +338,47 @@
                     {% endfor %}
                 </tbody>
             </table>
+            </div>
         </div>
         {% endif %}
+
+        <!-- Discovered attack surface -->
+        <div class="section">
+            <h2>Assets &amp; Attack Surface</h2>
+            {% set discovered_hosts = knowledge_base.hosts_discovered | default([]) %}
+            {% set discovered_params = knowledge_base.parameters_found | default([]) %}
+            {% set discovered_forms = knowledge_base.forms_found | default([]) %}
+            <p class="coverage-note">{{ discovered_hosts|length }} hosts, {{ knowledge_base.urls_discovered|length }} URLs, {{ discovered_params|length }} parameter insertion points and {{ discovered_forms|length }} forms recorded. Inventory describes discovery, not completed vulnerability coverage.</p>
+            {% if discovered_hosts %}
+            <div class="asset-details" open>
+                <strong>Discovered hosts</strong>
+                <ul class="asset-list">
+                {% for host in discovered_hosts[:200] %}<li><code>{{ host }}</code></li>{% endfor %}
+                </ul>
+                {% if discovered_hosts|length > 200 %}<p class="truncation-note">Showing 200 of {{ discovered_hosts|length }} hosts; the JSON report retains the complete bounded inventory.</p>{% endif %}
+            </div>
+            {% endif %}
+            {% if discovered_params %}
+            <details class="asset-details">
+                <summary>Parameters and request insertion points ({{ discovered_params|length }})</summary>
+                <ul class="asset-list">
+                {% for parameter in discovered_params[:100] %}<li><code>{{ parameter }}</code></li>{% endfor %}
+                </ul>
+                {% if discovered_params|length > 100 %}<p class="truncation-note">Showing 100 of {{ discovered_params|length }} entries; see JSON for the complete bounded inventory.</p>{% endif %}
+            </details>
+            {% endif %}
+            {% if discovered_forms %}
+            <details class="asset-details">
+                <summary>Discovered forms ({{ discovered_forms|length }})</summary>
+                <ul class="asset-list">
+                {% for form in discovered_forms[:50] %}<li><code>{{ form }}</code></li>{% endfor %}
+                </ul>
+            </details>
+            {% endif %}
+            {% if not discovered_hosts and not discovered_params and not discovered_forms %}
+            <p>No structured assets were recorded. Review discovery errors and scan coverage.</p>
+            {% endif %}
+        </div>
 
         <!-- Detailed Findings -->
         <div class="section">
@@ -310,10 +411,20 @@
                 <div class="finding-body">
                     <p><strong>Category:</strong> {{ finding.category }}</p>
                     <p><strong>URL:</strong> {{ finding.url }}</p>
+                    {% if finding.param %}<p><strong>Parameter:</strong> <code>{{ finding.param }}</code></p>{% endif %}
+                    {% if finding.technique %}<p><strong>Technique:</strong> {{ finding.technique }}</p>{% endif %}
+                    <p><strong>Verification:</strong> {{ finding.finding_class | replace('-', ' ') }}{% if finding.confirmed %} — confirmed{% elif finding.verified %} — tool verified{% else %} — not independently confirmed{% endif %}</p>
+                    {% if finding.timestamp %}<p><strong>Observed:</strong> {{ finding.timestamp }}</p>{% endif %}
                     <p><strong>Description:</strong> {{ finding.description }}</p>
                     
                     <!-- Finding Metadata -->
                     <div class="finding-meta">
+                        {% if finding.confidence %}
+                        <div class="finding-meta-item">
+                            <div class="meta-label">Confidence</div>
+                            <div class="meta-value">{{ finding.confidence }}</div>
+                        </div>
+                        {% endif %}
                         {% if finding.tool_used %}
                         <div class="finding-meta-item">
                             <div class="meta-label">Tool Used</div>
@@ -361,12 +472,22 @@
                     {% if finding.evidence %}
                     <div class="evidence-box">{{ finding.evidence }}</div>
                     {% endif %}
+                    {% if finding.full_evidence %}
+                    <details class="evidence-details">
+                        <summary>Technical evidence and PoC</summary>
+                        <dl>
+                        {% for key, value in finding.full_evidence.items() %}
+                            {% if value %}<dt><strong>{{ key | replace('_', ' ') }}</strong></dt><dd><pre>{{ value }}</pre></dd>{% endif %}
+                        {% endfor %}
+                        </dl>
+                    </details>
+                    {% endif %}
                 </div>
             </div>
             {% endfor %}
             {% endfor %}
             {% if not findings %}
-            <p style="color: var(--text2);">No vulnerabilities found.</p>
+            <p style="color: var(--text2);">No findings recorded. Review configured coverage, pending checks and errors; this is not a clean-security determination.</p>
             {% endif %}
         </div>
 
@@ -425,7 +546,7 @@
             <h2>Discovered URLs ({{ knowledge_base.urls_discovered|length }})</h2>
             <div class="action-log">
                 <table>
-                    <thead><tr><th>#</th><th>URL</th></tr></thead>
+                    <thead><tr><th scope="col">#</th><th scope="col">URL</th></tr></thead>
                     <tbody>
                         {% for url in knowledge_base.urls_discovered[:50] %}
                         <tr><td>{{ loop.index }}</td><td style="word-break:break-all;">{{ url }}</td></tr>
@@ -433,6 +554,9 @@
                     </tbody>
                 </table>
             </div>
+            {% if knowledge_base.urls_discovered|length > 50 %}
+            <p class="truncation-note">Showing 50 of {{ knowledge_base.urls_discovered|length }} recorded URLs; the complete recorded inventory is available in the JSON report.</p>
+            {% endif %}
         </div>
         {% endif %}
 
@@ -440,19 +564,20 @@
         {% if action_log %}
         <div class="section">
             <h2>Action Log ({{ actions_taken }} OK / {{ actions_failed }} Failed)</h2>
-            <div class="action-log">
+            <p class="coverage-note">Showing the latest 50 successful and failed actions in execution order. Failed and blocked checks remain visible for coverage assessment.</p>
+            <div class="action-log table-wrap">
                 <table>
                     <thead>
-                        <tr><th>#</th><th>Tool</th><th>Status</th><th>Time</th><th>Summary</th></tr>
+                        <tr><th scope="col">#</th><th scope="col">Tool</th><th scope="col">Status</th><th scope="col">Time</th><th scope="col">Summary and arguments</th></tr>
                     </thead>
                     <tbody>
-                        {% for action in action_log %}
+                        {% for action in action_log[-50:] %}
                         <tr>
                             <td>{{ action.iteration }}</td>
                             <td>{{ action.tool }}</td>
-                            <td>{% if action.success %}✅{% else %}❌{% endif %}</td>
+                            <td>{% if action.success %}<span class="status-ok">OK</span>{% else %}<span class="status-fail">FAILED</span>{% endif %}</td>
                             <td>{{ "%.1f"|format(action.exec_time|default(0)) }}s</td>
-                            <td style="max-width:400px;overflow:hidden;text-overflow:ellipsis;">{{ action.summary[:100] }}</td>
+                            <td><details><summary>{{ action.summary[:100] }}</summary><code>{{ action.args }}</code></details></td>
                         </tr>
                         {% endfor %}
                     </tbody>

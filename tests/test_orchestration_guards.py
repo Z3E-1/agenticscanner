@@ -8,7 +8,9 @@ These cover the pure helpers that gate the ReAct loop:
 
 All offline — no HTTP/SSH. Heavy optional deps stubbed the same way the other test modules do.
 """
+import ast
 import sys, types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 _STUB = [
@@ -34,7 +36,7 @@ def _engine(iteration=5, urls=None):
     e = object.__new__(AgenticPentestEngine)
     e.target = "http://t"
     e.executor = types.SimpleNamespace(_auth_cookies={}, _auth_headers={}, _auth_login={},
-                                      _last_authenticated=False, execution_policy=None)
+                                      _last_authenticated=False)
     e.iteration = iteration
     e._scope = None
     e._readonly_hits = {}
@@ -338,6 +340,32 @@ def test_coverage_matrix_reports_pending_and_confirmed():
     assert report["status"] == "incomplete"
     assert report["classes"]["sqli"]["confirmed"] == 1
     assert report["classes"]["sqli"]["pending"] == 1
+    assert report["classes"]["sqli"]["clean"] is None
+
+
+def test_coverage_matrix_distinguishes_transport_errors_and_policy_blocks():
+    for output, field in (("connection timed out", "errors"), ("BLOCKED: execution policy", "blocked")):
+        e = _engine()
+        e.kb.parameters_found = ["http://t/item?id=1"]
+        e._note_tool_outcome("xss_test", False, output, {"url": "http://t/item?id=1", "param": "id"})
+        row = e._coverage_matrix_report()["classes"]["xss"]
+        assert row["attempted"] == 1 and row[field] == 1
+        assert row["completed"] == 0 and row["clean"] is None
+
+
+def test_run_loop_snapshots_progress_before_execution_and_marks_coverage_afterwards():
+    source = (Path(__file__).resolve().parents[1] / "agenticscanner/agents/_engine.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AgenticPentestEngine")
+    method = next(node for node in cls.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "run")
+    execute = next(node for node in ast.walk(method) if isinstance(node, ast.Call)
+                   and isinstance(node.func, ast.Attribute) and node.func.attr == "execute"
+                   and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "executor")
+    snapshot = next(node for node in ast.walk(method) if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "findings_before" for target in node.targets))
+    assert snapshot.lineno < execute.lineno
+    assert not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == "_mark_cov_attempted" for node in ast.walk(method))
 
 
 def test_planner_prioritizes_sqli_and_skips_attempted():

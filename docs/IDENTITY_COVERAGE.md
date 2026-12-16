@@ -103,5 +103,4 @@ Plan hedefin tek origin'i için kurulur. Ek scope hostları için ayrı origin/k
 planları, bütün araçların ortak muhasebesi, semantik role göre içerik doğrulaması,
 parametre/gövde varyantları ve HTML/SARIF kapsam görünümü hâlâ açıktır. Native
 access-control detector'ının içerik/yanıt heuristikleri bu matrise taşınmış
-değildir. SAFE-1 engelli profilleri açılmamış, gerçek hedef/SSH/AI bağlantısı
-yapılmamıştır.
+değildir. Gerçek hedef/SSH/AI bağlantısı bu kabul çalışmasında kullanılmamıştır.

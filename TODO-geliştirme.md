@@ -40,9 +40,9 @@ README, fonksiyon envanteri, geliştirme yol haritası ve bu TODO'daki yetenek d
 
 Motorun araç adı kapısı artık ayrı bir elle tutulan liste yerine ilan edilen katalogdan türetiliyor. Yalnızca executor içinde bulunan altı araç (sqli_test, nosqli_test, cmdi_test, stored_xss_test, access_control_test, crawl_and_extract_params) katalogda açıkça gösteriliyor; otomatik olarak AI'a açılmadı ve dışarıda bırakılmalarının kasıtlı olduğu iddia edilmiyor. [`tests/test_tool_catalog_unit.py`](tests/test_tool_catalog_unit.py) ağır uygulama bağımlılıklarını yüklemeden katalog/şema/handler bağlarını, login girdilerini ve sayım hatası regresyonunu denetliyor. Bunlar statik bağlantı ve yerel sözleşme kanıtıdır; her araç için runtime/lab sonucu ve sürüm desteği henüz kayıtlı değil. BASE-1 bu nedenle tamamlanmış değil.
 
-### SAFE-1 — İşletim modları ve merkezi izin politikası
+### SAFE-1 — KALDIRILDI: İşletim modları ve merkezi izin politikası
 
-**Durum: [x] — denetimli uygulama profilleri için kod kabulü tamamlandı. 96 yerel handler açıkça sınıflandırıldı: 43 incelenmiş HTTP/wrapper/yerel profil; izole/denetimli yürütücüsü olmayan 53 profil engelli. Son geniş doğrulama: 556 seçili çevrimdışı test geçti.**
+**Güncel durum (2026-12-16):** SAFE-1 ve execution-policy ürün yönü kullanıcının kararıyla kaldırıldı. CLI, dispatcher, SSH/HTTP, browser, generated PoC, resume ve capability üretimi doğrudan legacy modele döndürüldü. Aşağıdaki eski SAFE-1 kabul ve ilerleme kayıtları yalnız tarihsel referanstır; aktif ürün sözleşmesi değildir.
 
 **Kapanış kapsamı:** Politikalı `scan`/`resume` ve politika verilmiş motor/executor girişleri. CLI hedef taraması açık politika ister; korumasız uyumluluk `--legacy` ile açıkça seçilir. Python API'sindeki eski politikasız çağrılar koruma dışıdır. AI sağlayıcısı yapılandırılmış kontrol düzlemidir; hedef testlerinin kapsam/istek sayacına dahil değildir. Platform/lab ve yayıma hazır olma kabulü BASE-1/EVAL-1 altında ayrıca doğrulanacaktır.
 
@@ -55,7 +55,7 @@ Motorun araç adı kapısı artık ayrı bir elle tutulan liste yerine ilan edil
 | Denetlenebilir karar ve sonuç | Kalıcı argümansız `audit_events`, sonuçsuz/kesilmiş eylemin eksik kalması; [kabul testleri](tests/test_safe_acceptance_unit.py) |
 | Eksik yürütmenin başarılı gösterilmemesi | Yutulan taşıyıcı hatası eylemi eksik bırakır; raporda `execution_policy`, CLI'de çıkış kodu 2 |
 
-**Destek sınırı:** Politika açıkken izolesiz tarayıcı başlatılmaz; harici tarayıcı, proxy, eklenti ve üretilen PoC yolları uygun profil gelene kadar engellidir. RAG/CVE/bildirim/OOB/verifier ve eski arka plan başlangıç taramaları bu profilde kapalıdır. Koruma bir OS sandbox'ı veya uzak sürecin kesin öldürüldüğü garantisi değildir; önceden gönderilmiş isteği geri alamaz. İncelenmiş tek istekli curl yönlendirme/tekrar başlatamaz, kanal/HTTP iptali ve devam kontrolleri yeni hedef işlemlerini durdurur. Engelli özelliklerin etkinleştirilmesi [RUNNER-2](#runner-2--engelli-profilleri-izole-yürütücülerle-açma) işidir.
+**Güncel destek notu:** Policy'ye bağlı engeller kaldırıldı. Browser, dış araçlar, eklentiler, generated PoC, OOB, verifier ve RAG kendi teknik yapılandırmalarıyla legacy akışta çalışır. Normal scope, proof, timeout ve dependency sınırları korunur. Aşağıdaki eski koruma sınırları artık uygulanmaz.
 
 **Kapanış kanıtı:** 556 seçili çevrimdışı test birlikte geçti; AST tabanlı envanter/kanıt güncelliği, değişen kodun editör tanıları ve Git boşluk kontrolü temiz. Sahte HTTP/SSH/browser nesneleri, sahte operatörler, geçici dosyalar ve yerel test alt süreçleri kullanıldı. Gerçek hedef, SSH sunucusu, gerçek tarayıcı veya AI sağlayıcısına bağlantı yapılmadı. Ayrıntılı güncel sözleşme: [EXECUTION_POLICY.md](docs/EXECUTION_POLICY.md); araç bazında durum: [CAPABILITY_STATUS.md](docs/CAPABILITY_STATUS.md).
 

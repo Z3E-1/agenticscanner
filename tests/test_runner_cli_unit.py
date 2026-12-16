@@ -13,6 +13,12 @@ from agenticscanner.infra.runner_config import ssh_settings_from_environment
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_kali_defaults_are_disabled_and_do_not_include_a_password():
+    settings = ssh_settings_from_environment({})
+    assert settings["enabled"] is False
+    assert settings["password"] == ""
+
+
 def test_general_settings_override_legacy_even_when_empty():
     settings = ssh_settings_from_environment({
         "SCANNER_RUNNER_PROFILE": "blackarch", "KALI_SSH_HOST": "old.invalid",

@@ -5,7 +5,6 @@ import json
 import httpx
 import pytest
 
-from agenticscanner.infra.execution_boundary import policy_session
 from agenticscanner.tools import research_tool as module
 from agenticscanner.tools.research_tool import ResearchError, WebResearchTool
 
@@ -30,21 +29,6 @@ def mock_http(monkeypatch):
 
     monkeypatch.setattr(module.httpx, "AsyncClient", client)
     return state, requests, constructed
-
-
-@pytest.mark.parametrize("method,args", [
-    ("search_cve", ("CVE-2026-12345",)), ("search_exploitdb", ("query",)),
-    ("search_github_exploits", ("query",)), ("fetch_url", ("https://example.test",)),
-    ("search_cvetrends", ()), ("search_vulnerability", ("query",)),
-    ("get_security_headers", ("https://example.test",)),
-])
-def test_every_direct_api_denies_protected_ambient_before_client_creation(mock_http, method, args):
-    tool = WebResearchTool()
-    with policy_session(object()):
-        with pytest.raises(ResearchError) as error:
-            run(getattr(tool, method)(*args))
-    assert error.value.reason == "protected_execution_blocked"
-    assert mock_http[1:] == ([], [])
 
 
 @pytest.mark.parametrize("cve", ["CVE-2026-1", "CVE-2026-12345&apiKey=secret", "CVE-2026-12345 extra", "xCVE-2026-12345", None])

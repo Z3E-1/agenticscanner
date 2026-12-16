@@ -46,6 +46,27 @@ def register_api_spec(executor, spec, base_url):
     return models[key].report()
 
 
+def register_api_audit_coverage(executor, base_url, model):
+    """Publish an executed audit's live model to the normal report/session pipeline."""
+    if not isinstance(model, ApiCoverage) or not isinstance(base_url, str):
+        raise ValueError("Invalid executed API coverage")
+    # Validate before retaining caller-controlled state.
+    ApiCoverage.historical_report(model.export_state())
+    models = getattr(executor, "_api_coverage_models", None)
+    if models is None:
+        models = executor._api_coverage_models = {}
+    origins = getattr(executor, "_api_coverage_origins", None)
+    if origins is None:
+        origins = executor._api_coverage_origins = {}
+    base_id = identity_operation_id(base_url.rstrip("/"), "GET")
+    key = hashlib.sha256((base_id + "\0" + model.spec_sha256).encode()).hexdigest()
+    if len(models) >= 30 and key not in models:
+        raise ValueError("API specification limit reached")
+    models[key] = model
+    origins[key] = _origin(base_url)
+    return model.report()
+
+
 def _origin(url):
     parsed = urlsplit(url)
     host = (parsed.hostname or "").encode("idna").decode("ascii").lower()

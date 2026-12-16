@@ -1066,13 +1066,20 @@ class AdaptiveScanner:
             logger.info(f"[AdaptiveScanner] Learned FP: {finding_id}")
 
     async def _verify_findings(self, state: ScanState) -> list[dict]:
-        """Verify findings to reduce false positives."""
-        verified = []
+        """Suppress learned false positives without fabricating verification.
+
+        Reaching this phase is not evidence. A finding keeps its detector-assigned
+        state until a category-specific verifier actually confirms it.
+        """
+        candidates = []
         for finding in state.findings:
-            # Re-check with different technique
-            finding["verified"] = True  # Placeholder — actual verification via VerificationAgent
-            verified.append(finding)
-        return verified
+            fp_key = f"{finding.get('category', '')}:{finding.get('url', '')}"
+            finding_id = finding.get("id", "")
+            if (fp_key not in state.false_positives
+                    and finding_id not in state.false_positives
+                    and finding_id not in self._fp_patterns):
+                candidates.append(finding)
+        return candidates
 
     def _calculate_coverage(self, state: ScanState) -> dict:
         """Calculate scan coverage metrics."""

@@ -77,15 +77,12 @@ class TLSFingerprintedClient:
         proxy: str = "",
         default_headers: Optional[dict] = None,
         verify: bool = False,
-        request_guard=None,
     ):
         self.impersonate = impersonate
         self.concurrency = concurrency
         self.timeout = timeout
         self.proxy = proxy or None
         self.verify = verify
-        self.request_guard = request_guard
-        self.policy_denials: set[str] = set()
         
         # Default headers matching the impersonated browser
         self.default_headers = {"User-Agent": DEFAULT_UA, "Accept": "*/*"}
@@ -152,15 +149,7 @@ class TLSFingerprintedClient:
                 self._session.headers.pop(key, None)
     
     async def _wait_backoff(self, delay: float):
-        if self.request_guard is None:
-            await asyncio.sleep(delay)
-            return
-        try:
-            # Policy system removed - use simple sleep
-            await asyncio.sleep(delay)
-        except Exception as error:
-            self.policy_denials.add(str(error))
-            raise
+        await asyncio.sleep(delay)
     
     async def send(self, req: TLSRequest, follow_redirects: Optional[bool] = None) -> TLSResponse:
         """Send an HTTP request with browser TLS fingerprint."""
@@ -172,11 +161,7 @@ class TLSFingerprintedClient:
             headers.update(req.headers or {})
             
             # Handle redirects
-            allow_redirects = True
-            if self.request_guard is not None:
-                allow_redirects = False
-            if follow_redirects is not None:
-                allow_redirects = follow_redirects
+            allow_redirects = follow_redirects if follow_redirects is not None else True
             
             # Prepare request data
             data = req.body if req.body else None
@@ -190,8 +175,6 @@ class TLSFingerprintedClient:
                 
                 try:
                     start = time.monotonic()
-                    
-                    # Make the request
                     resp = await self._session.request(
                         method=req.method,
                         url=req.url,
@@ -202,7 +185,7 @@ class TLSFingerprintedClient:
                     )
                     
                     elapsed_ms = (time.monotonic() - start) * 1000
-                    
+
                     # Handle 429 rate limiting
                     if resp.status_code == 429:
                         attempts += 1
@@ -235,14 +218,6 @@ class TLSFingerprintedClient:
                 except Exception as e:
                     elapsed_ms = (time.monotonic() - start) * 1000
                     logger.debug(f"[TLS Client] Request failed: {e}")
-                    
-                    if self.request_guard is not None:
-                        try:
-                            from agenticscanner.infra.execution_boundary import await_policy_io
-                            await await_policy_io(self.request_guard, lambda: None)
-                        except Exception:
-                            pass
-                    
                     return TLSResponse(
                         status=0,
                         headers={},

@@ -113,7 +113,7 @@ def test_incomplete_scan_suppresses_false_resolution(tmp_path):
 
     delta = generate_delta({
         "target": "https://app.example.test",
-        "execution_policy": {"status": "incomplete"},
+        "web_audit_coverage": [{"coverage": {"status": "incomplete"}}],
         "findings": [],
     }, tmp_path)
 

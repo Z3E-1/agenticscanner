@@ -1,4 +1,4 @@
-"""Legacy research clients with explicit failures and protected-session denial."""
+"""Legacy research clients with explicit source and transport failures."""
 import asyncio
 import re
 from urllib.parse import urlsplit
@@ -6,13 +6,11 @@ from urllib.parse import urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from agenticscanner.infra.ssh_policy import ssh_policy_active
-
 
 class ResearchError(RuntimeError):
     """Source/reason-only failure; no URLs, queries or credentials in errors."""
     SOURCES = frozenset({"nvd", "exploitdb", "github", "cvetrends", "url", "headers", "research"})
-    REASONS = frozenset({"protected_execution_blocked", "invalid_input", "http_error",
+    REASONS = frozenset({"invalid_input", "http_error",
                          "transport_error", "invalid_response", "unexpected_error"})
 
     def __init__(self, source, reason, status_code=None):
@@ -26,11 +24,6 @@ class ResearchError(RuntimeError):
         if self.status_code is not None:
             result["status_code"] = self.status_code
         return result
-
-
-def _guard(source):
-    if ssh_policy_active():
-        raise ResearchError(source, "protected_execution_blocked")
 
 
 def _query(value, source):
@@ -54,7 +47,7 @@ def _url(value, source):
 
 
 class WebResearchTool:
-    """Research services have no reviewed protected control-plane policy yet."""
+    """Research services with explicit source-level error reporting."""
     name = "web_research"
     description = "Search the internet for security information, CVEs, exploits, and documentation"
 
@@ -62,7 +55,6 @@ class WebResearchTool:
         self.headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"}
 
     async def _get(self, source, url, *, params=None, follow_redirects=False, timeout=30):
-        _guard(source)
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=follow_redirects) as client:
                 response = await client.get(url, params=params, headers=self.headers)
@@ -87,7 +79,6 @@ class WebResearchTool:
             raise ResearchError(source, "invalid_response") from None
 
     async def search_cve(self, cve_id: str) -> dict:
-        _guard("nvd")
         if not isinstance(cve_id, str) or not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,19}", cve_id, re.IGNORECASE):
             raise ResearchError("nvd", "invalid_input")
         cve_id = cve_id.upper()
@@ -125,7 +116,6 @@ class WebResearchTool:
             raise ResearchError("nvd", "invalid_response") from None
 
     async def search_exploitdb(self, query: str) -> list[dict]:
-        _guard("exploitdb")
         query = _query(query, "exploitdb")
         response = await self._get("exploitdb", "https://exploit-db.com/search", params={"q": query}, follow_redirects=True)
         try:
@@ -151,7 +141,6 @@ class WebResearchTool:
             raise ResearchError("exploitdb", "invalid_response") from None
 
     async def search_github_exploits(self, query: str) -> list[dict]:
-        _guard("github")
         query = _query(query, "github")
         response = await self._get("github", "https://api.github.com/search/repositories",
                                    params={"q": query + " exploit poc", "sort": "stars", "per_page": 10})
@@ -176,12 +165,10 @@ class WebResearchTool:
             raise ResearchError("github", "invalid_response") from None
 
     async def fetch_url(self, url: str) -> str:
-        _guard("url")
         response = await self._get("url", _url(url, "url"), follow_redirects=True)
         return response.text[:10000]
 
     async def search_cvetrends(self) -> list[dict]:
-        _guard("cvetrends")
         response = await self._get("cvetrends", "https://cvetrends.com/api/cves/24hrs")
         data = self._json(response, "cvetrends").get("data")
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
@@ -189,7 +176,6 @@ class WebResearchTool:
         return data[:10]
 
     async def search_vulnerability(self, query: str) -> dict:
-        _guard("research")
         query = _query(query, "research")
         results = {"query": query, "cve_results": [], "exploitdb_results": [], "github_pocs": [], "source_status": {}}
         tasks = [("exploitdb", "exploitdb_results", self.search_exploitdb(query)),
@@ -213,7 +199,6 @@ class WebResearchTool:
         return results
 
     async def get_security_headers(self, url: str) -> dict:
-        _guard("headers")
         url = _url(url, "headers")
         response = await self._get("headers", url, follow_redirects=True, timeout=15)
         names = ("Strict-Transport-Security", "Content-Security-Policy", "X-Content-Type-Options",

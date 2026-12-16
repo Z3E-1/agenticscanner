@@ -65,6 +65,9 @@ class Finding:
     pci_dss: str = ""
     iso27001: str = ""
     nist: str = ""
+    param: str = ""
+    technique: str = ""
+    confidence: float = 0.0
 
     def __post_init__(self):
         """Auto-enrich from vuln_db if fields are empty."""
@@ -103,6 +106,7 @@ class Finding:
             "evidence": self.evidence[:500], "url": self.url,
             "tool_used": self.tool_used, "exploitable": self.exploitable,
             "verified": self.verified, "confirmed": self.confirmed,
+            "timestamp": self.timestamp,
             "cvss_score": self.cvss_score, "cvss_vector": self.cvss_vector,
             "cwe_id": self.cwe_id, "cwe_name": self.cwe_name,
             "owasp_category": self.owasp_category, "owasp_id": self.owasp_id,
@@ -114,6 +118,8 @@ class Finding:
             value = getattr(self, name, "")
             if value:
                 d[name] = value
+        if self.confidence:
+            d["confidence"] = self.confidence
         if self.full_evidence:
             d["full_evidence"] = self.full_evidence.to_dict()
         return d
@@ -126,6 +132,7 @@ class KnowledgeBase:
     technologies: list[str] = field(default_factory=list)
     open_ports: list[int] = field(default_factory=list)
     services: dict = field(default_factory=dict)
+    hosts_discovered: list[str] = field(default_factory=list)
     urls_discovered: list[str] = field(default_factory=list)
     parameters_found: list[str] = field(default_factory=list)
     forms_found: list[str] = field(default_factory=list)
@@ -134,6 +141,37 @@ class KnowledgeBase:
     failed_actions: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     _action_hashes: set = field(default_factory=set)
+
+    def __post_init__(self):
+        if self.target:
+            from urllib.parse import urlparse
+            parsed = urlparse(self.target if "://" in self.target else "//" + self.target)
+            if parsed.hostname:
+                self.add_host(parsed.hostname)
+
+    def add_host(self, host: str) -> bool:
+        """Add one validated hostname/IP to the bounded asset inventory."""
+        import ipaddress
+        import re
+        if not isinstance(host, str):
+            return False
+        value = host.strip().rstrip(".").lower()
+        if not value or len(value) > 253 or any(char in value for char in "/\\@?#"):
+            return False
+        try:
+            value = ipaddress.ip_address(value).compressed
+        except ValueError:
+            try:
+                value = value.encode("idna").decode("ascii")
+            except (UnicodeError, ValueError):
+                return False
+            if not re.fullmatch(r"(?:[a-z0-9_](?:[a-z0-9_-]{0,62})?\.)*[a-z0-9_](?:[a-z0-9_-]{0,62})?", value):
+                return False
+        if value not in self.hosts_discovered:
+            self.hosts_discovered.append(value)
+            self._enforce_limits()
+            return True
+        return False
 
     def _action_key(self, tool: str, args: dict) -> str:
         # Normalize to prevent testing same parameter with different values
@@ -162,6 +200,7 @@ class KnowledgeBase:
 
     # --- Memory bounds to prevent unbounded growth ---
     _MAX_ACTIONS = 500
+    _MAX_HOSTS = 1000
     _MAX_URLS = 2000
     _MAX_PARAMS = 500
     _MAX_NOTES = 200
@@ -171,6 +210,8 @@ class KnowledgeBase:
         """Trim lists to prevent unbounded memory growth during long scans."""
         if len(self.actions_taken) > self._MAX_ACTIONS:
             self.actions_taken = self.actions_taken[-self._MAX_ACTIONS:]
+        if len(self.hosts_discovered) > self._MAX_HOSTS:
+            self.hosts_discovered = self.hosts_discovered[-self._MAX_HOSTS:]
         if len(self.urls_discovered) > self._MAX_URLS:
             self.urls_discovered = self.urls_discovered[-self._MAX_URLS:]
         if len(self.parameters_found) > self._MAX_PARAMS:
@@ -187,6 +228,8 @@ class KnowledgeBase:
             f"TECH: {', '.join(self.technologies[:8]) if self.technologies else 'Unknown'}",
             f"PORTS: {', '.join(map(str, self.open_ports[:10])) if self.open_ports else 'N/A'}",
         ]
+        if self.hosts_discovered:
+            lines.append(f"HOSTS ({len(self.hosts_discovered)}): {', '.join(self.hosts_discovered[:12])}")
         if self.urls_discovered:
             param_urls = [u for u in self.urls_discovered if '?' in u]
             # Also show interesting dynamic pages WITHOUT params (PHP, ASP, JSP files)
@@ -228,15 +271,17 @@ class KnowledgeBase:
 
     def actions_history(self, last_n: int = 15) -> str:
         """Compact history with sliding window."""
-        recent = self.actions_taken[-last_n:]
+        combined = list(self.actions_taken) + list(self.failed_actions)
+        combined.sort(key=lambda action: action.get("iteration", 0))
+        recent = combined[-last_n:]
         if not recent:
             return "No actions yet."
         lines = []
         for a in recent:
             status = "OK" if a.get("success") else "FAIL"
             lines.append(f"  {a.get('iteration', '?')}. [{status}] {a['tool']} -> {a.get('summary', '')[:80]}")
-        if len(self.actions_taken) > last_n:
-            lines.insert(0, f"  ... ({len(self.actions_taken) - last_n} earlier actions omitted)")
+        if len(combined) > last_n:
+            lines.insert(0, f"  ... ({len(combined) - last_n} earlier actions omitted)")
         return "\n".join(lines)
 
     def failed_history(self) -> str:

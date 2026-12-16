@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from typing import Any, Optional
 
@@ -53,10 +54,17 @@ class BountyReportGenerator:
         enriched = []
         for f in findings:
             ef: dict[str, Any] = dict(f) if isinstance(f, dict) else f.to_dict() if hasattr(f, "to_dict") else {"title": str(f)}
-            cat = ef.get("category", "info").lower()
-            ef["cvss_score"] = _get_cvss_score(cat)
-            ef["cwe"] = _get_cwe(cat)
-            ef["remediation"] = _get_remediation(cat)
+            cat = str(ef.get("category", "info")).lower()
+            # Preserve finding-specific evidence and scoring; category defaults fill gaps only.
+            if ef.get("cvss_score") in (None, "", 0):
+                ef["cvss_score"] = ef.get("cvss") or _get_cvss_score(cat)
+            if not ef.get("cwe"):
+                native_cwe = ef.get("cwe_id", "")
+                if native_cwe and ef.get("cwe_name"):
+                    native_cwe = f"{native_cwe}: {ef['cwe_name']}"
+                ef["cwe"] = native_cwe or _get_cwe(cat)
+            if not ef.get("remediation"):
+                ef["remediation"] = _get_remediation(cat)
             enriched.append(ef)
 
         # Sort by severity (CVSS score descending)
@@ -102,11 +110,13 @@ class BountyReportGenerator:
         low = sum(1 for f in findings if f.get("severity") == "low")
         info = sum(1 for f in findings if f.get("severity") == "info")
 
+        verified = sum(1 for f in findings if f.get("verified") or f.get("confirmed"))
         return (
-            f"Security assessment of {target} identified {len(findings)} vulnerabilities: "
+            f"Security assessment of {target} recorded {len(findings)} findings: "
             f"{critical} Critical, {high} High, {medium} Medium, {low} Low, {info} Info. "
+            f"{verified} findings carry a verified/confirmed flag; review evidence and verification status before submission. "
             f"Scan duration: {duration:.0f}s. "
-            f"{'CRITICAL issues require immediate attention.' if critical else ''}"
+            f"{'CRITICAL findings require immediate attention.' if critical else ''}"
         )
 
     def _severity_breakdown(self, findings: list) -> dict:
@@ -168,74 +178,79 @@ class BountyReportGenerator:
         logger.info(f"[Report] Markdown saved: {path}")
 
     def _save_html(self, report: dict, ts: str):
-        """Save report as styled HTML."""
+        """Save a styled HTML report with every untrusted value escaped."""
         path = self.output_dir / f"bounty_report_{ts}.html"
-
+        e = lambda value: escape(str(value), quote=True)
         sev_colors = {
-            "critical": "#dc3545",
-            "high": "#fd7e14",
-            "medium": "#ffc107",
-            "low": "#17a2b8",
-            "info": "#6c757d",
+            "critical": "#dc3545", "high": "#fd7e14", "medium": "#ffc107",
+            "low": "#17a2b8", "info": "#6c757d",
         }
 
         findings_html = ""
         for i, f in enumerate(report["findings"], 1):
-            sev = f.get("severity", "info")
+            sev = str(f.get("severity", "info")).lower()
             color = sev_colors.get(sev, "#6c757d")
+            evidence_html = ""
+            if f.get("evidence"):
+                evidence_html = "<pre><strong>Evidence:</strong><br>" + e(str(f["evidence"])[:500]) + "</pre>"
+            verification = "Verified / confirmed" if f.get("verified") or f.get("confirmed") else "Unverified"
             findings_html += f"""
-            <div class="finding" style="border-left: 4px solid {color};">
-                <h3>{i}. <span style="color:{color}">[{sev.upper()}]</span> {f.get('title', 'Unknown')}</h3>
+            <article class="finding" style="border-left: 4px solid {color};">
+                <h3>{i}. <span style="color:{color}">[{e(sev.upper())}]</span> {e(f.get('title', 'Unknown'))}</h3>
                 <div class="meta">
-                    <span>CVSS: <strong>{f.get('cvss_score', 0)}</strong></span>
-                    <span>Category: <strong>{f.get('category', 'N/A')}</strong></span>
-                    <span>{f.get('cwe', '')}</span>
+                    <span>CVSS: <strong>{e(f.get('cvss_score', 0))}</strong></span>
+                    <span>Category: <strong>{e(f.get('category', 'N/A'))}</strong></span>
+                    <span>{e(f.get('cwe', ''))}</span>
+                    <span>Status: <strong>{verification}</strong></span>
                 </div>
-                <p><strong>URL:</strong> <code>{f.get('url', 'N/A')}</code></p>
-                <p><strong>Description:</strong> {f.get('description', 'N/A')}</p>
-                {"<pre><strong>Evidence:</strong><br>" + f['evidence'][:500] + "</pre>" if f.get('evidence') else ""}
-                <p><strong>Remediation:</strong> {f.get('remediation', 'N/A')}</p>
-            </div>"""
+                <p><strong>URL:</strong> <code>{e(f.get('url', 'N/A'))}</code></p>
+                <p><strong>Description:</strong> {e(f.get('description', 'N/A'))}</p>
+                {evidence_html}
+                <p><strong>Remediation:</strong> {e(f.get('remediation', 'N/A'))}</p>
+            </article>"""
 
         breakdown = report["severity_breakdown"]
         from agenticscanner.reporting.api_coverage import render_api_coverage_html
         api_html = (render_api_coverage_html({} if report.get("api_coverage_error") else report["api_coverage"])
                     if "api_coverage" in report or report.get("api_coverage_error") else "")
         html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>{report['title']}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>{e(report['title'])}</title>
 <style>
-body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 960px; margin: 0 auto; padding: 20px; background: #f8f9fa; }}
+body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 960px; margin: 0 auto; padding: 20px; background: #f8f9fa; color: #212529; }}
 h1 {{ color: #212529; border-bottom: 3px solid #dc3545; padding-bottom: 10px; }}
 h2 {{ color: #495057; margin-top: 30px; }}
-.finding {{ background: white; padding: 20px; margin: 15px 0; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }}
+.finding {{ background: white; padding: 20px; margin: 15px 0; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); overflow-wrap: anywhere; }}
 .finding h3 {{ margin-top: 0; }}
-.meta {{ display: flex; gap: 20px; color: #6c757d; font-size: 0.9em; margin: 8px 0; }}
-pre {{ background: #2d2d2d; color: #f8f8f2; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 0.85em; }}
-code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; }}
+.meta {{ display: flex; flex-wrap: wrap; gap: 10px 20px; color: #6c757d; font-size: 0.9em; margin: 8px 0; }}
+pre {{ background: #2d2d2d; color: #f8f8f2; padding: 12px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; }}
+code {{ background: #e9ecef; padding: 2px 6px; border-radius: 3px; overflow-wrap: anywhere; }}
 .summary {{ background: white; padding: 20px; border-radius: 8px; margin: 15px 0; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }}
-.badges {{ display: flex; gap: 10px; margin: 15px 0; }}
+.badges {{ display: flex; flex-wrap: wrap; gap: 10px; margin: 15px 0; }}
 .badge {{ padding: 8px 16px; border-radius: 20px; color: white; font-weight: bold; }}
+@media print {{ body {{ background: white; }} .finding {{ break-inside: avoid; box-shadow: none; border: 1px solid #dee2e6; }} }}
 </style></head><body>
-<h1>🔒 {report['title']}</h1>
-<p><em>{report['date']} | {report['scanner']}</em></p>
+<h1>{e(report['title'])}</h1>
+<p><em>{e(report['date'])} | {e(report['scanner'])}</em></p>
 
-<div class="summary">
+<section class="summary">
 <h2>Executive Summary</h2>
-<p>{report['executive_summary']}</p>
+<p>{e(report['executive_summary'])}</p>
 <div class="badges">
-    <span class="badge" style="background:#dc3545">Critical: {breakdown.get('critical', 0)}</span>
-    <span class="badge" style="background:#fd7e14">High: {breakdown.get('high', 0)}</span>
-    <span class="badge" style="background:#ffc107;color:#212529">Medium: {breakdown.get('medium', 0)}</span>
-    <span class="badge" style="background:#17a2b8">Low: {breakdown.get('low', 0)}</span>
-    <span class="badge" style="background:#6c757d">Info: {breakdown.get('info', 0)}</span>
-</div></div>
+    <span class="badge" style="background:#dc3545">Critical: {e(breakdown.get('critical', 0))}</span>
+    <span class="badge" style="background:#fd7e14">High: {e(breakdown.get('high', 0))}</span>
+    <span class="badge" style="background:#ffc107;color:#212529">Medium: {e(breakdown.get('medium', 0))}</span>
+    <span class="badge" style="background:#17a2b8">Low: {e(breakdown.get('low', 0))}</span>
+    <span class="badge" style="background:#6c757d">Info: {e(breakdown.get('info', 0))}</span>
+</div></section>
 
 {api_html}
-<h2>Findings ({report['total_findings']})</h2>
+<h2>Findings ({e(report['total_findings'])})</h2>
 {findings_html}
 
-<footer style="text-align:center;color:#adb5bd;margin-top:40px;padding-top:20px;border-top:1px solid #dee2e6">
-    Generated by AgenticScanner v7.2 | {report['date']}
+<footer style="text-align:center;color:#6c757d;margin-top:40px;padding-top:20px;border-top:1px solid #dee2e6">
+    Generated by AgenticScanner v7.2 | {e(report['date'])}
 </footer>
 </body></html>"""
 

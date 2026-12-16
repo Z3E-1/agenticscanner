@@ -17,8 +17,13 @@ import socket
 from dataclasses import dataclass
 from typing import Optional
 
-import dns.resolver
-import dns.exception
+try:
+    import dns.resolver
+    import dns.exception
+    _DNS_AVAILABLE = True
+except (ImportError, ModuleNotFoundError) as exc:
+    _DNS_AVAILABLE = False
+    _DNS_IMPORT_ERROR = type(exc).__name__
 
 logger = logging.getLogger(__name__)
 
@@ -529,6 +534,8 @@ class SubdomainTakeoverScanner:
 
 
 async def scan_subdomain_takeover(subdomains: list[str]) -> list[SubdomainTakeoverFinding]:
-    """Main entry point for subdomain takeover scanning."""
+    """Main entry point; isolate an optional DNS runtime failure to this stage."""
+    if not _DNS_AVAILABLE:
+        raise RuntimeError(f"subdomain_takeover_unavailable: dnspython import failed ({_DNS_IMPORT_ERROR})")
     scanner = SubdomainTakeoverScanner()
     return await scanner.scan_target(subdomains)

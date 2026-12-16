@@ -5,6 +5,7 @@ Features:
 - Connection pooling for parallel execution (P17)
 - Command queuing and retry logic
 """
+import hashlib
 import logging
 import time
 import threading
@@ -14,7 +15,6 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 import paramiko
-from agenticscanner.infra.ssh_policy import ssh_policy_active, ssh_policy_error, reject_unreviewed_ssh_operation
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,6 @@ class SSHConnection:
 
     @property
     def is_connected(self) -> bool:
-        if ssh_policy_error():
-            return False
         if not self._client:
             return False
         try:
@@ -57,11 +55,10 @@ class SSHConnection:
         return False
 
     def connect(self) -> bool:
-        if ssh_policy_error():
-            return False
         try:
             self._client = paramiko.SSHClient()
-            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            self._client.load_system_host_keys()
+            self._client.set_missing_host_key_policy(paramiko.RejectPolicy())
             connect_kwargs = {
                 "hostname": self.config.host,
                 "port": self.config.port,
@@ -77,7 +74,7 @@ class SSHConnection:
             self._client.connect(**connect_kwargs)
             return True
         except Exception as e:
-            logger.error("[SSH] Guarded connection failed" if ssh_policy_active() else f"[SSH] Connection failed: {e}")
+            logger.error(f"[SSH] Connection failed: {e}")
             return False
 
     def disconnect(self):
@@ -89,9 +86,6 @@ class SSHConnection:
             self._client = None
 
     def execute(self, command: str, timeout: int = 300, sudo: bool = False) -> tuple[str, str, int]:
-        error = ssh_policy_error(command, timeout=timeout, sudo=sudo, consume=True)
-        if error:
-            return "", f"BLOCKED by execution policy: {error}", -1
         if not self.is_connected:
             if not self.connect():
                 return ("", "SSH connection not available", -1)
@@ -100,20 +94,22 @@ class SSHConnection:
             command = f"echo '{self.config.password}' | sudo -S {command}"
 
         try:
-            error = ssh_policy_error()
-            if error:
-                return "", f"BLOCKED by execution policy: {error}", -1
-            stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
-            exit_code = stdout.channel.recv_exit_status()
-            out = stdout.read().decode("utf-8", errors="replace")
-            err = stderr.read().decode("utf-8", errors="replace")
+            with self._lock:
+                stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
+                channel = stdout.channel
+                if not channel.status_event.wait(timeout=timeout):
+                    channel.close()
+                    return "", f"SSH command timed out after {timeout}s", -124
+                exit_code = channel.recv_exit_status()
+                out = stdout.read().decode("utf-8", errors="replace")
+                err = stderr.read().decode("utf-8", errors="replace")
             if sudo and self.config.password in err:
                 err = err.replace(f"[sudo] password for {self.config.username}: ", "")
             return (out, err, exit_code)
         except Exception as e:
-            logger.error("[SSH] Guarded execution failed" if ssh_policy_active() else f"[SSH] Execution error: {e}")
+            logger.error(f"[SSH] Execution error: {e}")
             self.disconnect()
-            return ("", "Guarded SSH execution failed" if ssh_policy_active() else f"SSH execution error: {e}", -1)
+            return ("", f"SSH execution error: {e}", -1)
 
 
 class SSHPool:
@@ -128,7 +124,6 @@ class SSHPool:
         self._initialized = False
 
     def initialize(self):
-        reject_unreviewed_ssh_operation()
         if self._initialized:
             return
         for _ in range(self._pool_size):
@@ -142,7 +137,6 @@ class SSHPool:
     @contextmanager
     def get_connection(self, timeout: float = 30.0):
         """Borrow a connection from the pool."""
-        reject_unreviewed_ssh_operation()
         conn = None
         try:
             conn = self._available.get(timeout=timeout)
@@ -155,7 +149,6 @@ class SSHPool:
 
     def execute_parallel(self, commands: list[str], timeout: int = 300) -> list[tuple[str, str, int]]:
         """Execute multiple commands in parallel using pool."""
-        reject_unreviewed_ssh_operation()
         if not self._initialized:
             self.initialize()
 
@@ -223,7 +216,6 @@ class SSHExecutor:
 
     def configure(self, ssh_config: SSHConfig):
         """Update SSH configuration."""
-        reject_unreviewed_ssh_operation()
         self.config = ssh_config
         if self._connected:
             self.disconnect()
@@ -236,8 +228,6 @@ class SSHExecutor:
     @property
     def is_connected(self) -> bool:
         """Check if SSH connection is active."""
-        if ssh_policy_error():
-            return False
         if not self._client:
             return False
         try:
@@ -252,8 +242,6 @@ class SSHExecutor:
 
     def connect(self) -> bool:
         """Establish SSH connection to Kali VM."""
-        if ssh_policy_error():
-            return False
         # Fast-fail: a startup probe found the Kali VM unreachable this run, so every connect attempt
         # would just burn the full `timeout` (seconds x retries) and stall the scan. Once disabled,
         # all SSH tools return immediately and the engine proceeds on its local capabilities.
@@ -268,7 +256,8 @@ class SSHExecutor:
 
         try:
             self._client = paramiko.SSHClient()
-            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            self._client.load_system_host_keys()
+            self._client.set_missing_host_key_policy(paramiko.RejectPolicy())
 
             connect_kwargs = {
                 "hostname": self.config.host,
@@ -295,13 +284,11 @@ class SSHExecutor:
             logger.error(f"[SSH] Authentication failed for {self.config.username}@{self.config.host}")
             return False
         except paramiko.SSHException as e:
-            logger.error("[SSH] Guarded connection failed" if ssh_policy_active() else f"[SSH] SSH error: {e}")
+            logger.error(f"[SSH] SSH error: {e}")
             return False
         except Exception as e:
-            if ssh_policy_active():
-                logger.error("[SSH] Guarded connection failed")
-                return False
             logger.error(f"[SSH] Connection failed: {e}")
+            _msg = str(e).lower()
             # SELF-DISABLE: after a couple of connect TIMEOUTS the host is down/hung; stop trying so
             # every tool doesn't each burn the full connect timeout (which stalled whole scans for
             # minutes). A one-off blip won't trip it; a dead/suspended VM will. Reset on any success.
@@ -331,8 +318,6 @@ class SSHExecutor:
 
     def _start_keepalive(self):
         """Start background keepalive thread to prevent SSH timeouts."""
-        if ssh_policy_active():
-            return
         if self._keepalive_thread and self._keepalive_thread.is_alive():
             return
         self._keepalive_stop.clear()
@@ -354,7 +339,6 @@ class SSHExecutor:
 
     def get_pool(self, pool_size: int = 3) -> SSHPool:
         """Get or create the connection pool for parallel execution."""
-        reject_unreviewed_ssh_operation()
         with self._pool_lock:
             if self._pool is None:
                 self._pool = SSHPool(self.config, pool_size=pool_size)
@@ -363,7 +347,6 @@ class SSHExecutor:
 
     def execute_parallel(self, commands: list[str], timeout: int = 300) -> list[tuple[str, str, int]]:
         """Execute multiple commands in parallel using the connection pool."""
-        reject_unreviewed_ssh_operation()
         pool = self.get_pool()
         return pool.execute_parallel(commands, timeout=timeout)
 
@@ -379,23 +362,16 @@ class SSHExecutor:
         Returns:
             tuple: (stdout, stderr, exit_code)
         """
-        guarded = ssh_policy_active()
-        error = ssh_policy_error(command, timeout=timeout, sudo=sudo, consume=True)
-        if error:
-            return "", f"BLOCKED by execution policy: {error}", -1
         if not self.connect():
             return ("", "SSH connection not available", -1)
 
         if sudo and self.config.username != "root":
             command = f"echo '{self.config.password}' | sudo -S {command}"
 
-        display_command = "[policy-guarded command]" if guarded else command
+        display_command = "[remote command sha256=" + hashlib.sha256(command.encode("utf-8")).hexdigest()[:12] + "]"
         # Serialise command execution: Paramiko's SSHClient / Transport is not
         # thread-safe for concurrent exec_command calls on the same connection.
         with self._exec_lock:
-            error = ssh_policy_error(command, timeout=timeout, sudo=sudo)
-            if error:
-                return "", f"BLOCKED by execution policy: {error}", -1
             try:
                 logger.info(f"[SSH] Executing: {display_command[:200]}")
                 stdin, stdout, stderr = self._client.exec_command(
@@ -408,30 +384,8 @@ class SSHExecutor:
                 # freeze the whole engine indefinitely. Bound the wait explicitly and
                 # abort the command if it overruns the timeout.
                 channel = stdout.channel
-                if guarded:
-                    deadline = time.monotonic() + timeout
-                    finished = False
-                    while True:
-                        error = ssh_policy_error()
-                        if error and error != "paused":
-                            channel.close()
-                            return "", f"BLOCKED by execution policy: {error}", -125
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-                        if channel.status_event.wait(timeout=min(remaining, 0.2)):
-                            error = ssh_policy_error()
-                            if error and error != "paused":
-                                channel.close()
-                                return "", f"BLOCKED by execution policy: {error}", -125
-                            finished = True
-                            break
-                else:
-                    finished = channel.status_event.wait(timeout=timeout)
+                finished = channel.status_event.wait(timeout=timeout)
                 if not finished:
-                    if guarded:
-                        channel.close()
-                        return "", "Guarded SSH transport timed out", -124
                     # Timed out — but DRAIN whatever the command already produced instead of
                     # throwing it away. sqlmap/nuclei/nikto emit the useful part (injection
                     # table, findings) early; discarding it on timeout made a confirmed SQLi
@@ -466,31 +420,8 @@ class SSHExecutor:
                     return ("", (err + note).strip() or f"SSH command timed out after {timeout}s", -124)
 
                 exit_code = channel.recv_exit_status()
-                if guarded:
-                    # Never call BufferedFile.read(): it can wait for EOF after exit
-                    # status, outside the live cancellation loop. Drain ready bytes only.
-                    output, errors = bytearray(), bytearray()
-                    for ready, receive, buffer, limit in (
-                        (channel.recv_ready, channel.recv, output, 300000),
-                        (channel.recv_stderr_ready, channel.recv_stderr, errors, 100000),
-                    ):
-                        while ready():
-                            error = ssh_policy_error()
-                            if (error and error != "paused") or time.monotonic() >= deadline:
-                                channel.close()
-                                return "", "Guarded SSH output cancelled", -125
-                            chunk = receive(65536)
-                            if not chunk:
-                                break
-                            buffer.extend(chunk)
-                            if len(buffer) > limit:
-                                channel.close()
-                                return "", "Guarded SSH output limit exceeded", -126
-                    channel.close()
-                    out, err = output.decode("utf-8", errors="replace"), errors.decode("utf-8", errors="replace")
-                else:
-                    out = stdout.read().decode("utf-8", errors="replace")
-                    err = stderr.read().decode("utf-8", errors="replace")
+                out = stdout.read().decode("utf-8", errors="replace")
+                err = stderr.read().decode("utf-8", errors="replace")
 
                 # Remove sudo password echo from stderr
                 if sudo and self.config.password in err:
@@ -500,16 +431,15 @@ class SSHExecutor:
                 return (out, err, exit_code)
 
             except paramiko.SSHException as e:
-                logger.error("[SSH] Guarded execution failed" if guarded else f"[SSH] Execution error: {e}")
+                logger.error(f"[SSH] Execution error: {e}")
                 self._connected = False
-                return ("", "Guarded SSH execution failed" if guarded else f"SSH execution error: {e}", -1)
+                return ("", f"SSH execution error: {e}", -1)
             except Exception as e:
-                logger.error("[SSH] Guarded execution failed" if guarded else f"[SSH] Error: {e}")
-                return ("", "Guarded SSH execution failed" if guarded else str(e), -1)
+                logger.error(f"[SSH] Error: {e}")
+                return ("", str(e), -1)
 
     def check_tool(self, tool_name: str) -> bool:
         """Check if a tool is available on the remote Kali VM."""
-        reject_unreviewed_ssh_operation()
         if not self.connect():
             return False
         out, err, code = self.execute(f"which {tool_name}")
@@ -517,7 +447,6 @@ class SSHExecutor:
 
     def get_remote_tools(self) -> dict[str, bool]:
         """Check availability of all common pentesting tools on Kali."""
-        reject_unreviewed_ssh_operation()
         tools = [
             "nmap", "nikto", "gobuster", "feroxbuster", "whatweb",
             "sqlmap", "wpscan", "curl", "hydra", "john", "hashcat",
@@ -551,7 +480,6 @@ class SSHExecutor:
 
     def test_connection(self) -> dict:
         """Test SSH connection and return system info."""
-        reject_unreviewed_ssh_operation()
         if not self.connect():
             return {
                 "connected": False,
@@ -574,7 +502,6 @@ class SSHExecutor:
 
     def upload_file(self, local_path: str, remote_path: str) -> bool:
         """Upload a file to the Kali VM via SFTP."""
-        reject_unreviewed_ssh_operation()
         if not self.connect():
             return False
         try:
@@ -589,7 +516,6 @@ class SSHExecutor:
 
     def download_file(self, remote_path: str, local_path: str) -> bool:
         """Download a file from the Kali VM via SFTP."""
-        reject_unreviewed_ssh_operation()
         if not self.connect():
             return False
         try:

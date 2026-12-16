@@ -12,7 +12,6 @@ from agenticscanner.infra.api_coverage import ApiCoverage
 from agenticscanner.infra.api_runtime import emit_http, observe_api_events
 from agenticscanner.infra.api_session import (capture_api_runtime, register_api_spec,
     api_coverage_report, export_api_history, restore_api_history)
-from agenticscanner.infra.guarded_curl import PolicyBlockedError
 from agenticscanner.tools.api_security_tool import APISecurityTool
 from agenticscanner.tools.base import ToolResult
 
@@ -264,18 +263,6 @@ def test_full_scan_registers_contract_before_business_requests_and_keeps_private
     assert ok and current(ex)["summary"]["attempted"] == 3
     assert "PRIVATE-SCHEMA" not in message + json.dumps(export_api_history(ex))
     assert {row["source"] for row in current(ex)["observations"]} == {"api_full_scan"}
-
-
-def test_policy_denial_propagates_and_observer_is_restored(monkeypatch):
-    tool = APISecurityTool()
-    def denied(*args, **kwargs):
-        raise PolicyBlockedError("request_budget_exhausted")
-    monkeypatch.setattr(tool, "_run_command", denied)
-    ex = executor(tool)
-    with pytest.raises(PolicyBlockedError):
-        handler("_tool_api_bfla")(ex, {"url": BASE})
-    emit_http(BASE + "/api/profile", "GET", {}, None, 200, False)
-    assert current(ex)["observations"] == []
 
 
 def test_nested_event_consumers_restore_their_own_context():

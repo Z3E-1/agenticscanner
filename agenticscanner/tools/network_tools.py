@@ -135,9 +135,9 @@ class MetasploitTool(BaseTool):
     description = "Metasploit Framework for exploit execution and vulnerability validation"
     binary_name = "msfconsole"
 
-    def __init__(self, request_guard=None, rpc_host: str = "127.0.0.1", rpc_port: int = 55553, 
+    def __init__(self, rpc_host: str = "127.0.0.1", rpc_port: int = 55553,
                  rpc_user: str = "msf", rpc_pass: str = "", use_rpc: bool = False):
-        super().__init__(request_guard=request_guard)
+        super().__init__()
         self.rpc_host = rpc_host
         self.rpc_port = rpc_port
         self.rpc_user = rpc_user
@@ -373,8 +373,8 @@ class KerberoastTool(BaseTool):
     description = "Kerberoasting (SPN scanning + TGS extraction) and AS-REP roasting"
     binary_name = "python3"
 
-    def __init__(self, request_guard=None, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
-        super().__init__(request_guard=request_guard)
+    def __init__(self, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
+        super().__init__()
         self.impacket_path = impacket_path
 
     def get_spns(self, domain: str, username: str, password: str = "", hash_: str = "",
@@ -412,8 +412,8 @@ class DCSyncTool(BaseTool):
     description = "DCSync (lsadump::dcsync) and secretsdump.py for credential extraction"
     binary_name = "python3"
 
-    def __init__(self, request_guard=None, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
-        super().__init__(request_guard=request_guard)
+    def __init__(self, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
+        super().__init__()
         self.impacket_path = impacket_path
 
     def dcsync(self, domain: str, username: str, password: str = "", hash_: str = "",
@@ -533,8 +533,8 @@ class NTLMRelayTool(BaseTool):
     description = "LLMNR/NBT-NS poisoning (Responder) + NTLM relay (ntlmrelayx)"
     binary_name = "responder"
 
-    def __init__(self, request_guard=None, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
-        super().__init__(request_guard=request_guard)
+    def __init__(self, impacket_path: str = "/usr/share/doc/python3-impacket/examples"):
+        super().__init__()
         self.impacket_path = impacket_path
 
     def responder(self, interface: str = "eth0", analyze_mode: bool = False) -> ToolResult:

@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 CONTEXT_LIMITS = {
     "gemini": 1_000_000,  # Gemini 2.0 Flash
     "groq": 128_000,      # Llama 3.3 70B
-    "ollama":      4_096,      # matches the local Ollama provider default
+    "ollama": 32_768,      # Ollama default num_ctx
+    "lmstudio": 16_384,    # LM Studio default (most models support 8k-32k)
     "openrouter": 128_000,
     "huggingface": 32_768,
 }

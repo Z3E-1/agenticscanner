@@ -1,5 +1,4 @@
-"""Real preflight/render methods with fake urllib/browser transports, never sockets."""
-
+"""Browser preflight/render methods with fake urllib/browser transports, never sockets."""
 import ast
 import logging
 from pathlib import Path
@@ -9,13 +8,6 @@ import urllib.error
 import urllib.request
 
 import pytest
-
-from agenticscanner.infra.execution_boundary import (
-    admitted_operation, io_policy_error, make_transport_permit, policy_session,
-)
-from agenticscanner.infra.execution_policy import ExecutionPolicy
-from agenticscanner.infra.ssh_policy import ssh_policy_active
-
 
 URL = "https://app.example.test/start"
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,23 +19,14 @@ def methods(names, **extras):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ToolExecutor")
     nodes = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
     assert {n.name for n in nodes} == set(names)
-    namespace = dict(Optional=Optional, io_policy_error=io_policy_error,
-                     make_transport_permit=make_transport_permit,
-                     ssh_policy_active=ssh_policy_active,
-                     logger=logging.getLogger(__name__), **extras)
+    namespace = dict(Optional=Optional, logger=logging.getLogger(__name__), **extras)
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), str(path), "exec"), namespace)
     return {name: namespace[name] for name in names}
 
 
-def executor(**options):
-    config = dict(targets=("app.example.test",), allowed_tools=frozenset({"browser_crawl"}))
-    config.update(options)
-    return SimpleNamespace(execution_policy=ExecutionPolicy(**config), _engine_ref=None)
-
-
 @pytest.fixture
 def http(monkeypatch):
-    state = SimpleNamespace(calls=[], handlers=[], closed=0, status=200)
+    state = SimpleNamespace(calls=[], closed=0, status=200)
 
     class Response:
         def close(self):
@@ -55,70 +38,42 @@ def http(monkeypatch):
             raise urllib.error.HTTPError(request.full_url, state.status, "fixture", {}, Response())
         return Response()
 
-    def build(*handlers):
-        state.handlers.extend(handlers)
-        return SimpleNamespace(open=open_response)
-
-    monkeypatch.setattr(urllib.request, "build_opener", build)
     monkeypatch.setattr(urllib.request, "urlopen", open_response)
     return state
 
 
-@pytest.mark.parametrize("admitted,url", [(False, URL), (True, "https://outside.test/")])
-def test_local_probe_denies_before_io(http, admitted, url):
-    ex = executor()
-    probe = methods(["_local_can_reach"])["_local_can_reach"]
-    if admitted:
-        with admitted_operation(ex, "browser_crawl", {"url": URL}):
-            assert probe(ex, url) is False
-    else:
-        assert probe(ex, url) is False
-    assert http.calls == []
-
-
 @pytest.mark.parametrize("status", [200, 302, 403, 500])
-def test_local_probe_counts_one_head_disables_redirect_proxy_and_closes(http, status):
-    ex = executor(max_requests=1)
+def test_legacy_probe_uses_get_and_closes_response(http, status):
     http.status = status
     probe = methods(["_local_can_reach"])["_local_can_reach"]
-    with admitted_operation(ex, "browser_crawl", {"url": URL}):
-        assert probe(ex, URL)
-        assert probe(ex, URL) is False
+    assert probe(SimpleNamespace(), URL) is True
     assert len(http.calls) == 1 and http.closed == 1
     request, options = http.calls[0]
-    assert request.get_method() == "HEAD" and options == {"timeout": 6}
-    assert any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in http.handlers)
-    redirect = next(h for h in http.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
-    assert redirect.redirect_request(request, None, 302, "fixture", {}, "https://outside.test/") is None
-    assert ex.execution_policy.request_snapshot()[-1].reason == "request_budget_exhausted"
+    assert request.get_method() == "GET" and options == {"timeout": 6}
 
 
-def test_ambient_policy_cannot_fall_back_to_legacy_probe(http):
-    ex = executor()
+def test_legacy_probe_returns_false_without_http_response(http):
     probe = methods(["_local_can_reach"])["_local_can_reach"]
-    with policy_session(ex.execution_policy):
-        assert probe(SimpleNamespace(execution_policy=None), URL) is False
-    assert http.calls == []
+    http.status = 0
+    monkeypatch_error = urllib.error.URLError("offline")
+    def fail(*args, **kwargs):
+        raise monkeypatch_error
+    import urllib.request as request_module
+    request_module.urlopen = fail
+    assert probe(SimpleNamespace(), URL) is False
 
 
-def test_legacy_probe_closes_successful_response(http):
-    probe = methods(["_local_can_reach"])["_local_can_reach"]
-    assert probe(SimpleNamespace(execution_policy=None), URL)
-    assert http.closed == 1
-
-
-def test_guarded_preflight_checks_admission_without_probe_or_remote_fallback():
-    ex = executor()
-    ex._local_can_reach = lambda *_: pytest.fail("guarded preflight must not probe")
-    ex._curl = lambda *_, **__: pytest.fail("guarded preflight must not fall back")
+def test_preflight_uses_local_then_remote_reachability():
     preflight = methods(["_browser_preflight"])["_browser_preflight"]
-    assert "unadmitted_operation" in preflight(ex, URL)
-    with admitted_operation(ex, "browser_crawl", {"url": URL}):
-        assert preflight(ex, URL) is None
-        assert "out_of_scope" in preflight(ex, "https://outside.test/")
-        ex.execution_policy.stop()
-        assert "stopped" in preflight(ex, URL)
-    assert not ex.execution_policy.request_snapshot()
+    local = SimpleNamespace(_local_can_reach=lambda _: True,
+                            _curl=lambda *_, **__: pytest.fail("remote fallback not needed"))
+    assert preflight(local, URL) is None
+    remote = SimpleNamespace(_local_can_reach=lambda _: False,
+                             _curl=lambda *_, **__: ("HTTP/1.1 200 OK", "", 0))
+    assert "browser unavailable" in preflight(remote, URL)
+    unreachable = SimpleNamespace(_local_can_reach=lambda _: False,
+                                  _curl=lambda *_, **__: ("", "offline", 1))
+    assert "unreachable" in preflight(unreachable, URL)
 
 
 @pytest.mark.parametrize("name", ["_render_crawl_endpoints", "_ingest_render_crawl_forms"])
@@ -145,13 +100,12 @@ def test_render_crawls_close_scanner_on_success_and_failure(name, fails):
         async def close(self):
             self.closed = True
 
-    ex = executor()
-    ex._auth_cookies = {}
-    ex._auth_headers = {}
-    ex._engine_ref = SimpleNamespace(kb=SimpleNamespace(urls_discovered=[], parameters_found=[]))
-    ex._browser_preflight = lambda _: None
-    ex._render_crawl_to_extra = lambda *_args, **_kwargs: []
+    executor = SimpleNamespace(
+        _auth_cookies={}, _auth_headers={},
+        _engine_ref=SimpleNamespace(kb=SimpleNamespace(urls_discovered=[], parameters_found=[])),
+        _browser_preflight=lambda _: None,
+        _render_crawl_to_extra=lambda *_args, **_kwargs: [],
+    )
     invoke = methods([name], ModernWebScanner=Scanner)[name]
-    with admitted_operation(ex, "browser_crawl", {"url": URL}):
-        invoke(ex, URL)
+    invoke(executor, URL)
     assert len(instances) == 1 and instances[0].closed
