@@ -79,6 +79,7 @@ from agenticscanner.infra.scan_control import ScanControl, start_stdin_listener
 # Import shared models (extracted from this file for maintainability)
 from agenticscanner.agents.models import (
     Evidence, Finding, KnowledgeBase, ScanPhase, PHASE_BUDGETS, PHASE_TOOLS,
+    ACTIVE_FINDING_CATEGORIES, cvss_severity,
 )
 
 logger = logging.getLogger("agenticscanner.agents.agentic_pentest")

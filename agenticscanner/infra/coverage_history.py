@@ -224,7 +224,7 @@ def validate_web_coverage_history(value, *, historical=False):
             _point(point, past)
         _list(coverage["stages"], 100)
         for stage in coverage["stages"]:
-            _object(stage, {"stage", "status", "reason", "error_type", "error_count", "findings"}, {"stage", "status"})
+            _object(stage, {"stage", "status", "reason", "error_type", "error_count", "candidates", "findings"}, {"stage", "status"})
             _enum(stage["stage"], _STAGES)
             _enum(stage["status"], {"error", "blocked", "skipped", "completed", "completed_calls"})
             if "reason" in stage:
@@ -233,6 +233,8 @@ def validate_web_coverage_history(value, *, historical=False):
                 _identifier(stage["error_type"])
             if "error_count" in stage:
                 _integer(stage["error_count"])
+            if "candidates" in stage:
+                _integer(stage["candidates"])
             if "findings" in stage:
                 _integer(stage["findings"])
         if "passive" in coverage:

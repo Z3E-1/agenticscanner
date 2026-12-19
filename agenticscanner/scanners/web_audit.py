@@ -85,7 +85,9 @@ INJECTABLE_HEADERS = ("User-Agent", "Referer", "X-Forwarded-For", "X-Forwarded-H
 # state blobs; injecting just breaks them and wastes the budget).
 SKIP_FIELDS = {"__viewstate", "__viewstategenerator", "__eventvalidation", "__eventtarget",
                "__eventargument", "__viewstateencrypted", "__requestverificationtoken",
-               "__prm", "__async", "authenticity_token", "csrf_token", "csrfmiddlewaretoken"}
+               "__prm", "__async", "authenticity_token", "csrf_token", "csrfmiddlewaretoken",
+               "user_token", "xsrf_token", "_token"}
+_UPLOAD_FIELD = re.compile(r"file|upload|avatar|image|photo|document|attachment|import|media", re.I)
 
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -97,7 +99,7 @@ class Request:
     method: str = "GET"
     url: str = ""
     headers: dict = field(default_factory=dict)
-    body: Optional[str] = None            # raw body (form-encoded or JSON string)
+    body: Optional[str | bytes] = None     # raw text or binary/multipart body
     content_type: str = ""                # 'form' | 'json' | '' (GET)
 
     def key(self) -> str:
@@ -394,6 +396,9 @@ class _LinkFormParser(HTMLParser):
                          "inputs": {}}
         elif tag in ("input", "textarea", "select") and self._cur is not None:
             name = a.get("name")
+            input_type = (a.get("type") or "").lower()
+            if tag == "input" and input_type in {"submit", "button", "reset", "image"}:
+                return
             if name:
                 self._cur["inputs"][name] = a.get("value", "test")
 
@@ -586,7 +591,7 @@ class HttpClient:
                     resp = await self._client.request(
                         req.method, req.url,
                         headers=headers,
-                        content=(req.body.encode() if req.body else None),
+                        content=(req.body.encode() if isinstance(req.body, str) else req.body),
                         **kw,
                     )
                     # RATE-LIMIT backoff: a 429 is throttling, NOT a real result — comparing a 200 to a
@@ -670,6 +675,9 @@ class Crawler:
             seen_pages.add(norm)
             req = Request(method="GET", url=norm)
             fetched += 1
+            # Progress output every 5 pages
+            if fetched % 5 == 1 or fetched == 1:
+                print(f"[web_audit] crawl: fetched {fetched}/{max_fetches}, audited {audited}/{self.max_pages}, frontier {len(frontier)}")
             try:
                 resp = await self.client.send(req)
             except Exception as exc:
@@ -947,7 +955,6 @@ def _luhn_ok(num: str) -> bool:
 SECURITY_HEADERS = {
     "content-security-policy": "Missing Content-Security-Policy",
     "x-content-type-options": "Missing X-Content-Type-Options (MIME sniffing)",
-    "strict-transport-security": "Missing Strict-Transport-Security (HTTPS only)",
     "x-frame-options": "Missing X-Frame-Options / frame-ancestors (clickjacking)",
 }
 # lower-priority headers Burp flags when absent on an HTML document.
@@ -4081,6 +4088,8 @@ class _AuditObservedClient:
     def _failure(self, request, reason, error_type=None):
         self.failures += 1
         if len(self.errors) < 100:
+            # Keep diagnostics typed without persisting sensitive URLs, response
+            # bodies, credentials, or raw transport error messages.
             self.errors.append({"request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
                                 "reason": reason, "error_type": error_type})
 
@@ -4097,12 +4106,15 @@ class _AuditObservedClient:
             params = kwargs.pop("params", None)
             json_data = kwargs.pop("json", None)
             data = kwargs.pop("data", None)
+            files = kwargs.pop("files", None)
             if params:
                 query = params if isinstance(params, str) else _url.urlencode(params, doseq=True)
                 url += ("&" if _url.urlparse(url).query else "?") + query
             body = None
             content_type = ""
-            if json_data is not None:
+            if files is not None:
+                body, content_type = self._encode_multipart(files, data)
+            elif json_data is not None:
                 body = json.dumps(json_data)
                 content_type = "json"
             elif data is not None:
@@ -4110,16 +4122,61 @@ class _AuditObservedClient:
                 content_type = "form"
             request = Request(method=method, url=url, headers=dict(headers),
                               body=body, content_type=content_type)
+            if content_type and not any(k.lower() == "content-type" for k in request.headers):
+                request.headers["Content-Type"] = {
+                    "form": "application/x-www-form-urlencoded",
+                    "json": "application/json",
+                }.get(content_type, content_type)
         try:
             response = await self.inner.send(request, **kwargs)
         except Exception as exc:
             self._failure(request, "transport_exception", type(exc).__name__)
             raise
         if response.error or not response.status:
-            self._failure(request, "transport_error")
+            self._failure(request, "transport_error", "TransportError")
         elif response.status in {401, 403, 429}:
             self._failure(request, "http_blocked_" + str(response.status))
         return response
+
+    @staticmethod
+    def _encode_multipart(files: dict, data: dict = None) -> tuple[bytes, str]:
+        """Encode multipart form data without corrupting arbitrary binary content."""
+        import uuid
+        boundary = uuid.uuid4().hex
+        body = bytearray()
+
+        def _text(value) -> str:
+            return str(value).replace("\r", "").replace("\n", "").replace('"', "'")
+
+        def _append(value: str) -> None:
+            body.extend(value.encode("utf-8"))
+
+        if data:
+            for key, value in data.items():
+                _append(f'--{boundary}\r\nContent-Disposition: form-data; name="{_text(key)}"\r\n\r\n')
+                body.extend(str(value).encode("utf-8"))
+                _append("\r\n")
+
+        for field_name, file_info in files.items():
+            if isinstance(file_info, tuple):
+                if len(file_info) == 3:
+                    filename, content, file_content_type = file_info
+                elif len(file_info) == 2:
+                    filename, content = file_info
+                    file_content_type = "application/octet-stream"
+                else:
+                    filename, content, file_content_type = field_name, file_info[0], "application/octet-stream"
+            else:
+                filename, content, file_content_type = field_name, file_info, "application/octet-stream"
+            _append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{_text(field_name)}"; '
+                f'filename="{_text(filename)}"\r\nContent-Type: {_text(file_content_type)}\r\n\r\n'
+            )
+            body.extend(content if isinstance(content, bytes) else str(content).encode("utf-8"))
+            _append("\r\n")
+
+        _append(f"--{boundary}--\r\n")
+        return bytes(body), f"multipart/form-data; boundary={boundary}"
 
 
 # ── orchestrator (Layer 3) ──────────────────────────────────────────────────
@@ -4164,6 +4221,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
     passive_analyzed = 0
     passive_findings: list[WebFinding] = []
     passive_errors = []
+    advanced_stage_by_id = {}
     cancelled = False
     try:
         if login and login.get("url", login.get("login_url")):
@@ -4253,8 +4311,10 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                     light.setdefault((ip.kind, ip.name), ip)
         # heavy points FIRST so the budget is spent on real params, not 150 header duplicates.
         points = list(heavy.values()) + list(light.values())
+        print(f"[web_audit] active audit: {len(points)} insertion point(s) to test")
         aa = ActiveAuditor(client, oob=oob, time_checks=time_checks, max_points=max_points)
         findings += await aa.audit(points)
+        print(f"[web_audit] active audit complete: {len(findings)} finding(s) so far")
         # SECOND-ORDER / STORED XSS: inject a canary into stored-data sinks, then re-fetch pages and
         # flag any canary that comes back UNESCAPED on a LATER request/page (env-gated + budgeted).
         try:
@@ -4286,9 +4346,10 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         # File upload targets
         upload_targets = []
         for r in sm.requests:
-            if r.method == "POST" and r.content_type in ("form", "multipart/form-data"):
+            if r.method == "POST":
                 for ip in enumerate_insertion_points(r):
-                    if ip.kind == "body":
+                    if (ip.kind == "body" and
+                            (r.content_type.startswith("multipart/form-data") or _UPLOAD_FIELD.search(ip.name))):
                         upload_targets.append((r.url, ip.name))
         upload_targets = list(set(upload_targets))[:20]
 
@@ -4324,12 +4385,16 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             try:
                 import os as _os_adv
                 if _os_adv.getenv(f"WEB_AUDIT_{name.upper()}", "true").lower() in ("true", "1", "yes"):
+                    print(f"[web_audit] advanced: {name}...")
+                    failures_before = client.failures
                     advanced_findings = await scanner_func()
-                    # Convert to WebFinding format
+                    print(f"[web_audit] advanced: {name} done ({len(advanced_findings)} findings)")
+                    # Convert to WebFinding format and retain stage lineage so
+                    # candidate counts can be reconciled after global dedup.
                     for af in advanced_findings:
                         if hasattr(af, 'to_dict'):
                             d = af.to_dict()
-                            findings.append(WebFinding(
+                            finding = WebFinding(
                                 category=d.get("category", name),
                                 severity=d.get("severity", "medium"),
                                 url=d.get("url", seed),
@@ -4338,8 +4403,17 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                                 technique=d.get("technique", name),
                                 confidence=d.get("confidence", 0.7),
                                 verified=d.get("verified", False)
-                            ))
-                    stages.append({"stage": name, "status": "completed", "findings": len(advanced_findings)})
+                            )
+                            advanced_stage_by_id[id(finding)] = name
+                            findings.append(finding)
+                    transport_errors = client.failures - failures_before
+                    stage = {"stage": name,
+                             "status": "error" if transport_errors else "completed",
+                             "candidates": len(advanced_findings),
+                             "findings": len(advanced_findings)}
+                    if transport_errors:
+                        stage["error_count"] = transport_errors
+                    stages.append(stage)
             except Exception as _adv_e:
                 stages.append({"stage": name, "status": "error", "error_type": type(_adv_e).__name__})
                 logger.debug(f"Advanced scanner {name} failed: {_adv_e}")
@@ -4352,13 +4426,25 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
     finally:
         if own_client:
             await client.__aexit__(None, None, None)
-    # dedup — collapse identical passive noise (missing headers repeat on every page)
+    # Dedup passive observations per host, but retain identical techniques on
+    # distinct active endpoints instead of silently losing those results.
     uniq: dict = {}
     for f in findings:
-        k = (f.category, f.technique, f.param, f.evidence[:60])
+        parsed = _url.urlparse(f.url or "")
+        location = parsed.netloc.lower() if f.category in {"headers", "tech_fingerprint"} \
+            else (parsed.netloc + parsed.path).lower()
+        k = (f.category, f.technique, f.param, f.evidence[:60], location)
         if k not in uniq or f.confidence > uniq[k].confidence:
             uniq[k] = f
     fl = sorted(uniq.values(), key=lambda f: (-f.confidence, f.category))
+    emitted_by_stage = {}
+    for finding in fl:
+        stage_name = advanced_stage_by_id.get(id(finding))
+        if stage_name:
+            emitted_by_stage[stage_name] = emitted_by_stage.get(stage_name, 0) + 1
+    for stage in stages:
+        if "candidates" in stage:
+            stage["findings"] = emitted_by_stage.get(stage["stage"], 0)
     pages = len({_url.urlparse(r.url).path for r in sm.requests})
     # Surface EVERY crawled same-host URL (GET) — this includes the robots.txt/sitemap seed paths
     # (e.g. a CTF's Disallow stage dir) that carry no finding of their own. Without this the engine

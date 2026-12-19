@@ -54,6 +54,9 @@ class ScanSession:
     identity_coverage: Optional[dict] = None
     web_audit_coverage: list = field(default_factory=list)
     api_coverage_history: list = field(default_factory=list)
+    # Tool deduplication state (persisted across sessions)
+    tested_targets: list = field(default_factory=list)
+    tool_run_history: dict = field(default_factory=dict)
 
 
 class SessionManager:

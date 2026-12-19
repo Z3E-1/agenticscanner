@@ -1,4 +1,6 @@
 # AUTO-SPLIT from the former monolith agentic_pentest.py (behavior-identical).
+import threading
+
 from agenticscanner.agents._agp_common import *  # noqa: F401,F403  (shared preamble)
 from agenticscanner.agents._tool_executor import ToolExecutor  # noqa: F401
 from agenticscanner.agents._engine_exploitation import ExploitationMixin  # noqa: F401
@@ -64,6 +66,7 @@ class AgenticPentestEngine(ExploitationMixin):
         self.max_iterations = max_iterations
         self.ai = ai or ai_provider
         self.kb = KnowledgeBase(target=target)
+        self._finding_id_lock = threading.Lock()
         self.executor = ToolExecutor()
         self.iteration = 0
         self.start_time = None
@@ -122,6 +125,10 @@ class AgenticPentestEngine(ExploitationMixin):
         self._exploit_write_attempted: set = set()
         # A.5: false-positive signal — categories the verifier rejected, learned across scans
         self._fp_signals: list[str] = []
+        # Tool run history for RUN_ONCE tools (nikto, nmap, nuclei, gobuster, dirsearch, recon_async)
+        self._tool_run_history: dict = {}
+        # Tool deduplication targets (persisted across sessions)
+        self._tested_targets: set = set()
 
         # v6: Context compressor, exploit chain, bounty report
         self._compressor = ContextCompressor() if ContextCompressor else None
@@ -358,6 +365,8 @@ class AgenticPentestEngine(ExploitationMixin):
                         self, "_safe_validate_web_coverage", validate_web_coverage_history)(
                             getattr(loaded, "web_audit_coverage", []), historical=True)
                     restore_identity_history(self, getattr(loaded, "identity_coverage", None))
+                    self.executor._tested_targets = set(getattr(loaded, "tested_targets", []))
+                    self._tool_run_history = getattr(loaded, "tool_run_history", {})
                     self.iteration = loaded.iteration
                     self.kb.technologies = loaded.technologies
                     self.kb.open_ports = loaded.open_ports
@@ -1685,16 +1694,30 @@ class AgenticPentestEngine(ExploitationMixin):
         # Render an OBSERVATION HISTORY: each prior action WITH a slice of what it returned, so the
         # model can compare a baseline response against an injected one across turns (the core operation
         # for confirming SQLi/XSS/LFI). Before, only tool+args were shown and every result was dropped.
+        # FIX: Include iteration number so model knows WHEN each action occurred (prevents "stuck at iter 1" illusion)
         done_list = []
         for a in (self.kb.actions_taken + self.kb.failed_actions)[-12:]:
             _s = (a.get('summary', '') or '').replace('\n', ' ').strip()[:300]
-            done_list.append(f"  - {a['tool']}({a.get('args', '')[:60]})" + (f"  => {_s}" if _s else ""))
+            iter_num = a.get('iteration', '?')
+            done_list.append(f"  - [iter {iter_num}] {a['tool']}({a.get('args', '')[:60]})" + (f"  => {_s}" if _s else ""))
         # Show recorded findings explicitly so AI doesn't re-add them (cap to the most
         # recent to keep the prompt lean on long scans).
         if self.kb.findings:
             done_list.append("\n  RECORDED FINDINGS (do NOT add_finding for these again):")
             for f in self.kb.findings[-15:]:
                 done_list.append(f"    * [{f.severity}] {f.category}: {f.title} @ {f.url}")
+        # Check if web_audit already executed on this target
+        web_audit_done = any("web_audit" in a.get("tool", "") for a in self.kb.actions_taken)
+        web_audit_warning = ""
+        if web_audit_done:
+            web_audit_warning = (
+                "\n=== CRITICAL: web_audit ALREADY EXECUTED THIS SESSION ===\n"
+                "  DO NOT call web_audit again on the same target.\n"
+                "  Use other tools (sqli_probe, xss_test, nikto_scan, etc.) for specific checks.\n"
+                "  If you MUST re-scan, use a DIFFERENT URL/path (e.g., /login.php, /config/).\n"
+                "==============================================================\n"
+            )
+
         do_not_repeat = "\n".join(done_list) if done_list else "  (none)"
 
         last_obs = ""
@@ -1731,6 +1754,7 @@ class AgenticPentestEngine(ExploitationMixin):
 
         tech_hints = self._tech_attack_hints()
 
+        # Build the MAIN BODY (subject to truncate_middle): tools, target, knowledge, last observation
         prompt = f"""{self._tools_for_phase()}
 {phase_hint}
 
@@ -1742,9 +1766,6 @@ ITER: {self.iteration}/{self.max_iterations}
 === KNOWLEDGE ===
 {self.kb.summary()}
 
-=== DONE (DO NOT REPEAT) ===
-{do_not_repeat}
-{self.kb.failed_history()}
 {last_obs}"""
 
         if rag_ctx:
@@ -1760,22 +1781,26 @@ ITER: {self.iteration}/{self.max_iterations}
         if cve_ctx:
             prompt += f"\n{cve_ctx}\n"
 
-        # PROTECT the answer scaffold (spoon-fed next action + the THOUGHT/ACTION/ACTION_INPUT
-        # template) from truncation. truncate_to_fit() cuts the END — which used to guillotine exactly
-        # this tail, leaving the model with no action template and producing malformed output. Build
-        # the tail SEPARATELY, fit the BODY with a middle-eliding truncation (keeps the rules-head AND
-        # the freshest observation at the body's end), then append the untouched tail.
-        tail = (self._suggest_next_action()
+        # Build the PROTECTED TAIL (never truncated): DONE list, failed history, warnings, action template
+        # FIX: Move critical "don't repeat" context to tail so it survives truncation
+        tail = ""
+        if web_audit_warning:
+            tail += web_audit_warning
+        tail += f"""=== DONE (DO NOT REPEAT) ===
+{do_not_repeat}
+{self.kb.failed_history()}
+"""
+        tail += (self._suggest_next_action()
                 + "\nDECIDE next action. MUST progress. Be CONCISE — max 3 lines for THOUGHT.\n"
                   "THOUGHT:\nACTION:\nACTION_INPUT:")
         if self._token_mgr:
             # Cap the budget to what the ACTUAL serving model can accept. self._token_mgr.available is
             # sized for a large cloud context, but a local LM Studio / Ollama model is often loaded with
             # an 8k window — a prompt that outgrew it made LM Studio return HTTP 400 "request exceeds
-            # context" every iteration and hung the scan (see the 50-failure stall). Default cap 6500
+            # context" every iteration and hung the scan (see the 50-failure stall). Default cap 8000
             # leaves headroom for the system prompt + response inside an 8k window; raise it with
             # PROMPT_TOKEN_BUDGET for models with a bigger loaded context.
-            budget = min(self._token_mgr.available, int(os.getenv("PROMPT_TOKEN_BUDGET", "6500")))
+            budget = min(self._token_mgr.available, int(os.getenv("PROMPT_TOKEN_BUDGET", "8000")))
             reserve = (self._token_mgr.count_tokens(AGENTIC_SYSTEM_PROMPT + "\n")
                        + self._token_mgr.count_tokens(tail))
             if self._token_mgr.count_tokens(prompt) + reserve > budget:
@@ -1975,6 +2000,24 @@ ITER: {self.iteration}/{self.max_iterations}
         except Exception as e:
             logger.debug(f"[Chain] error: {e}")
 
+    def _append_finding(self, finding: 'Finding') -> None:
+        """Append with a unique, gap-free ID even when autoruns finish concurrently."""
+        lock = getattr(self, "_finding_id_lock", None)
+        if lock is None:
+            lock = self._finding_id_lock = threading.Lock()
+        with lock:
+            used = {f.id for f in self.kb.findings}
+            number = 1
+            while f"F{number:03d}" in used:
+                number += 1
+            previous_id = finding.id
+            finding.id = f"F{number:03d}"
+            proven_ids = getattr(self, "_proven_finding_ids", set())
+            if previous_id != finding.id and previous_id in proven_ids:
+                proven_ids.remove(previous_id)
+                proven_ids.add(finding.id)
+            self.kb.findings.append(finding)
+
     def _verify_and_add_finding(self, finding: 'Finding', tool: str, args: dict, output: str,
                                 tool_confirmed: bool = False, tool_confirmed_strong: bool = False) -> bool:
         """
@@ -2005,7 +2048,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 _fparam = ""
         # (1) Never flag injection on an anti-CSRF/session-token parameter — the page's
         #     own errors get mis-attributed to it (the /setup.php?user_token FP).
-        if _cat in ("sqli", "xss", "nosqli") and _fparam and all(
+        if _cat in ("sqli", "xss", "nosqli", "xxe", "ssrf", "ssti", "lfi",
+                    "rce", "command_injection", "cmdi") and _fparam and all(
                 _param_is_anti_csrf(p) for p in _fparam.split(",") if p):
             logger.info(f"[FP-guard] dropped {_cat} on anti-CSRF/token param '{_fparam}'")
             return False
@@ -2090,14 +2134,14 @@ ITER: {self.iteration}/{self.max_iterations}
         # over-claim the gate guards against; it is a real, payload-backed confirmation.
         if tool_confirmed_strong:
             finding.verified = True
-            self.kb.findings.append(finding)
+            self._append_finding(finding)
             tag = "PROVEN" if finding.id in self._proven_finding_ids else "tool-confirmed"
             print(f"\n[AUTO-VERIFIED:{tag}] [{finding.severity.upper()}] {finding.title}")
             return True
         if not self._verifier:
             # No verifier available — keep the finding, honestly marked unverified.
             finding.verified = False
-            self.kb.findings.append(finding)
+            self._append_finding(finding)
             print(f"\n[AUTO] [{finding.severity.upper()}] {finding.title}")
             return True
 
@@ -2109,7 +2153,7 @@ ITER: {self.iteration}/{self.max_iterations}
         has_handler = getattr(self._verifier, f"_verify_{finding.category}", None) is not None
         if not has_handler:
             finding.verified = False
-            self.kb.findings.append(finding)
+            self._append_finding(finding)
             print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
                   f"(no independent verifier for '{finding.category}')")
             return True
@@ -2137,7 +2181,7 @@ ITER: {self.iteration}/{self.max_iterations}
                         and finding.category.lower() in PROOF_REQUIRED
                         and not proven and not tool_confirmed):
                     finding.verified = False
-                    self.kb.findings.append(finding)
+                    self._append_finding(finding)
                     print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
                           f"(heuristic matched but the exploit extracted NO data and the tool did "
                           f"not confirm it — not proven; kept as unverified)")
@@ -2146,7 +2190,7 @@ ITER: {self.iteration}/{self.max_iterations}
                     return True
                 if result.additional_evidence:
                     finding.evidence = (finding.evidence + "\n[VERIFIED] " + result.additional_evidence)[:500]
-                self.kb.findings.append(finding)
+                self._append_finding(finding)
                 tag = "PROVEN" if proven else ("tool-confirmed" if tool_confirmed else "verified")
                 print(f"\n[AUTO-VERIFIED:{tag}] [{finding.severity.upper()}] {finding.title} "
                       f"(confidence: {result.confidence:.0%})")
@@ -2155,7 +2199,7 @@ ITER: {self.iteration}/{self.max_iterations}
                 # Borderline confidence, or the tool itself already confirmed it:
                 # keep the finding but mark it honestly as unverified.
                 finding.verified = False
-                self.kb.findings.append(finding)
+                self._append_finding(finding)
                 note = " [tool-confirmed]" if (tool_confirmed and result.confidence < 0.5) else ""
                 print(f"\n[AUTO-UNVERIFIED] [{finding.severity.upper()}] {finding.title} "
                       f"(confidence: {result.confidence:.0%}, reason: {result.reason}{note})")
@@ -2170,7 +2214,7 @@ ITER: {self.iteration}/{self.max_iterations}
             logger.debug(f"[Verifier] Error: {e}")
             # On verifier error, keep the finding as unverified rather than losing it.
             finding.verified = False
-            self.kb.findings.append(finding)
+            self._append_finding(finding)
             print(f"\n[AUTO] [{finding.severity.upper()}] {finding.title}")
             return True
 
@@ -2194,17 +2238,28 @@ ITER: {self.iteration}/{self.max_iterations}
                     continue
                 wurl = wf.get("url", target_url)
                 wparam = wf.get("param", "")
+                wtechnique = wf.get("technique", "")
+                if cat == "tech_fingerprint" and wtechnique == "header_analysis":
+                    cat = "headers"
+                if (cat == "headers" and not str(wurl).lower().startswith("https://")
+                        and "strict-transport-security" in str(wf.get("evidence", "")).lower()):
+                    continue
                 if any(f.category == cat and (f.url or "").split("?")[0] == wurl.split("?")[0]
                        and getattr(f, "param", "") == wparam for f in self.kb.findings):
                     continue
+                wsev = wf.get("severity", "medium")
+                vuln_info = VULN_DB.get(cat)
+                if vuln_info and vuln_info.cvss_score:
+                    wsev = cvss_severity(vuln_info.cvss_score)
                 f = Finding(
                     id=f"F{len(self.kb.findings)+1:03d}",
-                    severity=wf.get("severity", "medium"), category=cat,
+                    severity=wsev, category=cat,
                     title=f"{cat.upper()} in '{wparam or '?'}' - {urlparse(wurl).path or '/'}",
-                    description=f"web_audit {wf.get('technique', '')} (deterministic)",
+                    description=f"web_audit {wtechnique} (deterministic)",
                     evidence=(wf.get("evidence") or "")[:1500],
                     url=wurl, tool_used="web_audit",
-                    timestamp=datetime.now().isoformat(), exploitable=bool(wf.get("verified")),
+                    timestamp=datetime.now().isoformat(),
+                    exploitable=bool(wf.get("verified")) and cat in ACTIVE_FINDING_CATEGORIES,
                 )
                 try:
                     setattr(f, "param", wparam)
@@ -3190,8 +3245,11 @@ ITER: {self.iteration}/{self.max_iterations}
         import base64 as _b64
         b64_pattern = re.compile(r'[A-Za-z0-9+/]{8,}={0,3}')
         for url in list(self.kb.urls_discovered):
-            # Extract filename from URL path
-            path = urlparse(url).path
+            # Extract filename from URL path - handle invalid IPv6 URLs
+            try:
+                path = urlparse(url).path
+            except ValueError:
+                continue
             parts = path.strip('/').split('/')
             for part in parts:
                 name = part.split('.')[0]  # strip extension
@@ -3222,7 +3280,10 @@ ITER: {self.iteration}/{self.max_iterations}
         b64_by_dir = _defaultdict(list)
         b64_chars = re.compile(r'^[A-Za-z0-9+/=]+$')
         for url in self.kb.urls_discovered:
-            path = urlparse(url).path
+            try:
+                path = urlparse(url).path
+            except ValueError:
+                continue
             parts = path.strip('/').split('/')
             if len(parts) >= 2:
                 parent_dir = '/'.join(parts[:-1])
@@ -3779,6 +3840,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 identity_coverage=export_identity_history(self),
                 web_audit_coverage=getattr(self, "_safe_validate_web_coverage", validate_web_coverage_history)(getattr(self.executor, "_web_audit_coverage", [])),
                 api_coverage_history=export_api_history(self.executor),
+                tested_targets=list(self.executor._tested_targets),
+                tool_run_history=self._tool_run_history,
             )
             self._session_mgr.save(session)
         except Exception as e:
@@ -4379,31 +4442,36 @@ ITER: {self.iteration}/{self.max_iterations}
         # instead of fumbling recon and fixating on ViewState. Disable with WEB_AUDIT_AUTORUN=false.
         # FAST_MODE: reduces timeouts, pages, disables browser/recon/api autorun for speed.
         _fast_mode = os.getenv("FAST_MODE", "false").lower() in ("true", "1", "yes")
-        _max_pages = 10 if _fast_mode else 25
-        _autorun_timeout = 90 if _fast_mode else int(os.getenv("WEB_AUDIT_AUTORUN_TIMEOUT", "180"))
+        _max_pages = 25 if _fast_mode else 50  # Increased from 10/25 for better coverage
+        _autorun_timeout = 180 if _fast_mode else int(os.getenv("WEB_AUDIT_AUTORUN_TIMEOUT", "360"))
 
         if os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
-            # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
-            # engine (a slow target, or a slow OOB collaborator during OAST correlation, could
-            # otherwise block indefinitely). On timeout we abandon it and proceed to the AI loop.
-            import threading as _threading
-            _box: dict = {}
+            # Skip autorun if web_audit already executed this session (e.g., resumed session)
+            if self.executor._already_tested("web_audit", self.target, ""):
+                print("[*] web_audit autorun SKIPPED — already executed this session")
+            else:
+                # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
+                # engine (a slow target, or a slow OOB collaborator during OAST correlation, could
+                # otherwise block indefinitely). On timeout we abandon it and proceed to the AI loop.
+                import threading as _threading
+                _box: dict = {}
 
-            def _autorun_worker():
-                try:
-                    # time_checks=False here: the 5s-sleep blind time-based SQLi probes are the single
-                    # biggest cost and made the autorun blow its budget on high-latency external targets
-                    # (finding little/nothing). error/quote-diff/boolean SQLi + XSS/LFI/SSTI/cmdi still
-                    # run, so the deterministic pre-scan stays useful AND finishes; the AI loop can still
-                    # request a targeted time-based check later.
-                    _box["res"] = self.executor._tool_web_audit({
-                        "url": self.target, "max_pages": _max_pages, "time_checks": False,
-                        # Bound the INNER async audit too. The outer join is only a guard;
-                        # cancellation and partial-report preservation happen in the sync wrapper.
-                        "overall_timeout": _autorun_timeout,
-                    })
-                except Exception as _e:
-                    _box["err"] = _e
+                def _autorun_worker():
+                    try:
+                        # time_checks=True: enable time-based blind SQLi probes for complete coverage
+                        # (disabled by default in original to save budget, but critical for finding blind SQLi)
+                        _box["res"] = self.executor._tool_web_audit({
+                            "url": self.target, "max_pages": _max_pages, "time_checks": True,
+                            # Bound the INNER async audit too. The outer join is only a guard;
+                            # cancellation and partial-report preservation happen in the sync wrapper.
+                            # Reserve wall-clock time for cancellation, client cleanup,
+                            # partial-report generation and KB ingestion. Previously the
+                            # inner and outer budgets were equal, so the outer join often
+                            # abandoned a worker that was still producing valid results.
+                            "overall_timeout": max(1, _autorun_timeout - 15),
+                        })
+                    except Exception as _e:
+                        _box["err"] = _e
 
             print(f"\n[*] web_audit: auto-running deterministic scan (max_pages={_max_pages}, timeout={_autorun_timeout}s)...")
             _wt = _threading.Thread(target=_autorun_worker, daemon=True)
@@ -4527,7 +4595,7 @@ ITER: {self.iteration}/{self.max_iterations}
                os.getenv("POST_LOGIN_WEB_AUDIT", "true").lower() in ("true", "1", "yes"):
                 print("\n[*] Session captured — re-running web_audit over the AUTHENTICATED surface...")
                 _pok, _pout = self.executor._tool_web_audit(
-                    {"url": self.target, "max_pages": 15, "time_checks": False})  # Reduced from 25 pages
+                    {"url": self.target, "max_pages": 15, "time_checks": True})  # Enable time-based SQLi
                 self._extract_knowledge("web_audit", {"url": self.target}, _pout or "")
                 self._auto_detect_findings("web_audit", {"url": self.target}, _pout or "")
                 self._auto_exploit_confirmed_sqli()

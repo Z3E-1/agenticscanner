@@ -11,9 +11,33 @@ from typing import Optional
 from agenticscanner.intel.vuln_db import VULN_DB
 
 
+def cvss_severity(score: float) -> str:
+    """Return the CVSS v3.1 qualitative rating for a numeric base score."""
+    value = float(score or 0)
+    if value >= 9.0:
+        return "critical"
+    if value >= 7.0:
+        return "high"
+    if value >= 4.0:
+        return "medium"
+    if value > 0.0:
+        return "low"
+    return "none"
+
+
 # ═══════════════════════════════════════════════════════════════
 # DATA MODELS
 # ═══════════════════════════════════════════════════════════════
+
+ACTIVE_FINDING_CATEGORIES = {
+    "sqli", "sql_injection", "nosqli", "nosql_injection", "xss", "lfi",
+    "command_injection", "cmdi", "rce", "ssti", "ssrf", "xxe", "idor",
+    "open_redirect", "crlf", "csrf", "file_upload", "auth_bypass",
+    "jwt", "cors", "access_control", "http_methods", "cache_poison",
+    "host_header", "request_smuggling", "smuggling", "deserialization",
+    "mass_assignment", "graphql", "websocket",
+}
+
 
 @dataclass
 class Evidence:
@@ -86,17 +110,11 @@ class Finding:
                 self.nist = info.nist
 
     def to_dict(self) -> dict:
-        active_categories = {
-            "sqli", "sql_injection", "nosqli", "nosql_injection", "xss", "lfi",
-            "command_injection", "cmdi", "rce", "ssti", "ssrf", "xxe", "idor",
-            "open_redirect", "crlf", "csrf", "file_upload", "auth_bypass",
-            "jwt", "cors", "access_control", "http_methods", "cache_poison",
-            "host_header", "request_smuggling", "smuggling", "deserialization",
-            "mass_assignment", "graphql", "websocket",
-        }
-        if self.exploitable and (self.verified or self.confirmed):
+        # A tool's unverified confirmation claim is not a confirmed exploit. Keep
+        # such records active-unconfirmed until verification actually succeeds.
+        if self.exploitable and self.verified:
             finding_class = "confirmed-exploit"
-        elif self.category.lower() in active_categories:
+        elif self.category.lower() in ACTIVE_FINDING_CATEGORIES:
             finding_class = "active-unconfirmed"
         else:
             finding_class = "passive"
@@ -289,7 +307,8 @@ class KnowledgeBase:
             return ""
         lines = ["FAILED (DO NOT REPEAT):"]
         for a in self.failed_actions[-10:]:
-            lines.append(f"  X {a['tool']}({a.get('args', '')[:60]})")
+            iter_num = a.get('iteration', '?')
+            lines.append(f"  X [iter {iter_num}] {a['tool']}({a.get('args', '')[:60]})")
         return "\n".join(lines)
 
 

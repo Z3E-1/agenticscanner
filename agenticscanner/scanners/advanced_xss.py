@@ -141,7 +141,7 @@ class AdvancedXSSScanner:
 
             # PDF XSS
             "pdf": [
-                "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n4 0 obj\n<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000010 00000 n \n0000000060 00000 n \n0000000117 00000 n \n0000000178 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n236\n%%EOF",
+                "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n4 0 obj\n<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000010 00000 n \n0000000060 0000 n \n0000000117 00000 n \n0000000178 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n236\n%%EOF",
             ],
 
             # AngularJS sandbox escapes
@@ -357,45 +357,56 @@ class AdvancedXSSScanner:
         except Exception as e:
             return {"status": 0, "text": "", "headers": {}, "error": str(e)}
 
-    def _check_xss_reflection(self, response_text: str, payload: str) -> bool:
-        """Check if payload is reflected unescaped."""
-        # Check for unescaped reflection
+    async def _fetch_baseline(self, url: str, param: str) -> str:
+        """Fetch baseline response with a benign value."""
+        benign_value = "baseline_xss_test_" + str(random.randint(10000, 99999))
+        result = await self._send_payload(url, param, benign_value)
+        return result["text"] if result["status"] == 200 else ""
+
+    def _is_executable_context(self, response_headers: dict) -> bool:
+        """Check if response context is executable (HTML, SVG, etc.)."""
+        content_type = response_headers.get("content-type", "").lower()
+        executable_types = ["text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"]
+        return any(exec_type in content_type for exec_type in executable_types)
+
+    def _check_exact_payload_reflection(self, response_text: str, baseline_text: str, payload: str) -> bool:
+        """Check if payload is reflected exactly and unescaped, and NOT in baseline."""
+        if payload not in response_text:
+            return False
+        if payload in baseline_text:
+            return False
+
         dangerous_chars = ["<", ">", "\"", "'", "&"]
         for char in dangerous_chars:
-            if char in payload and char in response_text:
-                # Check if it's not encoded
+            if char in payload:
                 encoded = {"<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#x27;", "&": "&amp;"}
-                if encoded[char] not in response_text:
-                    return True
-        return False
+                if encoded[char] in response_text:
+                    payload_encoded = payload.replace(char, encoded[char])
+                    if payload_encoded in response_text and payload not in response_text:
+                        return False
 
-    def _check_script_execution(self, response_text: str, payload: str) -> bool:
-        """Check if script would execute."""
-        # Look for unescaped script tags
-        if "<script" in response_text.lower() and "</script>" in response_text.lower():
-            if "&lt;script" not in response_text.lower():
-                return True
-        # Look for event handlers
-        for handler in self.payloads["event_handlers"]:
-            if handler in response_text.lower() and f"&{handler}" not in response_text.lower():
-                return True
-        return False
+        return True
 
     async def scan_reflected_xss(self, url: str, param: str, context: str = "html") -> list[XSSFinding]:
-        """Scan for reflected XSS."""
+        """Scan for reflected XSS with baseline-aware exact reflection check."""
         findings = []
 
+        baseline_text = await self._fetch_baseline(url, param)
+
         payloads = self._get_context_payloads(context)
-        for payload in payloads[:20]:  # Limit
+        for payload in payloads[:20]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                if self._check_xss_reflection(result["text"], payload) or self._check_script_execution(result["text"], payload):
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
                     findings.append(XSSFinding(
                         category="xss",
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"Reflected XSS in {context} context: payload reflected unescaped",
+                        evidence=f"Reflected XSS in {context} context: exact unescaped payload reflection verified (absent baseline)",
                         technique="reflected_xss",
                         confidence=0.9,
                         verified=True,
@@ -407,57 +418,68 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_mxss(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for Mutation XSS (mXSS)."""
+        """Scan for Mutation XSS (mXSS) with baseline-aware check."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for payload in self.payloads["mxss"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                # Check if mutation occurred (payload structure changed but executable)
-                if "<svg" in result["text"] and "onload" in result["text"] and "alert" in result["text"]:
-                    if "&lt;svg" not in result["text"] and "&lt;p" not in result["text"]:
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
+                    if "<svg" in result["text"] and "onload" in result["text"] and "alert" in result["text"]:
+                        if "&lt;svg" not in result["text"] and "&lt;p" not in result["text"]:
+                            findings.append(XSSFinding(
+                                category="xss",
+                                severity="high",
+                                url=url,
+                                param=param,
+                                evidence=f"Mutation XSS (mXSS): payload mutated but executable (baseline-verified)",
+                                technique="mxss",
+                                confidence=0.85,
+                                verified=True,
+                                payload=payload,
+                                context="html"
+                            ))
+                            break
+
+        return findings
+
+    async def scan_svg_xss(self, url: str, param: str) -> list[XSSFinding]:
+        """Scan for SVG XSS with baseline-aware check."""
+        findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
+
+        for payload in self.payloads["svg"]:
+            result = await self._send_payload(url, param, payload, headers={"Content-Type": "image/svg+xml"})
+            if result["status"] == 200:
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
+                    if "onload" in result["text"] or "onbegin" in result["text"] or "<script" in result["text"].lower():
                         findings.append(XSSFinding(
                             category="xss",
                             severity="high",
                             url=url,
                             param=param,
-                            evidence=f"Mutation XSS (mXSS): payload mutated but executable",
-                            technique="mxss",
-                            confidence=0.85,
+                            evidence=f"SVG XSS: executable SVG payload reflected unescaped (baseline-verified)",
+                            technique="svg_xss",
+                            confidence=0.9,
                             verified=True,
                             payload=payload,
-                            context="html"
+                            context="svg"
                         ))
                         break
 
         return findings
 
-    async def scan_svg_xss(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for SVG XSS."""
-        findings = []
-
-        for payload in self.payloads["svg"]:
-            result = await self._send_payload(url, param, payload, headers={"Content-Type": "image/svg+xml"})
-            if result["status"] == 200:
-                if "onload" in result["text"] or "onbegin" in result["text"] or "script" in result["text"].lower():
-                    findings.append(XSSFinding(
-                        category="xss",
-                        severity="high",
-                        url=url,
-                        param=param,
-                        evidence=f"SVG XSS: executable SVG payload reflected",
-                        technique="svg_xss",
-                        confidence=0.9,
-                        verified=True,
-                        payload=payload,
-                        context="svg"
-                    ))
-                    break
-
-        return findings
-
     async def scan_pdf_xss(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for PDF XSS."""
+        """Scan for PDF XSS - unverified, requires client-side execution."""
         findings = []
 
         for payload in self.payloads["pdf"]:
@@ -469,10 +491,10 @@ class AdvancedXSSScanner:
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"PDF XSS: JavaScript action in PDF reflected",
+                        evidence=f"PDF XSS: JavaScript action in PDF reflected (requires client-side verification)",
                         technique="pdf_xss",
-                        confidence=0.8,
-                        verified=True,
+                        confidence=0.7,
+                        verified=False,
                         payload=payload[:200],
                         context="pdf"
                     ))
@@ -481,20 +503,25 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_angularjs(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for AngularJS sandbox escapes."""
+        """Scan for AngularJS sandbox escapes with baseline-aware exact reflection."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for version, payloads in self.payloads["angularjs"].items():
             for payload in payloads:
                 result = await self._send_payload(url, param, payload)
                 if result["status"] == 200:
-                    if "alert(1)" in result["text"] or "1" in result["text"]:
+                    if not self._is_executable_context(result["headers"]):
+                        continue
+
+                    if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
                         findings.append(XSSFinding(
                             category="xss",
                             severity="high",
                             url=url,
                             param=param,
-                            evidence=f"AngularJS {version} sandbox escape: {payload[:50]}",
+                            evidence=f"AngularJS {version} sandbox escape: payload reflected unescaped in executable context (baseline-verified)",
                             technique="angularjs_sandbox_escape",
                             confidence=0.85,
                             verified=True,
@@ -506,13 +533,18 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_csp_bypass(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for CSP bypasses."""
+        """Scan for CSP bypasses - informational, not verified exploit."""
         findings = []
 
         for payload in self.payloads["csp_bypass"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                csp = result["headers"].get("Content-Security-Policy", "")
+                # Case-insensitive header lookup
+                csp = ""
+                for k, v in result["headers"].items():
+                    if k.lower() == "content-security-policy":
+                        csp = v
+                        break
                 if csp and ("unsafe-inline" in csp or "unsafe-eval" in csp or "data:" in csp or "blob:" in csp):
                     findings.append(XSSFinding(
                         category="xss",
@@ -530,19 +562,24 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_trusted_types_bypass(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for Trusted Types bypass."""
+        """Scan for Trusted Types bypass with baseline-aware check."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for payload in self.payloads["trusted_types"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                if "trustedTypes" in result["text"] or "createPolicy" in result["text"]:
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
                     findings.append(XSSFinding(
                         category="xss",
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"Trusted Types bypass: {payload[:50]}",
+                        evidence=f"Trusted Types bypass: payload reflected unescaped in executable context (baseline-verified)",
                         technique="trusted_types_bypass",
                         confidence=0.8,
                         verified=True,
@@ -553,7 +590,7 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_dom_xss(self, url: str) -> list[XSSFinding]:
-        """Scan for DOM-based XSS via static analysis."""
+        """Scan for DOM-based XSS via static analysis - unverified, requires dynamic analysis."""
         findings = []
 
         try:
@@ -563,13 +600,10 @@ class AdvancedXSSScanner:
 
             html = resp.text
 
-            # Check for sources
             for source in self.payloads["dom_sources"]:
                 if source in html:
-                    # Check for nearby sinks
                     for sink in self.payloads["dom_sinks"]:
                         if sink in html:
-                            # Check proximity
                             source_idx = html.find(source)
                             sink_idx = html.find(sink)
                             if source_idx >= 0 and sink_idx >= 0 and abs(source_idx - sink_idx) < 500:
@@ -578,9 +612,9 @@ class AdvancedXSSScanner:
                                     severity="high",
                                     url=url,
                                     param="",
-                                    evidence=f"DOM XSS: source '{source}' near sink '{sink}'",
+                                    evidence=f"DOM XSS: source '{source}' near sink '{sink}' (static analysis, unverified)",
                                     technique="dom_xss",
-                                    confidence=0.7,
+                                    confidence=0.6,
                                     verified=False,
                                     payload="",
                                     context="dom"
@@ -593,28 +627,31 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_jsonp(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for JSONP XSS."""
+        """Scan for JSONP XSS with baseline-aware check."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for payload in self.payloads["jsonp"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
                 content_type = result["headers"].get("Content-Type", "")
                 if "javascript" in content_type or "json" in content_type:
-                    if "alert(1)" in result["text"] or "eval" in result["text"] or "Function" in result["text"]:
-                        findings.append(XSSFinding(
-                            category="xss",
-                            severity="high",
-                            url=url,
-                            param=param,
-                            evidence=f"JSONP XSS: callback parameter executes JavaScript",
-                            technique="jsonp_xss",
-                            confidence=0.9,
-                            verified=True,
-                            payload=payload,
-                            context="jsonp"
-                        ))
-                        break
+                    if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
+                        if "alert(1)" in result["text"] or "eval" in result["text"] or "Function" in result["text"]:
+                            findings.append(XSSFinding(
+                                category="xss",
+                                severity="high",
+                                url=url,
+                                param=param,
+                                evidence=f"JSONP XSS: callback parameter executes JavaScript (baseline-verified)",
+                                technique="jsonp_xss",
+                                confidence=0.9,
+                                verified=True,
+                                payload=payload,
+                                context="jsonp"
+                            ))
+                            break
 
         return findings
 
@@ -652,7 +689,7 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_blind_xss(self, url: str, param: str, oast_domain: str) -> list[XSSFinding]:
-        """Scan for blind XSS via OAST."""
+        """Scan for blind XSS via OAST - unverified, just payload sent."""
         findings = []
 
         if not oast_domain:
@@ -667,9 +704,9 @@ class AdvancedXSSScanner:
                     severity="medium",
                     url=url,
                     param=param,
-                    evidence=f"Blind XSS payload sent to OAST: {oast_domain}",
+                    evidence=f"Blind XSS payload sent to OAST: {oast_domain} (awaiting callback)",
                     technique="blind_xss",
-                    confidence=0.6,
+                    confidence=0.5,
                     verified=False,
                     payload=payload,
                     context="blind"
@@ -678,11 +715,10 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_file_upload_xss(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan for XSS via file upload."""
+        """Scan for XSS via file upload - unverified, requires client-side execution."""
         findings = []
 
         for payload in self.payloads["file_upload"]:
-            # Determine content type
             if payload.startswith("<svg"):
                 content_type = "image/svg+xml"
             elif payload.startswith("%PDF"):
@@ -700,10 +736,10 @@ class AdvancedXSSScanner:
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"File upload XSS: {content_type} with executable payload accepted",
+                        evidence=f"File upload accepted {content_type} with executable payload (requires client-side verification)",
                         technique="file_upload_xss",
-                        confidence=0.8,
-                        verified=True,
+                        confidence=0.6,
+                        verified=False,
                         payload=payload[:200],
                         context="file_upload"
                     ))
@@ -711,19 +747,24 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_waf_evasion(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan with WAF evasion techniques."""
+        """Scan with WAF evasion techniques with baseline-aware check."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for payload in self.payloads["waf_evasion"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                if self._check_xss_reflection(result["text"], payload) or self._check_script_execution(result["text"], payload):
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
                     findings.append(XSSFinding(
                         category="xss",
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"WAF evasion XSS: {payload[:50]}",
+                        evidence=f"WAF evasion XSS: {payload[:50]} (baseline-verified)",
                         technique="waf_evasion_xss",
                         confidence=0.85,
                         verified=True,
@@ -735,19 +776,24 @@ class AdvancedXSSScanner:
         return findings
 
     async def scan_polyglot(self, url: str, param: str) -> list[XSSFinding]:
-        """Scan with polyglot payloads."""
+        """Scan with polyglot payloads with baseline-aware check."""
         findings = []
+
+        baseline_text = await self._fetch_baseline(url, param)
 
         for payload in self.payloads["polyglot"]:
             result = await self._send_payload(url, param, payload)
             if result["status"] == 200:
-                if self._check_xss_reflection(result["text"], payload) or self._check_script_execution(result["text"], payload):
+                if not self._is_executable_context(result["headers"]):
+                    continue
+
+                if self._check_exact_payload_reflection(result["text"], baseline_text, payload):
                     findings.append(XSSFinding(
                         category="xss",
                         severity="high",
                         url=url,
                         param=param,
-                        evidence=f"Polyglot XSS: {payload[:50]}",
+                        evidence=f"Polyglot XSS: {payload[:50]} (baseline-verified)",
                         technique="polyglot_xss",
                         confidence=0.8,
                         verified=True,
@@ -787,7 +833,7 @@ class AdvancedXSSScanner:
 
 async def scan_advanced_xss(client, targets: list[tuple[str, str]], oast_domain: str = None) -> list[XSSFinding]:
     """Main entry point for advanced XSS scanning.
-    
+
     Args:
         client: HTTP client
         targets: List of (url, param_name) tuples

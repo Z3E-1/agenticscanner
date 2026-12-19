@@ -212,8 +212,12 @@ class AdvancedXXEScanner:
         except Exception as e:
             return {"status": 0, "text": "", "headers": {}, "error": str(e)}
 
-    def _check_file_read(self, response_text: str) -> list[str]:
-        """Check for file read indicators in response."""
+    def _check_file_read(self, response_text: str, baseline_text: str = "") -> list[str]:
+        """Check for file read indicators in response that are ABSENT from baseline.
+
+        Only strong indicators of actual file/command content are considered.
+        Generic XML/HTML constructs (<?xml, <!DOCTYPE) are NOT indicators of XXE.
+        """
         indicators = []
         patterns = [
             (r"root:.*?:0:0:", "/etc/passwd"),
@@ -221,20 +225,21 @@ class AdvancedXXEScanner:
             (r"PATH=|HOME=|USER=|SHELL=", "/proc/self/environ"),
             (r"Linux version|version.*gcc", "/proc/version"),
             (r"<\?php|<\?=", "PHP source"),
-            (r"<\?xml", "XML file"),
-            (r"<!DOCTYPE", "DOCTYPE"),
         ]
         for pattern, desc in patterns:
-            if re.search(pattern, response_text, re.I):
+            if re.search(pattern, response_text, re.I) and not re.search(pattern, baseline_text, re.I):
                 indicators.append(desc)
         return indicators
 
-    def _check_base64_file_read(self, response_text: str) -> list[str]:
-        """Check for base64 encoded file content."""
+    def _check_base64_file_read(self, response_text: str, baseline_text: str = "") -> list[str]:
+        """Check for base64 encoded file content that is ABSENT from baseline."""
         indicators = []
         # Look for base64 strings
         b64_matches = re.findall(r'[A-Za-z0-9+/]{40,}={0,2}', response_text)
         for match in b64_matches:
+            # Skip if this blob is already in baseline (reflection of payload)
+            if match in baseline_text:
+                continue
             try:
                 decoded = base64.b64decode(match + "=" * (-len(match) % 4)).decode("utf-8", "ignore")
                 if re.search(r"root:.*?:0:0:", decoded):
@@ -260,10 +265,14 @@ class AdvancedXXEScanner:
         """Scan for classic XXE file read."""
         findings = []
 
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "application/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
+
         for payload, content_type in self.payloads["classic_file_read"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -281,7 +290,7 @@ class AdvancedXXEScanner:
         for payload, content_type in self.payloads["php_filter"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_base64_file_read(result["text"])
+                indicators = self._check_base64_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -295,16 +304,20 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_parameter_entity(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for parameter entity XXE."""
         findings = []
 
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "application/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
+
         for payload, content_type in self.payloads["parameter_entity"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -318,7 +331,7 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_blind_xxe(self, url: str, param: str = None, oast_domain: str = None) -> list[XXEFinding]:
         """Scan for blind XXE with OOB."""
@@ -417,7 +430,7 @@ class AdvancedXXEScanner:
                     payload=payload[:200]
                 ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_expect_rce(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for expect:// wrapper RCE."""
@@ -439,7 +452,7 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_php_input_rce(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for php://input RCE."""
@@ -464,18 +477,22 @@ class AdvancedXXEScanner:
                     payload=payload[:200]
                 ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_xinclude(self, url: str, param: str = None, oast_domain: str = None) -> list[XXEFinding]:
         """Scan for XInclude attacks."""
         findings = []
+
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "application/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
 
         for payload, content_type in self.payloads["xinclude"]:
             if "{oast}" in payload and oast_domain:
                 payload = payload.format(oast=oast_domain)
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -489,18 +506,22 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_svg_xxe(self, url: str, param: str = None, oast_domain: str = None) -> list[XXEFinding]:
         """Scan for SVG XXE."""
         findings = []
+
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "image/svg+xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
 
         for payload, content_type in self.payloads["svg_xxe"]:
             if "{oast}" in payload and oast_domain:
                 payload = payload.format(oast=oast_domain)
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -514,16 +535,20 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_soap_xxe(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for SOAP XXE."""
         findings = []
 
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "text/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
+
         for payload, content_type in self.payloads["soap_xxe"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -537,16 +562,20 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_xmlrpc_xxe(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for XML-RPC XXE."""
         findings = []
 
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "text/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
+
         for payload, content_type in self.payloads["xmlrpc_xxe"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -560,16 +589,20 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_saml_xxe(self, url: str, param: str = None) -> list[XXEFinding]:
         """Scan for SAML XXE."""
         findings = []
 
+        # Fetch baseline first
+        baseline_result = await self._send_xml(url, "", "application/xml", param)
+        baseline_text = baseline_result.get("text", "") if baseline_result["status"] == 200 else ""
+
         for payload, content_type in self.payloads["saml_xxe"]:
             result = await self._send_xml(url, payload, content_type, param)
             if result["status"] == 200:
-                indicators = self._check_file_read(result["text"])
+                indicators = self._check_file_read(result["text"], baseline_text)
                 if indicators:
                     findings.append(XXEFinding(
                         category="xxe",
@@ -583,7 +616,7 @@ class AdvancedXXEScanner:
                         payload=payload[:200]
                     ))
 
-        return findings
+        return self._deduplicate_findings(findings)
 
     async def scan_dtd_retrieval(self, url: str, param: str = None, oast_domain: str = None) -> list[XXEFinding]:
         """Scan for external DTD retrieval."""
@@ -608,7 +641,16 @@ class AdvancedXXEScanner:
                     payload=payload[:200]
                 ))
 
-        return findings
+        return self._deduplicate_findings(findings)
+
+    def _deduplicate_findings(self, findings: list[XXEFinding]) -> list[XXEFinding]:
+        """Deduplicate findings by (technique, param), keeping highest confidence."""
+        seen: dict[tuple[str, str], XXEFinding] = {}
+        for f in findings:
+            key = (f.technique, f.param)
+            if key not in seen or f.confidence > seen[key].confidence:
+                seen[key] = f
+        return list(seen.values())
 
     async def scan_target(self, url: str, param: str = None, oast_domain: str = None) -> list[XXEFinding]:
         """Scan a target for all XXE vulnerabilities."""
@@ -629,6 +671,9 @@ class AdvancedXXEScanner:
         all_findings.extend(await self.scan_saml_xxe(url, param))
         all_findings.extend(await self.scan_dtd_retrieval(url, param, oast_domain))
 
+        # Deduplicate by (technique, param)
+        all_findings = self._deduplicate_findings(all_findings)
+
         self.findings.extend(all_findings)
         return all_findings
 
@@ -646,4 +691,10 @@ async def scan_advanced_xxe(client, targets: list[tuple[str, str]], oast_domain:
     for url, param in targets:
         findings = await scanner.scan_target(url, param, oast_domain)
         all_findings.extend(findings)
-    return all_findings
+    # Deduplicate across all targets by (url, technique, param)
+    seen: dict[tuple[str, str, str], XXEFinding] = {}
+    for f in all_findings:
+        key = (f.url, f.technique, f.param)
+        if key not in seen or f.confidence > seen[key].confidence:
+            seen[key] = f
+    return list(seen.values())

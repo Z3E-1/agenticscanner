@@ -61,7 +61,7 @@ class SQLiFinding:
 class AdvancedSQLiScanner:
     """Advanced SQL injection scanner."""
 
-    def __init__(self, client, timeout: float = 20.0, max_requests: int = 300):
+    def __init__(self, client, timeout: float = 20.0, max_requests: int = 1000):
         if not 1 <= timeout <= 120 or not 20 <= max_requests <= 10000:
             raise ValueError("Invalid advanced SQLi timeout or request budget")
         self.client = client

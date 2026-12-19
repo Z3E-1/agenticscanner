@@ -136,6 +136,21 @@ class APISecurityScanner:
         except Exception as e:
             return {"status": 0, "text": "", "headers": {}, "error": str(e)}
 
+    def _is_api_endpoint(self, url: str) -> bool:
+        return any(re.search(pattern, url, re.I) for pattern in self.api_patterns)
+
+    @staticmethod
+    def _is_json_response(result: dict) -> bool:
+        if not result or result.get("status") not in (200, 201):
+            return False
+        headers = {str(k).lower(): str(v).lower() for k, v in (result.get("headers") or {}).items()}
+        if "json" not in headers.get("content-type", ""):
+            return False
+        try:
+            return isinstance(json.loads(result.get("text") or ""), (dict, list))
+        except (TypeError, ValueError):
+            return False
+
     # ===== API1: Broken Object Level Authorization (BOLA/IDOR) =====
     async def scan_bola(self, base_url: str, endpoints: list[str]) -> list[APISecurityFinding]:
         """Scan for BOLA/IDOR vulnerabilities."""
@@ -318,6 +333,11 @@ class APISecurityScanner:
         findings = []
 
         for endpoint in endpoints[:20]:
+            # A browser HTML page returning 200 is not an API and cannot prove
+            # JSON resource-consumption flaws.
+            baseline = await self._send_request("GET", endpoint)
+            if not self._is_json_response(baseline):
+                continue
             # Test rate limiting
             limited = False
             successful = 0
@@ -347,7 +367,7 @@ class APISecurityScanner:
             # Test large payload DoS
             large_payload = {"data": "A" * 1000000}  # 1MB
             result = await self._send_request("POST", endpoint, json_data=large_payload)
-            if result["status"] in [200, 201]:
+            if self._is_json_response(result):
                 findings.append(APISecurityFinding(
                     category="api_security",
                     severity="medium",
@@ -365,7 +385,7 @@ class APISecurityScanner:
             # Test deep nesting DoS
             deep_payload = {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"i": {"j": "deep"}}}}}}}}}}
             result = await self._send_request("POST", endpoint, json_data=deep_payload)
-            if result["status"] in [200, 201]:
+            if self._is_json_response(result):
                 findings.append(APISecurityFinding(
                     category="api_security",
                     severity="low",
@@ -685,22 +705,33 @@ class APISecurityScanner:
                 except Exception:
                     pass
 
-            # Field suggestions
+            # Field suggestions require an actual GraphQL suggestion error;
+            # any HTML 200 page is not evidence of GraphQL support.
             result = await self._send_request("POST", endpoint, json_data={"query": "{ __type(name: \"User\") { fields { name } } }"})
-            if result["status"] == 200:
-                findings.append(APISecurityFinding(
-                    category="api_security",
-                    severity="low",
-                    url=endpoint,
-                    param="field_suggestions",
-                    evidence="GraphQL field suggestions enabled",
-                    technique="graphql_field_suggestions",
-                    confidence=0.7,
-                    verified=True,
-                    payload="{ __type(name: \"User\") { fields { name } } }",
-                    api_endpoint=endpoint,
-                    owasp_category="GraphQL"
-                ))
+            if self._is_json_response(result):
+                try:
+                    data = json.loads(result["text"])
+                    errors = data.get("errors", []) if isinstance(data, dict) else []
+                    suggested = any(
+                        "did you mean" in str(error.get("message", "")).lower()
+                        for error in errors if isinstance(error, dict)
+                    )
+                    if suggested:
+                        findings.append(APISecurityFinding(
+                            category="api_security",
+                            severity="low",
+                            url=endpoint,
+                            param="field_suggestions",
+                            evidence="GraphQL field suggestions enabled",
+                            technique="graphql_field_suggestions",
+                            confidence=0.7,
+                            verified=True,
+                            payload="{ __type(name: \"User\") { fields { name } } }",
+                            api_endpoint=endpoint,
+                            owasp_category="GraphQL"
+                        ))
+                except (TypeError, ValueError):
+                    pass
 
             # Query batching
             batch_query = [{"query": "{ __typename }"}] * 5
@@ -771,18 +802,19 @@ class APISecurityScanner:
             # Try to discover endpoints
             endpoints = await self._discover_endpoints(base_url)
 
-        logger.info(f"[api_security] Scanning {base_url} with {len(endpoints)} endpoints")
+        api_endpoints = [endpoint for endpoint in endpoints if self._is_api_endpoint(endpoint)]
+        logger.info(f"[api_security] Scanning {base_url} with {len(api_endpoints)} API endpoints")
 
-        all_findings.extend(await self.scan_bola(base_url, endpoints))
-        all_findings.extend(await self.scan_broken_auth(base_url, endpoints))
-        all_findings.extend(await self.scan_mass_assignment(base_url, endpoints))
-        all_findings.extend(await self.scan_resource_consumption(base_url, endpoints))
-        all_findings.extend(await self.scan_function_auth(base_url, endpoints))
-        all_findings.extend(await self.scan_business_flows(base_url, endpoints))
-        all_findings.extend(await self.scan_api_ssrf(base_url, endpoints))
-        all_findings.extend(await self.scan_security_misconfig(base_url, endpoints))
-        all_findings.extend(await self.scan_inventory_management(base_url, endpoints))
-        all_findings.extend(await self.scan_unsafe_consumption(base_url, endpoints))
+        all_findings.extend(await self.scan_bola(base_url, api_endpoints))
+        all_findings.extend(await self.scan_broken_auth(base_url, api_endpoints))
+        all_findings.extend(await self.scan_mass_assignment(base_url, api_endpoints))
+        all_findings.extend(await self.scan_resource_consumption(base_url, api_endpoints))
+        all_findings.extend(await self.scan_function_auth(base_url, api_endpoints))
+        all_findings.extend(await self.scan_business_flows(base_url, api_endpoints))
+        all_findings.extend(await self.scan_api_ssrf(base_url, api_endpoints))
+        all_findings.extend(await self.scan_security_misconfig(base_url, api_endpoints))
+        all_findings.extend(await self.scan_inventory_management(base_url, api_endpoints))
+        all_findings.extend(await self.scan_unsafe_consumption(base_url, api_endpoints))
         all_findings.extend(await self.scan_graphql(base_url))
         all_findings.extend(await self.scan_openapi_exposure(base_url))
 

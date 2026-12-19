@@ -354,9 +354,9 @@ class PostMessageScanner:
             link_pattern = r'<a[^>]*target\s*=\s*["\']_blank["\'][^>]*>'
             links = re.findall(link_pattern, html, re.I)
             for link in links:
-                if 'rel=' not in link or 'noopener' not in link:
+                if 'rel=' not in link.lower() or 'noopener' not in link.lower():
                     findings.append(PostMessageFinding(
-                        category="postmessage",
+                        category="reverse_tabnabbing",
                         severity="low",
                         url=url,
                         evidence=f"Link with target=_blank missing rel=noopener: {link[:100]}",

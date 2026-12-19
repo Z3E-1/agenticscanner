@@ -391,8 +391,7 @@ class TechFingerprintingScanner:
                     )
                     all_findings.append(finding)
 
-            # Additional checks
-            all_findings.extend(await self._check_security_headers(url, headers))
+            # Missing-header observations are emitted once by PassiveAuditor.
             all_findings.extend(await self._check_cookie_security(url, headers))
             all_findings.extend(await self._check_csp(url, headers))
 
@@ -415,9 +414,11 @@ class TechFingerprintingScanner:
         }
 
         for header, msg in security_headers.items():
+            if header == "strict-transport-security" and not url.lower().startswith("https://"):
+                continue
             if header not in headers:
                 findings.append(FingerprintFinding(
-                    category="tech_fingerprint",
+                    category="headers",
                     severity="low",
                     url=url,
                     technology="Security Headers",

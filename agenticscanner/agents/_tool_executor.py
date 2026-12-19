@@ -4935,6 +4935,32 @@ class ToolExecutor:
         except Exception as _e:
             logger.debug(f"[web_audit ingest urls] {_e}")
 
+        # Preserve the crawled form/body attack surface as well as GET links.
+        # Only parameter names are persisted here; credentials and token values
+        # must not leak into the KB prompt/session inventory.
+        try:
+            from urllib.parse import parse_qsl, urlsplit
+            for operation in operations or []:
+                method = str(operation.get("method") or "GET").upper()
+                op_url = _normalize_url(operation.get("url", ""))
+                if not op_url:
+                    continue
+                body = str(operation.get("body") or "")
+                names = list(dict.fromkeys(name for name, _ in parse_qsl(body, keep_blank_values=True)))
+                if method == "POST" and names:
+                    form = f"POST {op_url} ({', '.join(names[:12])})"
+                    if form not in eng.kb.forms_found:
+                        eng.kb.forms_found.append(form)
+                base = urlsplit(op_url)._replace(query="", fragment="").geturl()
+                for name in names:
+                    if _param_is_anti_csrf(name):
+                        continue
+                    parameter = f"{base}?{name}="
+                    if parameter not in eng.kb.parameters_found:
+                        eng.kb.parameters_found.append(parameter)
+        except Exception as _e:
+            logger.debug(f"[web_audit ingest forms] {_e}")
+
         sev_ok = {"critical", "high", "medium", "low", "info"}
         for f in result.get("findings", []):
             try:
@@ -4945,26 +4971,41 @@ class ToolExecutor:
                 if not verified and conf < 0.7:
                     continue
                 raw_cat = (f.get("category") or "web").lower()
-                cat = self._WEB_AUDIT_CAT_MAP.get(raw_cat, raw_cat)
+                technique = f.get("technique", "")
+                # Header observations are configuration findings, not technology
+                # fingerprints or confirmed exploits. Sharing the category also lets
+                # the central dedup guard collapse passive/advanced duplicates.
+                if raw_cat == "tech_fingerprint" and technique == "header_analysis":
+                    cat = "headers"
+                else:
+                    cat = self._WEB_AUDIT_CAT_MAP.get(raw_cat, raw_cat)
                 sev = (f.get("severity") or "medium").lower()
                 if sev not in sev_ok:
                     sev = "medium"
+                vuln_info = VULN_DB.get(cat)
+                if vuln_info and vuln_info.cvss_score:
+                    sev = cvss_severity(vuln_info.cvss_score)
                 furl = f.get("url", "") or seed
+                evidence = str(f.get("evidence", ""))
+                # HSTS has no meaning on a plain-HTTP response.
+                if (cat == "headers" and not furl.lower().startswith("https://")
+                        and "strict-transport-security" in evidence.lower()):
+                    continue
                 fparam = f.get("param", "")
                 fnd = Finding(
                     id=f"F{len(eng.kb.findings) + 1:03d}",
                     severity=sev, category=cat,
                     title=f"{cat.upper()} in '{fparam}' - {furl.split('/')[-1].split('?')[0][:40]}" if fparam
                           else f"{cat.upper()} - {furl.split('/')[-1].split('?')[0][:40] or furl}",
-                    description=f"web_audit {f.get('technique', '')} (deterministic engine, "
-                                f"verified={verified}, confidence={conf:.2f})",
-                    evidence=str(f.get("evidence", ""))[:600],
+                    description=f"web_audit {technique} (deterministic engine, "
+                                 f"verified={verified}, confidence={conf:.2f})",
+                    evidence=evidence[:600],
                     url=furl, tool_used="web_audit",
                     timestamp=datetime.now().isoformat(),
-                    exploitable=verified,
+                    exploitable=verified and cat in ACTIVE_FINDING_CATEGORIES,
                 )
                 fnd.param = fparam
-                fnd.technique = f.get("technique", "")
+                fnd.technique = technique
                 fnd.confirmed = bool(verified)
                 if verified and cat in {"sqli", "sql_injection"} and fparam:
                     import urllib.parse as _up
@@ -4998,8 +5039,8 @@ class ToolExecutor:
                             "technique": f.get("technique", ""),
                         }
                 eng._verify_and_add_finding(
-                    fnd, "web_audit", {"url": furl, "param": fparam},
-                    str(f.get("evidence", "")), tool_confirmed=verified)
+                    fnd, "web_audit", {"url": furl, "param": fparam}, evidence,
+                    tool_confirmed=verified, tool_confirmed_strong=verified)
             except Exception as _e:
                 logger.debug(f"[web_audit ingest finding] {_e}")
 
@@ -6251,7 +6292,10 @@ class ToolExecutor:
         if not url:
             return False, "ERROR: Invalid URL"
         if not url.startswith("http"):
-            url = "http://" + url
+            url = "http" + url
+        # Deduplication: web_audit crawls entire site; skip if already executed this session
+        if self._already_tested("web_audit", url, ""):
+            return True, f"[*] web_audit SKIPPED — already executed on {url} (session scope)"
         try:
             max_pages = int(args.get("max_pages", 25))
         except (OverflowError, TypeError, ValueError):
