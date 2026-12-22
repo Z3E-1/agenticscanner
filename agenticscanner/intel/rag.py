@@ -1132,9 +1132,10 @@ class RAGSystem:
         if pq:
             plans.append((pq, "methodology", 2.0))
         # 3) tech-stack-driven CVEs + techniques
+        _tech_lower = {str(t).strip().lower() for t in technologies if str(t).strip()}
         for t in technologies[:5]:
-            plans.append((f"vulnerability exploit {t}", "cve", 2.0))
-            plans.append((f"attack technique {t}", "methodology", 1.0))
+            plans.append((f"vulnerability exploit {t}", "cve", 1.2))
+            plans.append((f"attack technique {t}", "methodology", 1.2))
         # 4) tool/action-driven: how to use it / interpret its output
         if action:
             plans.append((f"{action} usage tips flags output interpretation", "tools", 1.5))
@@ -1165,6 +1166,19 @@ class RAGSystem:
                         and float(r.get("lexical_score") or 0.0) <= 0.0):
                     continue
                 text = r.get("text") or ""
+                # Guard CVE lexical results against matching only generic words
+                # ("vulnerability"/"exploit") or vendor-word collisions (e.g. "Apache Log4j"
+                # on a plain Apache/PHP stack with no Java/Log4j signal).
+                if coll == "cve" and _tech_lower:
+                    _tlow = text.lower()
+                    _query_tokens = [
+                        tok for tok in re.findall(r"[a-z0-9_+#.-]{2,}", q.lower())
+                        if tok not in {"vulnerability", "exploit", "attack", "technique"}
+                    ]
+                    if _query_tokens and not any(tok in _tlow for tok in _query_tokens):
+                        continue
+                    if "log4j" in _tlow and not any(x in _tech_lower for x in ("log4j", "java", "spring", "tomcat", "jsp")):
+                        continue
                 key = text[:90]
                 if key in seen_txt:
                     continue

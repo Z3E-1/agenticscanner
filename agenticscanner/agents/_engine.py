@@ -365,7 +365,10 @@ class AgenticPentestEngine(ExploitationMixin):
                         self, "_safe_validate_web_coverage", validate_web_coverage_history)(
                             getattr(loaded, "web_audit_coverage", []), historical=True)
                     restore_identity_history(self, getattr(loaded, "identity_coverage", None))
-                    self.executor._tested_targets = set(getattr(loaded, "tested_targets", []))
+                    _tested = set(getattr(loaded, "tested_targets", []))
+                    if hasattr(self.executor, "_tested_targets"):
+                        self.executor._tested_targets = set(_tested)
+                    self._tested_targets = set(_tested)
                     self._tool_run_history = getattr(loaded, "tool_run_history", {})
                     self.iteration = loaded.iteration
                     self.kb.technologies = loaded.technologies
@@ -800,6 +803,21 @@ class AgenticPentestEngine(ExploitationMixin):
             )
             if mp:
                 param = mp.group(1) or mp.group(2)
+            # If the directive supplied a JSON "params": {...} object and the URL has no
+            # query string, preserve those params on the URL so enforced tools like
+            # sqlmap_url do not fail with "URL missing query params".
+            if url and "?" not in url:
+                mparams = re.search(r'["\']params["\']\s*:\s*(\{[^{}]*\})', text)
+                if mparams:
+                    try:
+                        parsed_params = json.loads(mparams.group(1))
+                        if isinstance(parsed_params, dict) and parsed_params:
+                            from urllib.parse import urlencode as _urlencode
+                            url = f"{url}?{_urlencode({str(k): str(v) for k, v in parsed_params.items()})}"
+                            if not param:
+                                param = str(next(iter(parsed_params.keys())))
+                    except Exception:
+                        pass
             # ORCH-1: never STOP a confirming tool on an unconfirmed param. The
             # supervisor may veto sqlmap_url/forms/post ONLY when that base is
             # ALREADY confirmed - otherwise we lose the one shot that confirms the
@@ -1695,9 +1713,15 @@ class AgenticPentestEngine(ExploitationMixin):
         # model can compare a baseline response against an injected one across turns (the core operation
         # for confirming SQLi/XSS/LFI). Before, only tool+args were shown and every result was dropped.
         # FIX: Include iteration number so model knows WHEN each action occurred (prevents "stuck at iter 1" illusion)
+        # Sort chronologically and avoid duplicating failed_actions here — failed_history()
+        # already renders the most recent failures right below DONE in the protected tail.
         done_list = []
-        for a in (self.kb.actions_taken + self.kb.failed_actions)[-12:]:
-            _s = (a.get('summary', '') or '').replace('\n', ' ').strip()[:300]
+        recent_actions = sorted(
+            self.kb.actions_taken,
+            key=lambda a: a.get("iteration", 0) if isinstance(a.get("iteration", 0), int) else 0,
+        )[-12:]
+        for a in recent_actions:
+            _s = (a.get('summary', '') or '').replace('\n', ' ').strip()[:220]
             iter_num = a.get('iteration', '?')
             done_list.append(f"  - [iter {iter_num}] {a['tool']}({a.get('args', '')[:60]})" + (f"  => {_s}" if _s else ""))
         # Show recorded findings explicitly so AI doesn't re-add them (cap to the most
@@ -3840,8 +3864,8 @@ ITER: {self.iteration}/{self.max_iterations}
                 identity_coverage=export_identity_history(self),
                 web_audit_coverage=getattr(self, "_safe_validate_web_coverage", validate_web_coverage_history)(getattr(self.executor, "_web_audit_coverage", [])),
                 api_coverage_history=export_api_history(self.executor),
-                tested_targets=list(self.executor._tested_targets),
-                tool_run_history=self._tool_run_history,
+                tested_targets=sorted(getattr(self.executor, "_tested_targets", set()) or getattr(self, "_tested_targets", set())),
+                tool_run_history=getattr(self, "_tool_run_history", {}),
             )
             self._session_mgr.save(session)
         except Exception as e:
@@ -4446,8 +4470,19 @@ ITER: {self.iteration}/{self.max_iterations}
         _autorun_timeout = 180 if _fast_mode else int(os.getenv("WEB_AUDIT_AUTORUN_TIMEOUT", "360"))
 
         if os.getenv("WEB_AUDIT_AUTORUN", "true").lower() in ("true", "1", "yes"):
-            # Skip autorun if web_audit already executed this session (e.g., resumed session)
-            if self.executor._already_tested("web_audit", self.target, ""):
+            # Skip autorun if anon web_audit already executed this session (e.g., resumed session).
+            # Check _tested_targets WITHOUT calling _already_tested() because _already_tested()
+            # records the key on the first call, which would make _tool_web_audit immediately skip!
+            _auth_scope = "auth" if getattr(self.executor, "_auth_cookies", None) else "anon"
+            _base_target = str(self.target or "").split("?", 1)[0].rstrip("/")
+            _tested_set = getattr(self.executor, "_tested_targets", set()) or set()
+            _already_ran = any(
+                str(k).startswith("web_audit::")
+                and str(k).rstrip("/").endswith(f"::{_auth_scope}")
+                and _base_target.lower() in str(k).lower()
+                for k in _tested_set
+            )
+            if _already_ran:
                 print("[*] web_audit autorun SKIPPED — already executed this session")
             else:
                 # Run the autorun on a worker thread with a WALL-CLOCK budget: it must never hang the
@@ -4868,11 +4903,14 @@ ITER: {self.iteration}/{self.max_iterations}
                     # #10: slow enumeration tools are one-shot — re-running gobuster/nikto/nuclei
                     # just burns the budget (they return the same thing). Cap them at 1; other
                     # tools keep the 2-run allowance.
-                    RUN_ONCE = {"gobuster_dir", "dirsearch", "nikto_scan", "nuclei_scan", "recon_async", "nmap_scan"}
+                    RUN_ONCE = {"gobuster_dir", "dirsearch", "nikto_scan", "nuclei_scan", "recon_async", "nmap_scan", "fetch_page", "sqlmap_url"}
                     cap = 1 if action in RUN_ONCE else 2
                     if run_count >= cap:
                         print(f"\n[!] BLOCKED: {action} already ran {run_count}x on {tool_url or 'same target'}")
                         self._last_observation = (
+                            f"BLOCKED: fetch_page already fetched {tool_url or 'this URL'}. "
+                            f"Pick an UNFETCHED URL or test discovered params with sqli_probe / sqlmap_url / xss_test."
+                            if action == "fetch_page" else
                             f"BLOCKED: {action} already ran on this target — it is a one-shot recon tool. "
                             f"STOP enumerating: run fetch_page on a discovered page, then sqli_probe / "
                             f"sqlmap_url / xss_test on the parameters found."

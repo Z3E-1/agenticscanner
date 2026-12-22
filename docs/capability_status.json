@@ -843,7 +843,7 @@
       "id": "tool:metasploit_execute",
       "name": "metasploit_execute",
       "executor_handler": true,
-      "prompt_catalog": false,
+      "prompt_catalog": true,
       "function_call_schema": true,
       "evidence": {
         "regression": [],
@@ -855,7 +855,7 @@
       "id": "tool:metasploit_search",
       "name": "metasploit_search",
       "executor_handler": true,
-      "prompt_catalog": false,
+      "prompt_catalog": true,
       "function_call_schema": true,
       "evidence": {
         "regression": [],

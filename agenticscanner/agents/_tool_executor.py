@@ -1843,14 +1843,38 @@ class ToolExecutor:
             rpc_user: RPC username (default: from config)
             rpc_pass: RPC password (default: from config)
         """
-        module = args.get("module", "")
+        def _as_bool(value, default: bool = False) -> bool:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return value != 0
+            if isinstance(value, str):
+                norm = value.strip().lower()
+                if norm in ("true", "1", "yes", "on"):
+                    return True
+                if norm in ("false", "0", "no", "off"):
+                    return False
+            return default
+
+        module = str(args.get("module", "") or "").strip()
         options = args.get("options", {})
-        payload = args.get("payload", "")
-        timeout = args.get("timeout", 600)
-        check_only = args.get("check_only", False)
-        
+        if isinstance(options, str):
+            try:
+                parsed_opts = json.loads(options)
+                options = parsed_opts if isinstance(parsed_opts, dict) else {}
+            except Exception:
+                options = {}
+        elif not isinstance(options, dict):
+            options = {}
+        payload = str(args.get("payload", "") or "").strip()
+        try:
+            timeout = max(30, min(int(args.get("timeout", 600)), 1800))
+        except (TypeError, ValueError):
+            timeout = 600
+        check_only = _as_bool(args.get("check_only", False), False)
+
         # Use config values as defaults, allow override via args
-        use_rpc = args.get("use_rpc", config.metasploit.use_rpc)
+        use_rpc = _as_bool(args.get("use_rpc", config.metasploit.use_rpc), bool(config.metasploit.use_rpc))
         rpc_host = args.get("rpc_host", config.metasploit.rpc_host)
         rpc_port = args.get("rpc_port", config.metasploit.rpc_port)
         rpc_user = args.get("rpc_user", config.metasploit.rpc_user)
@@ -1869,7 +1893,7 @@ class ToolExecutor:
         
         # Validate RHOSTS is in scope
         if "RHOSTS" in options:
-            rhosts = options["RHOSTS"]
+            rhosts = str(options["RHOSTS"])
             # Check if target is in scope
             scope_manager = getattr(self, "_scope_manager", None)
             if scope_manager and not scope_manager.is_in_scope(f"https://{rhosts}"):
@@ -1879,11 +1903,40 @@ class ToolExecutor:
         if self._SHELL_METACHARS.search(module):
             return False, "ERROR: Invalid characters in module path"
         for key, value in options.items():
+            if not re.fullmatch(r"[A-Za-z0-9_]+", str(key)):
+                return False, f"ERROR: Invalid option name {key}"
             if self._SHELL_METACHARS.search(str(value)):
                 return False, f"ERROR: Invalid characters in option {key}"
         if payload and self._SHELL_METACHARS.search(payload):
             return False, "ERROR: Invalid characters in payload"
-        
+
+        # Default direct mode executes msfconsole over SSH on the remote Kali/BlackArch VM
+        # (matching metasploit_search and all other external security tools).
+        if not use_rpc:
+            cmds = [f"use {self._sanitize_shell_arg(module)}"]
+            for key, value in options.items():
+                cmds.append(f"set {key} {self._sanitize_shell_arg(str(value))}")
+            if payload:
+                cmds.append(f"set PAYLOAD {self._sanitize_shell_arg(payload)}")
+            cmds.append("check" if check_only else ("exploit -z" if module.startswith("exploit/") else "run"))
+            cmds.append("exit")
+            msf_cmd = "msfconsole -q -x " + shlex.quote("; ".join(cmds))
+            out, err, code = self._ssh(msf_cmd, timeout=timeout)
+            combined = (out or err or "").strip()
+            output = (
+                f"[Metasploit Module Execution]\n"
+                f"Module: {module}\n"
+                f"Options: {options}\n"
+                f"Payload: {payload}\n"
+                f"Mode: SSH\n"
+                f"Check-only: {check_only}\n\n"
+            )
+            if code == 0:
+                output += f"[+] Module executed successfully\n{combined[:3000]}"
+                return True, self._truncate(output)
+            output += f"[-] Module execution failed (exit {code})\n{combined[:3000]}"
+            return False, self._truncate(output)
+
         try:
             from agenticscanner.tools.network_tools import MetasploitTool
             msf = MetasploitTool(
@@ -1899,10 +1952,7 @@ class ToolExecutor:
             else:
                 result = msf.execute_module(module, options, payload, timeout=timeout)
             
-            # Policy system removed - no execution policy recording
-            pass
-            
-            output = f"[Metasploit Module Execution]\nModule: {module}\nOptions: {options}\nPayload: {payload}\nMode: {'RPC' if use_rpc else 'Direct'}\nCheck-only: {check_only}\n\n"
+            output = f"[Metasploit Module Execution]\nModule: {module}\nOptions: {options}\nPayload: {payload}\nMode: RPC\nCheck-only: {check_only}\n\n"
             if result.success:
                 output += f"[+] Module executed successfully\n{result.stdout[:3000]}"
                 if result.parsed_data:
@@ -6293,9 +6343,12 @@ class ToolExecutor:
             return False, "ERROR: Invalid URL"
         if not url.startswith("http"):
             url = "http" + url
-        # Deduplication: web_audit crawls entire site; skip if already executed this session
-        if self._already_tested("web_audit", url, ""):
-            return True, f"[*] web_audit SKIPPED — already executed on {url} (session scope)"
+        # Deduplication: key by auth state so a post-login authenticated re-run is NOT
+        # skipped after the pre-login autorun, and tolerate lightweight test executors.
+        auth_scope = "auth" if getattr(self, "_auth_cookies", None) else "anon"
+        already_tested = getattr(self, "_already_tested", None)
+        if callable(already_tested) and already_tested("web_audit", url, auth_scope):
+            return True, f"[*] web_audit SKIPPED — already executed on {url} (session scope: {auth_scope})"
         try:
             max_pages = int(args.get("max_pages", 25))
         except (OverflowError, TypeError, ValueError):

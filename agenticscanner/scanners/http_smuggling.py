@@ -61,8 +61,11 @@ class HTTPRequestSmuggler:
     def _build_raw_request(self, method: str, path: str, host: str, headers: dict, body: str = "") -> bytes:
         """Build a raw HTTP/1.1 request."""
         lines = [f"{method} {path} HTTP/1.1"]
+        has_conn = any(str(k).lower() == "connection" for k in headers)
         for k, v in headers.items():
             lines.append(f"{k}: {v}")
+        if not has_conn:
+            lines.append("Connection: close")
         lines.append("")
         if body:
             lines.append(body)
@@ -356,7 +359,7 @@ class HTTPRequestSmuggler:
         request = self._build_raw_request("POST", path, host, headers, body)
 
         start = time.time()
-        resp = await self._send_raw(host, port, use_ssl, request, read_timeout=15.0)
+        resp = await self._send_raw(host, port, use_ssl, request, read_timeout=5.0)
         elapsed = time.time() - start
 
         # If significantly slower than baseline, smuggling might be working
@@ -409,10 +412,20 @@ class HTTPRequestSmuggler:
 
 
 async def scan_http_smuggling(client, urls: list[str]) -> list[SmugglingFinding]:
-    """Main entry point for HTTP request smuggling scanning."""
+    """Main entry point for HTTP request smuggling scanning (deduplicated per origin)."""
     smuggler = HTTPRequestSmuggler()
     all_findings = []
+    seen_origins: set[tuple[str, str, int]] = set()
     for url in urls:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not host:
+            continue
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        origin = (parsed.scheme.lower(), host, port)
+        if origin in seen_origins:
+            continue
+        seen_origins.add(origin)
         findings = await smuggler.scan_target(url)
         all_findings.extend(findings)
     return all_findings

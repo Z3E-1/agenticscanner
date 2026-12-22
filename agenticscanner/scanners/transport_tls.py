@@ -157,8 +157,14 @@ class TLSFingerprintedClient:
             raise RuntimeError("Client not initialized - use async with")
         
         async with self._sem:
-            headers = dict(self.default_headers)
-            headers.update(req.headers or {})
+            raw_headers = dict(self.default_headers)
+            raw_headers.update(req.headers or {})
+            headers = {}
+            for _k, _v in raw_headers.items():
+                ks = str(_k).encode("latin-1", "ignore").decode("latin-1")
+                vs = str(_v).encode("latin-1", "ignore").decode("latin-1")
+                if ks:
+                    headers[ks] = vs
             
             # Handle redirects
             allow_redirects = follow_redirects if follow_redirects is not None else True

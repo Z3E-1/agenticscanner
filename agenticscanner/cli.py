@@ -2455,5 +2455,56 @@ def _show_tools():
     console.print("  Ollama LLM - [cyan]OLLAMA_MODEL in .env[/cyan]")
 
 
+@app.command(name="static-scan")
+def static_scan(
+    path: str = typer.Argument(..., help="Local file or directory to scan statically (SAST/secrets/Dockerfile)"),
+    output_format: str = typer.Option("text", "--format", "-f", help="Output format: text, json, sarif"),
+    output: str = typer.Option("", "--output", "-o", help="Optional path to write JSON/SARIF report"),
+    max_files: int = typer.Option(2000, "--max-files", help="Maximum files to scan"),
+    fail_on_severity: str = typer.Option("", "--fail-on-severity", help="Exit 1 if finding >= severity (low|medium|high|critical)"),
+):
+    """Run deterministic static analysis (SAST + secrets + Dockerfile checks)."""
+    from pathlib import Path as _Path
+    from agenticscanner.scanners.static_analyzer import (
+        exceeds_severity_threshold,
+        export_static_sarif,
+        scan_static_path,
+    )
+
+    result = scan_static_path(path, max_files=max(1, max_files))
+    fmt = (output_format or "text").strip().lower()
+
+    if fmt == "sarif":
+        sarif = export_static_sarif(result, output or None)
+        if not output:
+            typer.echo(json.dumps(sarif, indent=2, ensure_ascii=False))
+    elif fmt == "json":
+        payload = json.dumps(result, indent=2, ensure_ascii=False)
+        if output:
+            out_path = _Path(output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload, encoding="utf-8")
+        else:
+            typer.echo(payload)
+    else:
+        summary = result.get("summary", {})
+        console.print(
+            f"[bold]Static scan:[/bold] {result.get('files_scanned', 0)} file(s), "
+            f"{summary.get('total', 0)} finding(s) — {summary.get('by_severity', {})}"
+        )
+        for f in result.get("findings", [])[:50]:
+            console.print(
+                f"  [{f.get('severity', 'info').upper()}] {f.get('rule_id')} "
+                f"{f.get('file_path')}:{f.get('line')} — {f.get('title')}"
+            )
+        if output:
+            out_path = _Path(output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if fail_on_severity and exceeds_severity_threshold(result, fail_on_severity):
+        raise typer.Exit(code=1)
+
+
 if __name__ == "__main__":
     app()

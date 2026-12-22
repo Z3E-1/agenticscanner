@@ -512,6 +512,7 @@ async def scan_prototype_pollution(client, targets: list[tuple[str, list[str]]])
     scanner = PrototypePollutionScanner(client)
     all_findings = []
     for url, params in targets:
-        findings = await scanner.scan_target(url, params)
+        param_list = [params] if isinstance(params, str) else list(params)
+        findings = await scanner.scan_target(url, param_list)
         all_findings.extend(findings)
     return all_findings

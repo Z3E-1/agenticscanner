@@ -5,6 +5,7 @@ Extracted from agentic_pentest.py to reduce God Object complexity.
 Contains: Evidence, Finding, KnowledgeBase, ScanPhase, phase configs.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -249,16 +250,35 @@ class KnowledgeBase:
         if self.hosts_discovered:
             lines.append(f"HOSTS ({len(self.hosts_discovered)}): {', '.join(self.hosts_discovered[:12])}")
         if self.urls_discovered:
-            param_urls = [u for u in self.urls_discovered if '?' in u]
+            # Skip Apache/Nginx auto-index directory sorting links (e.g. ?C=N;O=D, ?C=M&O=A)
+            # so the agent doesn't burn iterations fuzzing static sorting controls.
+            def _is_autoindex_query(u: str) -> bool:
+                if "?" not in u:
+                    return False
+                q = u.split("?", 1)[1].split("#", 1)[0]
+                return bool(re.fullmatch(r"[CNMSD]=[NMDAS](?:[;&][OC]=[AD])?", q, re.IGNORECASE))
+
+            param_urls = [u for u in self.urls_discovered if '?' in u and not _is_autoindex_query(u)]
+            # Collect URLs already fetched so we stop re-advertising them to the LLM.
+            _fetched_urls = set()
+            for _a in self.actions_taken + self.failed_actions:
+                if _a.get("tool") in ("fetch_page", "curl_get"):
+                    _raw_args = str(_a.get("args", ""))
+                    for _u in self.urls_discovered:
+                        if _u and _u in _raw_args:
+                            _fetched_urls.add(_u.split("#", 1)[0].rstrip("/").lower())
             # Also show interesting dynamic pages WITHOUT params (PHP, ASP, JSP files)
             dynamic_pages = []
             for u in self.urls_discovered:
                 if '?' not in u and any(u.lower().endswith(ext) for ext in 
                     ('.php', '.asp', '.aspx', '.jsp', '.do', '.action')):
-                    # Exclude known static/irrelevant pages
+                    # Exclude known static/irrelevant or already-fetched pages
                     base = u.split('/')[-1].lower()
-                    if base not in ('index.php', '404.php', 'favicon.ico'):
-                        dynamic_pages.append(u)
+                    if base in ('index.php', '404.php', 'favicon.ico'):
+                        continue
+                    if u.split("#", 1)[0].rstrip("/").lower() in _fetched_urls:
+                        continue
+                    dynamic_pages.append(u)
             
             lines.append(f"URLs: {len(self.urls_discovered)} ({len(param_urls)} with params, {len(dynamic_pages)} dynamic pages)")
             if param_urls:

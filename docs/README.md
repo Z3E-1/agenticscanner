@@ -40,6 +40,7 @@ with the commands in [CAPABILITY_EVIDENCE.md](CAPABILITY_EVIDENCE.md).
 - All tools use the direct legacy execution path. SAFE-1 and execution-policy
   modes have been removed; normal scope, input validation, proof and technical
   runtime limits remain independent capabilities.
-- The Metasploit wrapper is partial and is not an active end-to-end agent tool.
-  BlackArch and per-tool VM compatibility remain unverified unless the evidence
-  catalog links explicit lab results.
+- Metasploit (`metasploit_search`, `metasploit_execute`) is exposed in both
+  `TOOL_SCHEMAS` and text-mode `AVAILABLE_TOOLS`, and executes `msfconsole`
+  over SSH on the BlackArch/Kali VM by default (optional RPC via `use_rpc=True`).
+  Live VM lab certification is not yet recorded in `capability_evidence.json`.

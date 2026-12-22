@@ -71,8 +71,8 @@
 | `lfi_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `login` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract), [protected-login-identity-proof](#protected-login-identity-proof) | Not recorded | Not recorded |
 | `login_and_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract), [protected-login-identity-proof](#protected-login-identity-proof) | Not recorded | Not recorded |
-| `metasploit_execute` | Yes | No | Yes | Advertised | Not recorded | Not recorded | Not recorded |
-| `metasploit_search` | Yes | No | Yes | Advertised | Not recorded | Not recorded | Not recorded |
+| `metasploit_execute` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
+| `metasploit_search` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `multi_tool` | No | No | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `net_discover` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `nikto_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -119,7 +119,7 @@
 | `zap_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `zap_spider` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 
-Source counts: 106 executor handlers, 98 prompt-catalog entries, 104 function-call schemas.
+Source counts: 106 executor handlers, 100 prompt-catalog entries, 104 function-call schemas.
 
 Executor-only entries are not automatically exposed by this inventory. Their absence from the AI catalogs does not establish why they were omitted or whether they are ready for public use. `multi_tool` is routed by the engine rather than a `_tool_*` executor handler.
 
@@ -251,10 +251,10 @@ Kind: `regression`. Scope: `handler_logic`. Source references only.
 
 Offline coverage accounting: crawl, passive/static response analysis and active baseline/detector/transport failures remain distinct. Passive response counts, category totals and bounded errors are recorded; budget omissions and sibling active failures remain incomplete while confirmed findings survive. Native handler returns failure, retains the API queue and copies coverage into the current-run JSON report before AI enrichment. Completed calls are not semantic per-class clean coverage; historical resume/HTML/SARIF and VM/lab acceptance remain separate.
 
-- [tests/test_web_audit_coverage_unit.py::test_run_web_audit_reports_incomplete_and_retains_confirmed_findings](../tests/test_web_audit_coverage_unit.py#L228)
-- [tests/test_web_audit_coverage_unit.py::test_executor_returns_incomplete_failure_but_ingests_existing_findings](../tests/test_web_audit_coverage_unit.py#L245)
-- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L327)
-- [tests/test_web_audit_coverage_unit.py::test_passive_analysis_error_is_bounded_and_keeps_active_findings](../tests/test_web_audit_coverage_unit.py#L310)
+- [tests/test_web_audit_coverage_unit.py::test_run_web_audit_reports_incomplete_and_retains_confirmed_findings](../tests/test_web_audit_coverage_unit.py#L256)
+- [tests/test_web_audit_coverage_unit.py::test_executor_returns_incomplete_failure_but_ingests_existing_findings](../tests/test_web_audit_coverage_unit.py#L273)
+- [tests/test_web_audit_coverage_unit.py::test_engine_report_includes_native_coverage_before_enrichment](../tests/test_web_audit_coverage_unit.py#L362)
+- [tests/test_web_audit_coverage_unit.py::test_passive_analysis_error_is_bounded_and_keeps_active_findings](../tests/test_web_audit_coverage_unit.py#L345)
 
 ### local-web-detector-applications
 

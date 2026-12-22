@@ -157,6 +157,38 @@ class JSAnalysisScanner:
         findings.extend(self._analyze_framework_patterns(js_url, js_content))
         findings.extend(self._analyze_obfuscation(js_url, js_content))
 
+        # Static deobfuscation + SAST + endpoint extraction on obfuscated/encoded JS
+        try:
+            from agenticscanner.scanners.deobfuscator import analyze_obfuscated_source
+            deob_res = analyze_obfuscated_source(js_content, js_url)
+            if deob_res["deobfuscation"]["rounds"] > 0:
+                for item in deob_res["findings"]:
+                    findings.append(JSAnalysisFinding(
+                        category=item.get("category", "js_analysis"),
+                        severity=item.get("severity", "medium"),
+                        url=js_url,
+                        evidence=f"[deobfuscated:{','.join(deob_res['deobfuscation']['techniques'])}] {item.get('title', '')}: {item.get('evidence', '')}",
+                        technique="static_deobfuscation_sast",
+                        confidence=float(item.get("confidence") or 0.75),
+                        verified=False,
+                        location=f"line:{item.get('line', 1)}",
+                        code_snippet=str(item.get("evidence") or "")[:200],
+                    ))
+                for route in deob_res["assets"]["routes"][:15]:
+                    findings.append(JSAnalysisFinding(
+                        category="endpoint_discovery",
+                        severity="info",
+                        url=js_url,
+                        evidence=f"Endpoint extracted after deobfuscation: {route}",
+                        technique="deobfuscated_route_extraction",
+                        confidence=0.8,
+                        verified=False,
+                        location="deobfuscated",
+                        code_snippet=route,
+                    ))
+        except Exception as _deob_e:
+            logger.debug(f"Deobfuscation pass failed for {js_url}: {_deob_e}")
+
         return findings
 
     def _is_minified(self, content: str) -> bool:
@@ -237,6 +269,103 @@ class JSAnalysisScanner:
             location=f"offset:{match.start()}",
             code_snippet=context
         )
+
+    def analyze_source_map_content(self, map_url: str, raw_json: str) -> list[JSAnalysisFinding]:
+        """Parse a fetched `.map` JSON payload and inspect embedded `sourcesContent`.
+
+        Reuses StaticAnalyzer so leaked secrets are redacted and SAST sinks are
+        reported consistently alongside discovered API routes.
+        """
+        import json as _json
+        from agenticscanner.scanners.static_analyzer import StaticAnalyzer
+
+        findings: list[JSAnalysisFinding] = []
+        if not raw_json or len(raw_json) > 2_000_000:
+            return findings
+        try:
+            data = _json.loads(raw_json)
+        except Exception:
+            return findings
+        if not isinstance(data, dict):
+            return findings
+
+        sources = data.get("sources") or []
+        contents = data.get("sourcesContent") or []
+        if not isinstance(sources, list) or not isinstance(contents, list):
+            return findings
+
+        analyzer = StaticAnalyzer()
+        api_route_re = re.compile(r"""['"](/(?:api|rest|graphql|v[0-9]+)/[A-Za-z0-9_./:-]{1,80})['"]""")
+        seen_routes: set[str] = set()
+
+        for src_name, src_body in list(zip(sources, contents))[:20]:
+            if not isinstance(src_body, str) or not src_body.strip():
+                continue
+            file_label = str(src_name or "source.js")
+            if not file_label.lower().endswith((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")):
+                file_label = f"{file_label}.js"
+
+            for sf in analyzer.scan_text(src_body, file_label):
+                findings.append(JSAnalysisFinding(
+                    category=sf.category,
+                    severity=sf.severity,
+                    url=map_url,
+                    evidence=f"[source_map:{sf.file_path}:{sf.line}] {sf.title}: {sf.evidence}",
+                    technique="source_map_static_analysis",
+                    confidence=sf.confidence,
+                    verified=False,
+                    location=f"{sf.file_path}:{sf.line}",
+                    code_snippet=sf.evidence[:200],
+                ))
+
+            for route_match in api_route_re.finditer(src_body):
+                route = route_match.group(1)
+                if route not in seen_routes:
+                    seen_routes.add(route)
+                    if len(seen_routes) <= 15:
+                        findings.append(JSAnalysisFinding(
+                            category="endpoint_discovery",
+                            severity="info",
+                            url=map_url,
+                            evidence=f"API route extracted from source map ({file_label}): {route}",
+                            technique="source_map_route_extraction",
+                            confidence=0.85,
+                            verified=False,
+                            location=file_label,
+                            code_snippet=route,
+                        ))
+
+        return findings
+
+    async def fetch_and_analyze_source_maps(self, js_url: str, js_content: str) -> list[JSAnalysisFinding]:
+        """Resolve and fetch same-origin `.map` files referenced by a JS bundle."""
+        from urllib.parse import urljoin, urlsplit
+
+        findings: list[JSAnalysisFinding] = []
+        base_parts = urlsplit(js_url or "")
+        if not base_parts.scheme or not base_parts.netloc:
+            return findings
+
+        seen_maps: set[str] = set()
+        for match in self.patterns["source_mapping"].finditer(js_content or ""):
+            ref = (match.group(1) or "").strip()
+            if not ref or ref.lower().startswith(("data:", "javascript:")):
+                continue
+            resolved = urljoin(js_url, ref)
+            res_parts = urlsplit(resolved)
+            # Strict same-origin check: never fetch arbitrary external hosts.
+            if res_parts.scheme != base_parts.scheme or res_parts.netloc != base_parts.netloc:
+                continue
+            if resolved in seen_maps or len(seen_maps) >= 5:
+                continue
+            seen_maps.add(resolved)
+            try:
+                resp = await self.client.send(method="GET", url=resolved)
+                if getattr(resp, "status", 0) == 200 and getattr(resp, "text", ""):
+                    findings.extend(self.analyze_source_map_content(resolved, resp.text))
+            except Exception:
+                continue
+        return findings
 
     def _analyze_source_maps(self, url: str, content: str) -> list[JSAnalysisFinding]:
         """Analyze source map references."""
@@ -372,6 +501,9 @@ class JSAnalysisScanner:
                         if js_resp and js_resp.text:
                             findings = await self.scan_js_file(js_url, js_resp.text)
                             all_findings.extend(findings)
+                            # Automatically fetch & analyze same-origin .map files
+                            map_findings = await self.fetch_and_analyze_source_maps(js_url, js_resp.text)
+                            all_findings.extend(map_findings)
                     except Exception:
                         pass
 

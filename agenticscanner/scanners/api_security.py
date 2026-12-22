@@ -794,6 +794,65 @@ class APISecurityScanner:
 
         return findings
 
+    async def scan_pagination_and_filtering(self, base_url: str, endpoints: list[str]) -> list[APISecurityFinding]:
+        """Check API endpoints for unbounded pagination limits and filter/sort error disclosure."""
+        findings: list[APISecurityFinding] = []
+        pagination_params = ("limit", "per_page", "page_size", "size", "top")
+        filter_error_sigs = (
+            "syntax error", "sql", "sequelize", "mongoose", "mongodb",
+            "cast error", "invalid column", "unknown column", "order by",
+            "prisma", "typeorm", "hibernate", "psycopg",
+        )
+
+        for endpoint in endpoints[:15]:
+            try:
+                base = await self._send_request("GET", endpoint)
+                if base["status"] != 200 or not base.get("text"):
+                    continue
+                base_len = len(base["text"])
+
+                # 1. Excessive pagination limit check (API4:2023 Unrestricted Resource Consumption)
+                for p in pagination_params[:2]:
+                    resp = await self._send_request("GET", endpoint, params={p: "10000"})
+                    if resp["status"] == 200 and len(resp.get("text", "")) > max(base_len * 3, base_len + 2048):
+                        findings.append(APISecurityFinding(
+                            category="api_pagination_abuse",
+                            severity="medium",
+                            url=endpoint,
+                            param=p,
+                            evidence=f"Large pagination parameter {p}=10000 returned {len(resp['text'])} bytes (baseline: {base_len})",
+                            technique="pagination_limit_expansion",
+                            confidence=0.65,
+                            verified=False,
+                            owasp_category="API4:2023",
+                        ))
+                        break
+
+                # 2. Sort/filter input validation check (API8:2023 / Injection indicator)
+                for param_name, probe_val in (("sort", "invalid_col_test'"), ("filter", "test[$ne]=1")):
+                    resp = await self._send_request("GET", endpoint, params={param_name: probe_val})
+                    body_low = (resp.get("text") or "").lower()
+                    if resp["status"] >= 500 or (
+                        any(sig in body_low for sig in filter_error_sigs)
+                        and not any(sig in (base.get("text") or "").lower() for sig in filter_error_sigs)
+                    ):
+                        findings.append(APISecurityFinding(
+                            category="api_filter_sort_injection",
+                            severity="medium",
+                            url=endpoint,
+                            param=param_name,
+                            evidence=f"Parameter {param_name}={probe_val} triggered status={resp['status']} or backend query error signature",
+                            technique="filter_sort_validation_probe",
+                            confidence=0.6,
+                            verified=False,
+                            owasp_category="API8:2023",
+                        ))
+                        break
+            except Exception:
+                continue
+
+        return findings
+
     async def scan_target(self, base_url: str, endpoints: list[str] = None) -> list[APISecurityFinding]:
         """Scan a target for all API security vulnerabilities."""
         all_findings = []
@@ -815,6 +874,7 @@ class APISecurityScanner:
         all_findings.extend(await self.scan_security_misconfig(base_url, api_endpoints))
         all_findings.extend(await self.scan_inventory_management(base_url, api_endpoints))
         all_findings.extend(await self.scan_unsafe_consumption(base_url, api_endpoints))
+        all_findings.extend(await self.scan_pagination_and_filtering(base_url, api_endpoints))
         all_findings.extend(await self.scan_graphql(base_url))
         all_findings.extend(await self.scan_openapi_exposure(base_url))
 

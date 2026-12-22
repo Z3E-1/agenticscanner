@@ -3917,7 +3917,7 @@ class ActiveAuditor:
         if base.error or not base.status or base.status >= 500:
             record.update(status="error", reason="baseline_unusable")
             return []
-        if self._blocked(base) or not 200 <= base.status < 300:
+        if base.status in _BLOCK_STATUS or not 200 <= base.status < 300:
             record.update(status="blocked", reason="baseline_http_" + str(base.status))
             return []
         found: list[WebFinding] = []
@@ -4336,6 +4336,12 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 if ip.kind in ("query", "body"):
                     param_targets.append((r.url, ip.name))
         param_targets = list(set(param_targets))[:50]
+        grouped_param_map: dict[str, list[str]] = {}
+        for _u, _p in param_targets:
+            _plist = grouped_param_map.setdefault(_u, [])
+            if _p not in _plist:
+                _plist.append(_p)
+        grouped_param_targets = list(grouped_param_map.items())
         sqli_targets = []
         for r in sm.requests:
             for ip in enumerate_insertion_points(r):
@@ -4361,8 +4367,8 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         advanced_scanners = [] if not crawl else [
             ("graphql", lambda: scan_graphql(client, seed)),
             ("http_smuggling", lambda: scan_http_smuggling(client, all_urls)),
-            ("deserialization", lambda: scan_deserialization(client, param_targets)),
-            ("prototype_pollution", lambda: scan_prototype_pollution(client, param_targets)),
+            ("deserialization", lambda: scan_deserialization(client, grouped_param_targets)),
+            ("prototype_pollution", lambda: scan_prototype_pollution(client, grouped_param_targets)),
             ("auth_flaws", lambda: scan_auth_flaws(client, all_urls)),
             ("websocket", lambda: scan_websocket(seed)),
             ("cache_deception", lambda: scan_cache_deception(client, all_urls)),
@@ -4481,7 +4487,15 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
                 },
                 "active": {"points": active_points}, "stages": stages,
                 "transport": {"failed_requests": client.failures, "errors": client.errors}}
+    try:
+        from agenticscanner.infra.coverage_ledger import CoverageLedger
+        _ledger = CoverageLedger()
+        _ledger.ingest_web_audit_coverage(coverage)
+        coverage_ledger = _ledger.to_dict()
+    except Exception:
+        coverage_ledger = {"summary": {}, "cells": []}
     result = {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
+              "coverage_ledger": coverage_ledger,
               "_identity_operations": [{"url": request.url, "method": request.method,
                                         "request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
                                         "headers": dict(request.headers or {}), "body": request.body,
