@@ -62,8 +62,9 @@ class CacheDeceptionScanner:
             ".txt", ".xml", ".json", ".csv", ".zip", ".gz", ".tar",
         ]
 
-        # Path confusion patterns
+        # Path confusion patterns (including semicolon / encoded delimiter variants)
         self.confusion_patterns = [
+            "/{path};test{static}",
             "/{path}/../{static}",
             "/{path}/..;/{static}",
             "/{path}/%2e%2e/{static}",
@@ -72,6 +73,7 @@ class CacheDeceptionScanner:
             "/{path}/..%2f%2e%2e/{static}",
             "/{path}/.%2e/{static}",
             "/{path}/%2e./{static}",
+            "/{path}/nonexistent{static}",
         ]
 
     async def scan_path_confusion(self, url: str) -> list[CacheDeceptionFinding]:
@@ -374,27 +376,30 @@ class CacheDeceptionScanner:
         return findings
 
     def _get_cache_headers(self, response) -> dict:
-        """Extract cache-related headers."""
+        """Extract cache-related headers case-insensitively."""
         headers = {}
-        h = response.headers
-        headers["cache_control"] = h.get("Cache-Control", "").lower()
-        headers["expires"] = h.get("Expires", "")
-        headers["etag"] = h.get("ETag", "")
-        headers["last_modified"] = h.get("Last-Modified", "")
-        headers["age"] = h.get("Age", "")
-        headers["x_cache"] = h.get("X-Cache", "").lower()
-        headers["cf_cache_status"] = h.get("CF-Cache-Status", "").lower()
-        headers["x_cache_hits"] = h.get("X-Cache-Hits", "")
-        headers["x_varnish"] = h.get("X-Varnish", "")
-        headers["fastly_debug_digest"] = h.get("Fastly-Debug-Digest", "")
+        h_raw = getattr(response, "headers", None) or {}
+        h = {str(k).lower(): str(v) for k, v in h_raw.items()}
+        headers["cache_control"] = h.get("cache-control", "").lower()
+        headers["expires"] = h.get("expires", "")
+        headers["etag"] = h.get("etag", "")
+        headers["last_modified"] = h.get("last-modified", "")
+        headers["age"] = h.get("age", "")
+        headers["x_cache"] = h.get("x-cache", "").lower()
+        headers["cf_cache_status"] = h.get("cf-cache-status", "").lower()
+        headers["x_cache_hits"] = h.get("x-cache-hits", "")
+        headers["x_varnish"] = h.get("x-varnish", "")
+        headers["fastly_debug_digest"] = h.get("fastly-debug-digest", "")
 
-        # Determine if cached
+        # Determine if cached (explicitly ignore private/no-store overrides)
+        cc = headers["cache_control"]
+        no_store = "no-store" in cc or "private" in cc
         cached = False
         if "hit" in headers["x_cache"] or "hit" in headers["cf_cache_status"]:
             cached = True
         if headers["age"] and headers["age"].isdigit() and int(headers["age"]) > 0:
             cached = True
-        if "max-age" in headers["cache_control"] or "public" in headers["cache_control"]:
+        if not no_store and ("max-age" in cc or "s-maxage" in cc or "public" in cc):
             cached = True
         if headers["x_cache_hits"] and headers["x_cache_hits"].isdigit() and int(headers["x_cache_hits"]) > 0:
             cached = True

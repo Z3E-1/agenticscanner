@@ -144,3 +144,17 @@ def test_sca_requirements_and_package_json(tmp_path):
     assert rule_ids.count("SCA-JS-FLOATING-DEP") == 2
 
 
+def test_python_ast_ignores_comments_and_strings():
+    code = '''
+"""Example showing eval(x) and pickle.loads(y) in a docstring."""
+# subprocess.run(cmd, shell=True)
+msg = "yaml.load(data)"
+def safe_loader(data):
+    import yaml
+    return yaml.load(data, Loader=yaml.SafeLoader)
+'''
+    findings = StaticAnalyzer().scan_text(code, "safe.py")
+    assert findings == []
+
+
+

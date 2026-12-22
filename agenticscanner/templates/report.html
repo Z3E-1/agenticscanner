@@ -299,6 +299,34 @@
         {% endif %}
 
         {{ api_coverage_html | safe }}
+{% if coverage_ledger is defined and coverage_ledger.summary and coverage_ledger.summary.total_cells %}
+<div class="card" style="margin-top:16px;">
+  <h3>Coverage Ledger</h3>
+  <p>Total cells: <strong>{{ coverage_ledger.summary.total_cells }}</strong> |
+     Terminal: <strong>{{ coverage_ledger.summary.terminal_cells }}</strong> |
+     Open: <strong>{{ coverage_ledger.summary.open_cells }}</strong> |
+     Completion: <strong>{{ (coverage_ledger.summary.completion_ratio * 100)|round(1) }}%</strong></p>
+</div>
+{% endif %}
+{% if asset_graph is defined and asset_graph.summary and asset_graph.summary.total_assets %}
+<div class="card" style="margin-top:16px;">
+  <h3>Asset Graph</h3>
+  <p>Total assets: <strong>{{ asset_graph.summary.total_assets }}</strong> |
+     Types: <code>{{ asset_graph.summary.by_type }}</code></p>
+</div>
+{% endif %}
+{% if correlations is defined and correlations %}
+<div class="card" style="margin-top:16px;">
+  <h3>Source-to-Live Correlations</h3>
+  <ul>
+  {% for c in correlations[:25] %}
+    <li><strong>{{ c.category|upper }}</strong>: <code>{{ c.static_rule_id }}</code>
+        (<code>{{ c.static_file }}:{{ c.static_line }}</code>) &harr;
+        <code>{{ c.dynamic_url }}</code> (confidence: {{ c.combined_confidence }})</li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
 
         <!-- AI Executive Summary -->
         {% if ai_executive_summary %}

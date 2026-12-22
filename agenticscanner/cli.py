@@ -2506,5 +2506,86 @@ def static_scan(
         raise typer.Exit(code=1)
 
 
+@app.command(name="recipe-run")
+def recipe_run(
+    recipe_path: str = typer.Argument(..., help="Path to YAML/JSON scan recipe file"),
+    output: str = typer.Option("", "--output", "-o", help="Optional path to write unified JSON report"),
+    fail_on_severity: str = typer.Option("", "--fail-on-severity", help="Exit 1 if finding >= severity (low|medium|high|critical)"),
+):
+    """Execute a versioned YAML/JSON scan recipe (static + DAST + correlation + AssetGraph)."""
+    from pathlib import Path as _Path
+    from agenticscanner.infra.coverage_ledger import (
+        correlate_static_and_dynamic,
+        load_scan_recipe,
+    )
+    from agenticscanner.scanners.static_analyzer import (
+        exceeds_severity_threshold,
+        extract_static_seed_routes,
+        scan_static_path,
+    )
+    from agenticscanner.scanners.web_audit import run_web_audit_sync
+
+    recipe = load_scan_recipe(recipe_path)
+    stages = set(recipe.get("stages", []))
+    limits = recipe.get("limits") or {}
+
+    static_result = None
+    dynamic_result = None
+    api_operations: list[dict] = []
+    static_seed_routes: list[str] = []
+    correlations: list[dict] = []
+
+    if recipe.get("api_spec"):
+        from agenticscanner.infra.api_spec_loader import extract_spec_operations, load_api_spec
+        try:
+            _spec = load_api_spec(recipe["api_spec"])
+            api_operations = extract_spec_operations(_spec, base_url=recipe["target"])
+        except Exception as _spe:
+            typer.echo(f"[WARN] Failed to load api_spec: {_spe}", err=True)
+
+    if recipe.get("static_path") and ({"static", "discover"} & stages or not stages):
+        static_result = scan_static_path(
+            recipe["static_path"],
+            max_files=int(limits.get("max_files", 2000)),
+        )
+        static_seed_routes = extract_static_seed_routes(static_result)
+
+    if {"active", "passive", "crawl"} & stages:
+        dynamic_result = run_web_audit_sync(
+            seed=recipe["target"],
+            crawl=("crawl" in stages),
+            max_pages=int(limits.get("max_pages", 25)),
+            max_points=int(limits.get("max_points", 60)),
+            overall_timeout=float(limits.get("overall_timeout", 300)),
+        )
+
+    dyn_findings = (dynamic_result or {}).get("findings", [])
+    if static_result is not None and dyn_findings:
+        correlations = correlate_static_and_dynamic(static_result, dyn_findings)
+
+    report = {
+        "recipe": recipe,
+        "api_operations": api_operations,
+        "static_seed_routes": static_seed_routes,
+        "static": static_result,
+        "dynamic": dynamic_result,
+        "correlations": correlations,
+        "coverage_ledger": (dynamic_result or {}).get("coverage_ledger"),
+        "asset_graph": (dynamic_result or {}).get("asset_graph"),
+    }
+
+    payload = json.dumps(report, indent=2, ensure_ascii=False)
+    if output:
+        out_path = _Path(output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    else:
+        typer.echo(payload)
+
+    combined = {"findings": list((static_result or {}).get("findings", [])) + list(dyn_findings)}
+    if fail_on_severity and exceeds_severity_threshold(combined, fail_on_severity):
+        raise typer.Exit(code=1)
+
+
 if __name__ == "__main__":
     app()

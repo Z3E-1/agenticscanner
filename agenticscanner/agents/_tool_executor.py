@@ -7255,4 +7255,50 @@ class ToolExecutor:
 
     # -- END OF NEW NETWORK POST-EXPLOITATION TOOLS --
 
+    # ── Modern Recon Wrappers over SSH (Paket A3) ──
+
+    def _run_ssh_wrapper(self, tool, target: str, timeout: int = 180, **kwargs) -> tuple[bool, str]:
+        from agenticscanner.tools.recon_wrappers import format_ssh_command
+
+        try:
+            cmd = format_ssh_command(tool, target, **kwargs)
+        except ValueError as exc:
+            return False, f"ERROR: {exc}"
+        out, err, code = self._ssh(cmd, timeout=timeout)
+        parsed = tool.parse_output(out or "")
+        summary = json.dumps(parsed, ensure_ascii=False)[:2000] if parsed else ""
+        body = (out or err or "").strip()
+        if summary:
+            return code == 0, self._truncate(f"[{tool.name} parsed]\n{summary}\n\n{body}")
+        return code == 0, self._truncate(body or f"{tool.name} finished with exit code {code}")
+
+    def _tool_katana(self, args: dict) -> tuple[bool, str]:
+        from agenticscanner.tools.recon_wrappers import KatanaTool
+
+        target = args.get("target") or args.get("url") or self._get_target()
+        depth = int(args.get("depth", 3))
+        js_crawl = bool(args.get("js_crawl", True))
+        return self._run_ssh_wrapper(KatanaTool(), target, timeout=180, depth=depth, js_crawl=js_crawl)
+
+    def _tool_arjun(self, args: dict) -> tuple[bool, str]:
+        from agenticscanner.tools.recon_wrappers import ArjunTool
+
+        target = args.get("target") or args.get("url") or self._get_target()
+        method = str(args.get("method", "GET")).upper()
+        return self._run_ssh_wrapper(ArjunTool(), target, timeout=180, method=method)
+
+    def _tool_ffuf(self, args: dict) -> tuple[bool, str]:
+        from agenticscanner.tools.recon_wrappers import FfufTool
+
+        target = args.get("target") or args.get("url") or self._get_target()
+        wordlist = str(args.get("wordlist", "/usr/share/wordlists/dirb/common.txt"))
+        return self._run_ssh_wrapper(FfufTool(), target, timeout=180, wordlist=wordlist)
+
+    def _tool_xsstrike(self, args: dict) -> tuple[bool, str]:
+        from agenticscanner.tools.recon_wrappers import XSStrikeTool
+
+        target = args.get("target") or args.get("url") or self._get_target()
+        crawl = bool(args.get("crawl", False))
+        return self._run_ssh_wrapper(XSStrikeTool(), target, timeout=180, crawl=crawl)
+
 

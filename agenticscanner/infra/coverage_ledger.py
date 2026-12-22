@@ -148,6 +148,27 @@ class CoverageLedger:
 
         return count
 
+    def ingest_detector_cells(self, cells: Iterable[dict]) -> int:
+        """Import per-detector cell records (`endpoint`, `method`, `param`, `detector`, `state`)."""
+        count = 0
+        for item in cells or ():
+            if not isinstance(item, dict):
+                continue
+            state = str(item.get("state") or "not_attempted")
+            if state not in CELL_STATES:
+                continue
+            self.record(
+                str(item.get("endpoint") or ""),
+                str(item.get("method") or "GET"),
+                str(item.get("param") or ""),
+                str(item.get("detector") or "unknown"),
+                state,
+                reason=str(item.get("reason") or ""),
+                evidence_ref=str(item.get("evidence_ref") or ""),
+            )
+            count += 1
+        return count
+
     def open_cells(self) -> list[CoverageCell]:
         """Return cells that are still planned or not_attempted."""
         return [c for c in self._cells.values() if c.state in {"planned", "not_attempted"}]

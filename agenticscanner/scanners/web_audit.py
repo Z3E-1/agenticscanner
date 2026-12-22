@@ -2206,10 +2206,17 @@ class ActiveAuditor:
 
     async def _send_evasive(self, ip: "InsertionPoint", suffix: str):
         """Send `original+suffix`; if the response looks WAF-BLOCKED, RETRY with encoded/obfuscated
-        variants of the payload (real WAF evasion — %2527 / &#x27; / mixed-case / comment forms) and
-        return the first NON-blocked response so the vuln check can still fire. Query payloads are
-        spliced RAW so pre-encoded variants survive; other kinds fall back to mutate. Returns the
-        blocked response only if every variant is blocked too."""
+        variants of the payload ordered by the client's live WAF feedback (`preferred_evasion`)
+        and respecting `recommended_delay` backoff. Returns the first NON-blocked response, or
+        the blocked response if every variant is blocked too."""
+        delay_fn = getattr(self.client, "recommended_delay", None)
+        if callable(delay_fn):
+            try:
+                _delay = float(delay_fn(ip.base.url) or 0.0)
+                if _delay > 0:
+                    await asyncio.sleep(min(_delay, 1.5))
+            except Exception:
+                pass
         r = await self.client.send(ip.mutate(suffix, mode="append"))
         if not self._blocked(r):
             return r
@@ -2217,7 +2224,31 @@ class ActiveAuditor:
             from agenticscanner.scanners.payload_mutations import mutations_with_names
         except Exception:
             return r
-        for _name, mvar in mutations_with_names(ip.original + suffix):
+        variants = list(mutations_with_names(ip.original + suffix))
+        # Reorder variants using live origin-level WAF feedback (B1).
+        pref_fn = getattr(self.client, "preferred_evasion", None)
+        if callable(pref_fn):
+            try:
+                prefs = [p.lower() for p in (pref_fn(ip.base.url) or [])]
+                if prefs and prefs != ["none"]:
+                    _alias = {
+                        "url_encode": "url",
+                        "double_url_encode": "double_url",
+                        "case_variation": "mixed_case",
+                        "comment_inline": "inline_comment",
+                        "unicode": "unicode",
+                    }
+                    canon_prefs = [_alias.get(p, p) for p in prefs]
+
+                    def _rank(pair):
+                        name = str(pair[0]).lower()
+                        if name in canon_prefs:
+                            return (0, canon_prefs.index(name))
+                        return (1, 0)
+                    variants.sort(key=_rank)
+            except Exception:
+                pass
+        for _name, mvar in variants:
             req = self._raw_query_req(ip, mvar) if ip.kind == "query" else ip.mutate(mvar, mode="replace")
             r2 = await self.client.send(req)
             if not self._blocked(r2):
@@ -3928,16 +3959,38 @@ class ActiveAuditor:
             record.update(status="skipped", reason="static_asset")
             logger.debug(f"[web_audit] FP-guard: skipping active injection on static asset {ip.base.url}")
             return found
+        if not hasattr(self, "detector_cells"):
+            self.detector_cells = []
+        _op_id = record.get("operation_id") or record.get("request_id") or ""
+        _meth = record.get("method") or "GET"
         for check in (self._sqli, self._nosql, self._xss, self._lfi, self._ssti, self._cmdi,
                       self._code_injection, self._open_redirect, self._crlf, self._ssrf_inband,
                       self._ssi, self._ldap_xpath, self._hpp, self._xml_injection, self._mail_header,
                       self._xxe, self._host_header, self._cache_poison, self._csrf, self._mass_assign,
                       self._bola, self._oast):
+            _det_name = check.__name__.lstrip("_")
             try:
-                found += await check(ip, base)
+                _res = await check(ip, base)
+                found += _res
                 record["checks_completed"] += 1
+                self.detector_cells.append({
+                    "endpoint": _op_id,
+                    "method": _meth,
+                    "param": ip.name,
+                    "detector": _det_name,
+                    "state": "finding" if _res else "no_finding",
+                    "reason": "",
+                })
             except Exception as exc:
                 record["errors"].append({"stage": check.__name__, "error_type": type(exc).__name__})
+                self.detector_cells.append({
+                    "endpoint": _op_id,
+                    "method": _meth,
+                    "param": ip.name,
+                    "detector": _det_name,
+                    "state": "error",
+                    "reason": type(exc).__name__,
+                })
         record["status"] = "error" if record["errors"] else "findings" if found else "completed_calls"
         if record["errors"]:
             record["reason"] = "detector_failed"
@@ -4075,12 +4128,145 @@ async def _detect_stored_xss(client, sm: "SiteMap", points: list,
     return findings
 
 
+async def _detect_second_order_ssti_sqli(client, sm: "SiteMap", points: list,
+                                         max_inject: int = 6, max_pages: int = 12) -> list:
+    """Second-order SSTI & SQLi: inject a non-destructive arithmetic template marker
+    and a quote-based SQL probe into plausible stored-data sinks, then re-fetch
+    crawled GET pages to detect persisted evaluation or backend SQL errors.
+    """
+    seeds = [p for p in points
+             if p.kind in ("body", "query") and _STORE_SINK.search(p.name or "")][:max_inject]
+    if not seeds:
+        return []
+
+    sql_err_re = re.compile(
+        r"(?:you have an error in your sql syntax|sqlstate\[|sqlite3\.operationalerror|"
+        r"postgresql.*error|ora-\d{4,5}|odbc.*sql server|unclosed quotation mark|"
+        r"syntax error at or near)",
+        re.IGNORECASE,
+    )
+    pages = [r for r in sm.requests if r.method == "GET"][:max_pages]
+
+    baselines: dict[str, str] = {}
+    for r in pages:
+        try:
+            bresp = await client.send(Request(method="GET", url=r.url, headers=dict(r.headers)))
+            baselines[r.url] = bresp.text or ""
+        except Exception:
+            baselines[r.url] = ""
+
+    findings: list[WebFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+    for kind in ("ssti", "sqli"):
+        injected: list[tuple[str, str, object]] = []
+        for idx, p in enumerate(seeds):
+            if kind == "ssti":
+                a, b = 700 + idx, 131 + idx
+                expected = str(a * b)
+                tag = f"zqssti{idx}"
+                payload = f"{tag}{{{{{a}*{b}}}}}"
+            else:
+                expected = f"zqsql{idx}"
+                tag = expected
+                payload = f"{tag}'"
+            try:
+                await client.send(p.mutate(payload))
+                injected.append((expected, tag, p))
+            except Exception:
+                pass
+        if not injected:
+            continue
+        for r in pages:
+            try:
+                resp = await client.send(Request(method="GET", url=r.url, headers=dict(r.headers)))
+            except Exception:
+                continue
+            body = resp.text or ""
+            base_body = baselines.get(r.url, "")
+            for expected, tag, p in injected:
+                key = (kind, p.name, _url.urlparse(r.url).path)
+                if key in seen:
+                    continue
+                if kind == "ssti":
+                    if f"{tag}{expected}" in body and f"{tag}{expected}" not in base_body:
+                        seen.add(key)
+                        findings.append(WebFinding(
+                            "ssti", "high", r.url, p.name,
+                            f"STORED / second-order SSTI: template marker injected in {p.name!r} at {p.base.url} "
+                            f"evaluated to {expected!r} on {r.url}.",
+                            "second_order_ssti", 0.9, verified=True,
+                        ))
+                elif kind == "sqli":
+                    if sql_err_re.search(body) and not sql_err_re.search(base_body):
+                        seen.add(key)
+                        findings.append(WebFinding(
+                            "sqli", "high", r.url, p.name,
+                            f"SECOND-ORDER SQLi indicator: quote payload injected in {p.name!r} at {p.base.url} "
+                            f"triggered a new SQL error signature on {r.url}.",
+                            "second_order_sqli", 0.78, verified=False,
+                        ))
+    return findings
+
+
 class _AuditObservedClient:
     """Account for failures even when optional discovery/detectors catch them."""
     def __init__(self, client):
         self.inner = client
         self.failures = 0
         self.errors = []
+        self.waf_feedback: dict[str, dict] = {}
+
+    def _record_waf_signal(self, request, status: int, body: str = "") -> None:
+        if status not in {403, 406, 429} and not (status >= 400 and _WAF_SIG.search(body or "")):
+            return
+        try:
+            origin = (_url.urlparse(request.url).netloc or "").lower()
+        except Exception:
+            origin = ""
+        if not origin:
+            return
+        entry = self.waf_feedback.setdefault(origin, {"blocks": 0, "rate_limits": 0, "evasion_level": 0})
+        if status == 429:
+            entry["rate_limits"] += 1
+        else:
+            entry["blocks"] += 1
+        total = entry["blocks"] + entry["rate_limits"]
+        entry["evasion_level"] = 2 if total >= 6 else (1 if total >= 2 else 0)
+
+    def preferred_evasion(self, url: str) -> list[str]:
+        """Return ordered payload mutation strategy for *url* based on live WAF signals."""
+        try:
+            origin = (_url.urlparse(url).netloc or "").lower()
+        except Exception:
+            origin = ""
+        level = (self.waf_feedback.get(origin) or {}).get("evasion_level", 0)
+        if level >= 2:
+            return ["double_url_encode", "comment_inline", "unicode", "case_variation"]
+        if level == 1:
+            return ["url_encode", "case_variation", "comment_inline"]
+        return ["none"]
+
+    def recommended_delay(self, url: str) -> float:
+        """Return adaptive per-request delay (seconds) for *url* based on 429/WAF history."""
+        try:
+            origin = (_url.urlparse(url).netloc or "").lower()
+        except Exception:
+            origin = ""
+        entry = self.waf_feedback.get(origin) or {}
+        if not entry:
+            return 0.0
+        delay = entry.get("rate_limits", 0) * 1.0 + entry.get("blocks", 0) * 0.25
+        return round(min(3.0, delay), 2)
+
+    def waf_summary(self) -> dict:
+        return {
+            origin: {
+                **stats,
+                "preferred_evasion": self.preferred_evasion(f"http://{origin}/"),
+                "recommended_delay": self.recommended_delay(f"http://{origin}/"),
+            }
+            for origin, stats in self.waf_feedback.items()
+        }
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
@@ -4136,6 +4322,9 @@ class _AuditObservedClient:
             self._failure(request, "transport_error", "TransportError")
         elif response.status in {401, 403, 429}:
             self._failure(request, "http_blocked_" + str(response.status))
+            self._record_waf_signal(request, response.status, getattr(response, "text", ""))
+        elif response.status == 406 or (response.status >= 400 and _WAF_SIG.search(getattr(response, "text", "") or "")):
+            self._record_waf_signal(request, response.status, getattr(response, "text", ""))
         return response
 
     @staticmethod
@@ -4324,6 +4513,34 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         except Exception as _sxe:
             stages.append({"stage": "stored_xss", "status": "error", "error_type": type(_sxe).__name__})
 
+        try:
+            import os as _os2
+            if _os2.getenv("WEB_AUDIT_SECOND_ORDER", "true").lower() in ("true", "1", "yes"):
+                findings += await _detect_second_order_ssti_sqli(client, sm, points)
+        except Exception as _soe:
+            stages.append({"stage": "second_order", "status": "error", "error_type": type(_soe).__name__})
+
+        try:
+            import os as _osb
+            if _osb.getenv("WEB_AUDIT_BUSINESS_LOGIC", "true").lower() in ("true", "1", "yes"):
+                from agenticscanner.scanners.business_logic_probes import (
+                    probe_access_control_bypass,
+                    probe_business_logic,
+                )
+                for _bf in await probe_business_logic(client, points):
+                    findings.append(WebFinding(
+                        _bf.category, _bf.severity, _bf.url, _bf.param,
+                        _bf.evidence, _bf.technique, _bf.confidence, verified=_bf.verified,
+                    ))
+                _ac_urls = list({r.url for r in sm.requests if r.method == "GET"})[:10]
+                for _af in await probe_access_control_bypass(client, _ac_urls):
+                    findings.append(WebFinding(
+                        _af.category, _af.severity, _af.url, _af.param,
+                        _af.evidence, _af.technique, _af.confidence, verified=_af.verified,
+                    ))
+        except Exception as _ble:
+            stages.append({"stage": "business_logic", "status": "error", "error_type": type(_ble).__name__})
+
         # ===== ADVANCED SCANNERS (Burp Pro parity) =====
         # Collect all discovered URLs for advanced scanning
         all_urls = list({r.url for r in sm.requests if r.method == "GET"})
@@ -4364,6 +4581,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
 
         # Targeted no-crawl passes must touch only the seed and explicit extra_requests.
         # Advanced modules perform their own discovery and are therefore full-crawl-only.
+        _js_discovered: dict = {"endpoints": set(), "hosts": set()}
         advanced_scanners = [] if not crawl else [
             ("graphql", lambda: scan_graphql(client, seed)),
             ("http_smuggling", lambda: scan_http_smuggling(client, all_urls)),
@@ -4378,7 +4596,7 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
             ("file_upload", lambda: scan_file_upload(client, upload_targets)),
             ("subdomain_takeover", lambda: scan_subdomain_takeover([_url.urlparse(u).netloc for u in all_urls if _url.urlparse(u).netloc])),
             ("tech_fingerprinting", lambda: scan_tech_fingerprinting(client, all_urls)),
-            ("js_analysis", lambda: scan_js_analysis(client, all_urls)),
+            ("js_analysis", lambda: scan_js_analysis(client, all_urls, discovered_out=_js_discovered)),
             ("advanced_ssrf", lambda: scan_advanced_ssrf(client, param_targets, oast_domain)),
             ("advanced_xxe", lambda: scan_advanced_xxe(client, param_targets, oast_domain)),
             ("advanced_ssti", lambda: scan_advanced_ssti(client, param_targets, oast_domain)),
@@ -4491,11 +4709,36 @@ async def run_web_audit(seed: str, oob=None, proxy: str = "", max_pages: int = 2
         from agenticscanner.infra.coverage_ledger import CoverageLedger
         _ledger = CoverageLedger()
         _ledger.ingest_web_audit_coverage(coverage)
+        if aa is not None and hasattr(aa, "detector_cells"):
+            _ledger.ingest_detector_cells(aa.detector_cells)
         coverage_ledger = _ledger.to_dict()
     except Exception:
         coverage_ledger = {"summary": {}, "cells": []}
+    try:
+        from agenticscanner.infra.asset_graph import AssetGraph, is_subdomain_of, normalize_hostname
+        _ag = AssetGraph()
+        _root_host = normalize_hostname(seed)
+        if _root_host:
+            _root_node = _ag.upsert("root_domain", _root_host, source="web_audit")
+            _app_node = _ag.upsert("app", seed, parent_id=_root_node.node_id, source="web_audit")
+            for _u in discovered[:200]:
+                _ag.upsert("endpoint", _u, parent_id=_app_node.node_id, source="crawl")
+            # Merge endpoints & hosts discovered during JS/deobfuscation analysis (A1)
+            for _ep in sorted(_js_discovered.get("endpoints", ()))[:100]:
+                _full_ep = _url.urljoin(seed, _ep)
+                if _full_ep not in discovered:
+                    discovered.append(_full_ep)
+                _ag.upsert("endpoint", _full_ep, parent_id=_app_node.node_id, source="js_analysis")
+            for _h in sorted(_js_discovered.get("hosts", ()))[:50]:
+                _nh = normalize_hostname(_h)
+                if _nh and _nh != _root_host and is_subdomain_of(_nh, _root_host):
+                    _ag.upsert("subdomain", _nh, parent_id=_root_node.node_id, source="js_analysis")
+        asset_graph = _ag.to_dict()
+    except Exception:
+        asset_graph = {"summary": {}, "nodes": []}
     result = {"seed": seed, "pages": pages, "insertion_points": len(points), "coverage": coverage,
-              "coverage_ledger": coverage_ledger,
+              "coverage_ledger": coverage_ledger, "asset_graph": asset_graph,
+              "waf_feedback": client.waf_summary(),
               "_identity_operations": [{"url": request.url, "method": request.method,
                                         "request_id": _hashlib.sha256(request.key().encode()).hexdigest()[:20],
                                         "headers": dict(request.headers or {}), "body": request.body,

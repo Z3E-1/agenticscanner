@@ -178,6 +178,18 @@
       }
     },
     {
+      "id": "tool:arjun",
+      "name": "arjun",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
       "id": "tool:auth_2fa_bypass",
       "name": "auth_2fa_bypass",
       "executor_handler": true,
@@ -388,7 +400,7 @@
       "id": "tool:cmdi_test",
       "name": "cmdi_test",
       "executor_handler": true,
-      "prompt_catalog": false,
+      "prompt_catalog": true,
       "function_call_schema": true,
       "evidence": {
         "regression": [],
@@ -601,6 +613,18 @@
       }
     },
     {
+      "id": "tool:ffuf",
+      "name": "ffuf",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
       "id": "tool:file_upload_test",
       "name": "file_upload_test",
       "executor_handler": true,
@@ -770,6 +794,18 @@
       }
     },
     {
+      "id": "tool:katana",
+      "name": "katana",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
       "id": "tool:kerberoast",
       "name": "kerberoast",
       "executor_handler": true,
@@ -924,7 +960,7 @@
       "id": "tool:nosqli_test",
       "name": "nosqli_test",
       "executor_handler": true,
-      "prompt_catalog": false,
+      "prompt_catalog": true,
       "function_call_schema": true,
       "evidence": {
         "regression": [],
@@ -1299,7 +1335,7 @@
       "id": "tool:stored_xss_test",
       "name": "stored_xss_test",
       "executor_handler": true,
-      "prompt_catalog": false,
+      "prompt_catalog": true,
       "function_call_schema": true,
       "evidence": {
         "regression": [],
@@ -1440,6 +1476,18 @@
         "regression": [
           "catalog-contract"
         ],
+        "lab": [],
+        "release": []
+      }
+    },
+    {
+      "id": "tool:xsstrike",
+      "name": "xsstrike",
+      "executor_handler": true,
+      "prompt_catalog": true,
+      "function_call_schema": true,
+      "evidence": {
+        "regression": [],
         "lab": [],
         "release": []
       }

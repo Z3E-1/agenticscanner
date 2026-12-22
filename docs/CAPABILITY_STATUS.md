@@ -23,6 +23,7 @@
 | `api_mass_assign` | Yes | Yes | Yes | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `api_ratelimit` | Yes | Yes | Yes | Advertised | [api-wrapper-http-coverage](#api-wrapper-http-coverage), [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `api_spec` | Yes | Yes | Yes | Advertised | [api-contract-runtime-coverage](#api-contract-runtime-coverage), [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
+| `arjun` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `auth_2fa_bypass` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `auth_jwt_alg` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `auth_jwt_none` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -38,7 +39,7 @@
 | `certipy` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `clickjacking_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `cloud_enum` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
-| `cmdi_test` | Yes | No | Yes | Advertised | Not recorded | Not recorded | Not recorded |
+| `cmdi_test` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `commix_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `cors_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `crackmapexec` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
@@ -54,6 +55,7 @@
 | `dns_recon` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `execute_exploit_chain` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `fetch_page` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
+| `ffuf` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `file_upload_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `finish` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract), [offline-ai-decision-contracts](#offline-ai-decision-contracts) | Not recorded | Not recorded |
 | `gobuster_dir` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -66,6 +68,7 @@
 | `idor_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `js_analyze` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `jwt_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
+| `katana` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `kerberoast` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `ldap_enum` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `lfi_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -77,7 +80,7 @@
 | `net_discover` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `nikto_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `nmap_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract), [legacy-execution-regression](#legacy-execution-regression) | Not recorded | Not recorded |
-| `nosqli_test` | Yes | No | Yes | Advertised | Not recorded | Not recorded | Not recorded |
+| `nosqli_test` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `ntlm_relay` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `nuclei_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `open_redirect_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -104,7 +107,7 @@
 | `ssl_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `ssrf_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `ssti_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
-| `stored_xss_test` | Yes | No | Yes | Advertised | Not recorded | Not recorded | Not recorded |
+| `stored_xss_test` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `subdomain_takeover_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `subfinder` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `theharvester` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
@@ -114,12 +117,13 @@
 | `websocket_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `whatweb` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `xss_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
+| `xsstrike` | Yes | Yes | Yes | Advertised | Not recorded | Not recorded | Not recorded |
 | `xxe_test` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `zap_alerts` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `zap_scan` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 | `zap_spider` | Yes | Yes | Yes | Advertised | [catalog-contract](#catalog-contract) | Not recorded | Not recorded |
 
-Source counts: 106 executor handlers, 100 prompt-catalog entries, 104 function-call schemas.
+Source counts: 110 executor handlers, 107 prompt-catalog entries, 108 function-call schemas.
 
 Executor-only entries are not automatically exposed by this inventory. Their absence from the AI catalogs does not establish why they were omitted or whether they are ready for public use. `multi_tool` is routed by the engine rather than a `_tool_*` executor handler.
 

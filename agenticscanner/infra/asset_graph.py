@@ -198,3 +198,43 @@ class AssetGraph:
             "summary": self.summary(),
             "nodes": [n.to_dict() for n in self._nodes.values()],
         }
+
+
+def build_asset_graph_from_discovery(
+    root_domain: str,
+    *,
+    subfinder_out: str = "",
+    amass_out: str = "",
+    crtsh_json: str = "",
+    js_hosts: Iterable[str] = (),
+    endpoints: Iterable[str] = (),
+) -> AssetGraph:
+    """Merge subfinder, amass, crt.sh JSON, JS hosts, and endpoints into one AssetGraph."""
+    graph = AssetGraph()
+    root = normalize_hostname(root_domain)
+    if not root:
+        return graph
+    root_node = graph.upsert("root_domain", root, source="seed")
+
+    if subfinder_out:
+        subs = [line.strip() for line in subfinder_out.splitlines() if line.strip()]
+        graph.ingest_subdomains(root, subs, source="subfinder")
+    if amass_out:
+        subs = [line.strip() for line in amass_out.splitlines() if line.strip()]
+        graph.ingest_subdomains(root, subs, source="amass")
+    if crtsh_json:
+        graph.ingest_subdomains(root, parse_crtsh_json(crtsh_json, root), source="crtsh")
+    if js_hosts:
+        graph.ingest_subdomains(root, js_hosts, source="js_analysis")
+
+    for ep in endpoints or ():
+        text = str(ep or "").strip()
+        if not text:
+            continue
+        ep_host = normalize_hostname(text)
+        parent = root_node
+        if ep_host and ep_host != root and is_subdomain_of(ep_host, root):
+            parent = graph.upsert("subdomain", ep_host, parent_id=root_node.node_id, source="discovery")
+        graph.upsert("endpoint", text, parent_id=parent.node_id, source="discovery")
+
+    return graph

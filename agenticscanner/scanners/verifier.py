@@ -3,6 +3,7 @@ Finding Verifier — Reduces false positives by re-testing each finding.
 Every auto-detected finding goes through a second verification pass
 with stricter criteria before being marked as verified=True.
 """
+import asyncio
 import logging
 import re
 import time
@@ -35,9 +36,10 @@ class FindingVerifier:
     - RCE: Baseline timing comparison for time-based detection
     """
 
-    def __init__(self, ssh_executor=None, oob_server=None):
+    def __init__(self, ssh_executor=None, oob_server=None, browser_scanner=None):
         self._ssh = ssh_executor
         self._oob = oob_server
+        self._browser = browser_scanner
         self._baseline_latency: Optional[float] = None
 
     def _ssh_exec(self, cmd: str, timeout: int = 30) -> tuple[str, str, int]:
@@ -128,10 +130,46 @@ class FindingVerifier:
                     additional_evidence=f"Payload: {payload}\nURL: {test_url}"
                 )
 
+        # Optional Playwright DOM XSS verification when static reflection fails
+        # and a browser scanner is explicitly wired (no implicit browser launch).
+        if self._browser is not None:
+            dom_result = self._verify_dom_xss(url, param, canary)
+            if dom_result is not None:
+                return dom_result
+
         return VerificationResult(
             verified=False, confidence=0.2,
             reason="XSS canary not reflected unencoded in HTML context"
         )
+
+    def _verify_dom_xss(self, url: str, param: str, canary: str) -> Optional[VerificationResult]:
+        """Verify DOM XSS execution using an injected browser scanner's canary check."""
+        check = getattr(self._browser, "check_dom_xss_canary", None)
+        if not callable(check):
+            return None
+        payload = f'"><img src=x onerror=console.log("{canary}")>'
+        encoded = urllib.parse.quote(payload)
+        test_url = f"{url}?{param}={encoded}" if "?" not in url else f"{url}&{param}={encoded}"
+        try:
+            coro = check(test_url, canary)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                executed = bool(asyncio.run(coro))
+            else:
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    executed = bool(pool.submit(asyncio.run, coro).result(timeout=20))
+            if executed:
+                return VerificationResult(
+                    verified=True,
+                    confidence=0.95,
+                    reason=f"DOM XSS canary '{canary}' executed in headless browser context",
+                    additional_evidence=f"Payload: {payload}\nURL: {test_url}",
+                )
+        except Exception as exc:
+            logger.debug(f"[Verifier] DOM XSS browser check failed: {exc}")
+        return None
 
     # ── SSTI Verification ──
 

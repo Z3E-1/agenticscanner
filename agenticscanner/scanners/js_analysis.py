@@ -161,6 +161,12 @@ class JSAnalysisScanner:
         try:
             from agenticscanner.scanners.deobfuscator import analyze_obfuscated_source
             deob_res = analyze_obfuscated_source(js_content, js_url)
+            if not hasattr(self, "discovered_endpoints"):
+                self.discovered_endpoints = set()
+            if not hasattr(self, "discovered_hosts"):
+                self.discovered_hosts = set()
+            self.discovered_endpoints.update(deob_res["assets"]["routes"])
+            self.discovered_hosts.update(deob_res["assets"]["hosts"])
             if deob_res["deobfuscation"]["rounds"] > 0:
                 for item in deob_res["findings"]:
                     findings.append(JSAnalysisFinding(
@@ -494,8 +500,17 @@ class JSAnalysisScanner:
                     findings = await self.scan_js_file(f"{url}#inline", script)
                     all_findings.extend(findings)
 
-                # Scan external JS files
-                for js_url in js_urls[:20]:  # Limit to 20 JS files
+                # Scan external JS files + follow same-origin Webpack/Vite lazy chunks
+                from urllib.parse import urljoin, urlsplit
+                base_origin = (urlsplit(url).scheme, urlsplit(url).netloc)
+                scanned_js: set[str] = set()
+                queue = list(js_urls[:20])
+                extra_chunks = 0
+                while queue and len(scanned_js) < 30:
+                    js_url = queue.pop(0)
+                    if js_url in scanned_js:
+                        continue
+                    scanned_js.add(js_url)
                     try:
                         js_resp = await self.client.send(method="GET", url=js_url)
                         if js_resp and js_resp.text:
@@ -504,6 +519,15 @@ class JSAnalysisScanner:
                             # Automatically fetch & analyze same-origin .map files
                             map_findings = await self.fetch_and_analyze_source_maps(js_url, js_resp.text)
                             all_findings.extend(map_findings)
+                            # Discover Webpack/Vite lazy-loaded chunks
+                            if extra_chunks < 10:
+                                for chunk_url in self._extract_chunk_urls(js_resp.text, js_url):
+                                    c_parts = urlsplit(chunk_url)
+                                    if (c_parts.scheme, c_parts.netloc) == base_origin and chunk_url not in scanned_js:
+                                        queue.append(chunk_url)
+                                        extra_chunks += 1
+                                        if extra_chunks >= 10:
+                                            break
                     except Exception:
                         pass
 
@@ -513,21 +537,44 @@ class JSAnalysisScanner:
         self.findings.extend(all_findings)
         return all_findings
 
+    def _extract_chunk_urls(self, content: str, base_url: str) -> list[str]:
+        """Extract Webpack/Vite lazy-loaded JS chunk paths from a bundle."""
+        from urllib.parse import urljoin
+
+        found: set[str] = set()
+        patterns = (
+            re.compile(r"""['"]((?:\./|/)?(?:assets|static|_next/static/chunks|chunks)/[A-Za-z0-9_.\-/]+\.(?:m?js))['"]"""),
+            re.compile(r"""import\(\s*['"]([^'"]+\.(?:m?js))['"]\s*\)"""),
+        )
+        for pat in patterns:
+            for m in pat.finditer(content or ""):
+                ref = m.group(1).strip()
+                if ref and not ref.lower().startswith(("http://", "https://", "data:")):
+                    found.add(urljoin(base_url, ref))
+                elif ref.lower().startswith(("http://", "https://")):
+                    found.add(ref)
+        return sorted(found)[:20]
+
     def _extract_js_urls(self, html: str, base_url: str) -> list[str]:
         """Extract JavaScript file URLs from HTML."""
+        from urllib.parse import urljoin
+
         urls = []
         # Script src
         script_pattern = re.compile(r'<script[^>]+src\s*=\s*["\']([^"\']+)["\']', re.I)
         for match in script_pattern.finditer(html):
             src = match.group(1)
-            if src.endswith('.js') or '.js?' in src:
-                from urllib.parse import urljoin
+            if src.endswith('.js') or '.js?' in src or src.endswith('.mjs'):
                 urls.append(urljoin(base_url, src))
+
+        # Vite / Next.js modulepreload hints
+        preload_pattern = re.compile(r'<link[^>]+rel\s*=\s*["\'](?:module)?preload["\'][^>]+href\s*=\s*["\']([^"\']+\.(?:m?js)[^"\']*)["\']', re.I)
+        for match in preload_pattern.finditer(html):
+            urls.append(urljoin(base_url, match.group(1)))
 
         # Module imports
         module_pattern = re.compile(r'import\s*\(\s*["\']([^"\']+\.js[^"\']*)["\']', re.I)
         for match in module_pattern.finditer(html):
-            from urllib.parse import urljoin
             urls.append(urljoin(base_url, match.group(1)))
 
         return list(set(urls))
@@ -543,7 +590,11 @@ class JSAnalysisScanner:
         return scripts
 
 
-async def scan_js_analysis(client, urls: list[str]) -> list[JSAnalysisFinding]:
+async def scan_js_analysis(client, urls: list[str], discovered_out: dict | None = None) -> list[JSAnalysisFinding]:
     """Main entry point for JavaScript analysis."""
     scanner = JSAnalysisScanner(client)
-    return await scanner.scan_target(urls)
+    findings = await scanner.scan_target(urls)
+    if isinstance(discovered_out, dict):
+        discovered_out.setdefault("endpoints", set()).update(getattr(scanner, "discovered_endpoints", set()))
+        discovered_out.setdefault("hosts", set()).update(getattr(scanner, "discovered_hosts", set()))
+    return findings

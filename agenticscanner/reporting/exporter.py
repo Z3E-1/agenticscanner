@@ -307,6 +307,41 @@ def export_markdown(report: dict) -> str:
         from agenticscanner.reporting.api_coverage import render_api_coverage_markdown
         lines.extend([render_api_coverage_markdown(report["api_coverage"]), ""])
 
+    ledger = report.get("coverage_ledger")
+    if isinstance(ledger, dict) and isinstance(ledger.get("summary"), dict) and ledger["summary"].get("total_cells"):
+        s = ledger["summary"]
+        lines.extend([
+            "## Coverage Ledger",
+            "",
+            f"- **Total cells:** {s.get('total_cells', 0)}",
+            f"- **Terminal cells:** {s.get('terminal_cells', 0)}",
+            f"- **Open cells:** {s.get('open_cells', 0)}",
+            f"- **Completion ratio:** {s.get('completion_ratio', 0.0):.1%}",
+            "",
+        ])
+
+    ag = report.get("asset_graph")
+    if isinstance(ag, dict) and isinstance(ag.get("summary"), dict) and ag["summary"].get("total_assets"):
+        ags = ag["summary"]
+        lines.extend([
+            "## Asset Graph",
+            "",
+            f"- **Total assets:** {ags.get('total_assets', 0)}",
+            f"- **By type:** {ags.get('by_type', {})}",
+            "",
+        ])
+
+    corrs = report.get("correlations")
+    if isinstance(corrs, list) and corrs:
+        lines.extend(["## Source-to-Live Correlations", ""])
+        for c in corrs[:25]:
+            lines.append(
+                f"- **{c.get('category', '').upper()}**: `{c.get('static_rule_id')}` "
+                f"(`{c.get('static_file')}:{c.get('static_line')}`) ↔ `{c.get('dynamic_url')}` "
+                f"(confidence: {c.get('combined_confidence', 0)})"
+            )
+        lines.append("")
+
     # Executive summary from AI
     ai_summary = report.get("ai_executive_summary", "")
     if ai_summary and not ai_summary.startswith("Failed"):
