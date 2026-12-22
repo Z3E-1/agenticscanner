@@ -84,9 +84,35 @@ def loads_loose(raw: str):
 
 
 def parse_ai_action(response: str) -> tuple[str, str, dict]:
+    """Parse AI response in either line-based format (THOUGHT:/ACTION:/ACTION_INPUT:)
+    or JSON object format ({"THOUGHT": "...", "ACTION": "...", "ACTION_INPUT": {...}})."""
     thought = ""
     action = ""
     action_input = {}
+    
+    # First, try to parse as JSON object (format used by gpt-oss and other models)
+    response_stripped = response.strip()
+    if response_stripped.startswith("{") and response_stripped.endswith("}"):
+        parsed_json = loads_loose(response_stripped)
+        if parsed_json and isinstance(parsed_json, dict):
+            # Check for JSON format with THOUGHT/ACTION/ACTION_INPUT keys
+            if "THOUGHT" in parsed_json or "ACTION" in parsed_json or "ACTION_INPUT" in parsed_json:
+                thought = str(parsed_json.get("THOUGHT", "")).strip()
+                action = str(parsed_json.get("ACTION", "")).strip()
+                action_input = parsed_json.get("ACTION_INPUT", {}) or {}
+                # Validate action format
+                if action and not re.fullmatch(r"[a-z][a-z0-9_]{2,}", action):
+                    action = ""
+                # Ensure action_input is a dict
+                if not isinstance(action_input, dict):
+                    action_input = {}
+                # Normalize list fields
+                for key in ("extensions", "severity", "tags"):
+                    if key in action_input and isinstance(action_input[key], list):
+                        action_input[key] = ",".join(str(value) for value in action_input[key])
+                return thought, action, action_input
+    
+    # Fallback: line-based format (THOUGHT:/ACTION:/ACTION_INPUT:)
     match = re.search(r"THOUGHT:\s*(.+?)(?=\n\s*ACTION\b|$)", response, re.DOTALL)
     if match:
         thought = match.group(1).strip()

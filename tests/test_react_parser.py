@@ -102,6 +102,31 @@ def test_loads_loose_trailing_comma_and_strict_first():
     assert E._loads_loose('{"p":"1\' OR \'1\'=\'1"}') == {"p": "1' OR '1'='1"}
 
 
+def test_json_object_format_parsing():
+    """Test parsing of JSON object format returned by gpt-oss and similar models."""
+    # JSON format with THOUGHT, ACTION, ACTION_INPUT keys
+    resp = '{"THOUGHT": "Run nikto scan", "ACTION": "nikto_scan", "ACTION_INPUT": {"target": "http://192.168.1.1:8080"}}'
+    t, a, ai = _parse(resp)
+    assert a == "nikto_scan"
+    assert ai == {"target": "http://192.168.1.1:8080"}
+    assert "nikto" in t.lower()
+
+    # JSON format with only ACTION and ACTION_INPUT
+    resp2 = '{"ACTION": "curl_get", "ACTION_INPUT": {"url": "http://test.com"}}'
+    t2, a2, ai2 = _parse(resp2)
+    assert a2 == "curl_get"
+    assert ai2 == {"url": "http://test.com"}
+    assert t2 == ""
+
+    # JSON format with nested OBJECT in ACTION_INPUT (multi_tool)
+    resp3 = '{"THOUGHT": "Run multiple tools", "ACTION": "multi_tool", "ACTION_INPUT": {"tools": [{"tool": "nmap_scan", "args": {"target": "http://t"}}, {"tool": "whatweb", "args": {"target": "http://t"}}]}}'
+    t3, a3, ai3 = _parse(resp3)
+    assert a3 == "multi_tool"
+    assert isinstance(ai3.get("tools"), list)
+    assert len(ai3["tools"]) == 2
+    assert ai3["tools"][0]["tool"] == "nmap_scan"
+
+
 def test_ai_think_parses_text_from_function_call_response_without_second_full_prompt():
     class FakeAI:
         def __init__(self):

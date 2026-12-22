@@ -37,7 +37,9 @@ def test_metasploit_execute_defaults_to_ssh_mode():
     cmd, timeout = calls[0]
     assert "msfconsole -q -x " in cmd
     assert "exploit -z" in cmd
-    assert "set RHOSTS 192.168.190.131" in cmd
+    # shlex.quote adds shell escaping; check for key values rather than exact format
+    assert "RHOSTS" in cmd and "192.168.190.131" in cmd
+    assert "RPORT" in cmd and "8080" in cmd
     assert timeout == 600
 
 

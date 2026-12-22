@@ -19,6 +19,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import shlex
 
 # v6 modules
 try:
